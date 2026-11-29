@@ -988,7 +988,8 @@ function TabAccountDot({ mark }: { mark: AccountMark | undefined }) {
  *  The project's color bar runs along the whole group. Drag the header to
  *  reorder (persisted as `activeOrder`), middle-click it to close all tabs —
  *  or middle-click a single child to close just that tab. A project down to
- *  one tab merges header and child into a single click target. */
+ *  one listed tab merges header and child into a single click target, whose
+ *  middle-click closes that tab only. */
 function ActiveProjectGroup({
   project,
   active,
@@ -1047,7 +1048,14 @@ function ActiveProjectGroup({
           {...attributes}
           {...listeners}
           onClick={() => onActivateTab(project.id, solo.tabId)}
-          onMouseDown={closeAllOnMiddleClick}
+          onMouseDown={(e) => {
+            // Closes the one listed tab, never the ones hidden from the list:
+            // they keep running (a dev server in a shell, say).
+            if (e.button === 1) {
+              e.preventDefault();
+              onCloseTab(solo.tabId);
+            }
+          }}
           onContextMenu={openContextMenu}
           className={`cursor-pointer rounded px-1.5 py-1 ${
             soloCurrent
