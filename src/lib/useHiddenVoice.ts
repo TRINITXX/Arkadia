@@ -28,6 +28,12 @@ export type VoiceStatus = "idle" | "starting" | "listening" | "transcribing";
 
 /** Keyboard auto-repeat cadence, as the rail (`PaneInputRail`). */
 const SPACE_REPEAT_MS = 40;
+/**
+ * Claude Code records from its 5th space in a row (v2.1.332), and one write
+ * of several counts for as many: sent at once, recording starts in a few ms
+ * instead of 0.17 s later, words lost (measured 29/11/2026).
+ */
+const START_SPACES = [0x20, 0x20, 0x20, 0x20, 0x20];
 /** Safety net: never leave a runaway space burst going. */
 const MAX_TALK_MS = 10 * 60_000;
 /** Claude Code takes a few seconds to start; past this it is stuck. */
@@ -445,7 +451,7 @@ export function useHiddenVoice(onText: (text: string) => void) {
     paneRef.current = paneId;
     releaseRef.current = holdPaneShown(paneId);
     promptMayHoldText = true;
-    void send(paneId, SPACE).catch(() => {});
+    void send(paneId, START_SPACES).catch(() => {});
     repeatRef.current = window.setInterval(
       () => void send(paneId, SPACE).catch(() => {}),
       SPACE_REPEAT_MS,

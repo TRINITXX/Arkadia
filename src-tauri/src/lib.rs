@@ -21,6 +21,7 @@ pub mod gate;
 pub mod lab;
 mod media;
 mod messages_only;
+mod mic_wake;
 mod pane_background;
 mod pane_viewers;
 mod photos;
@@ -245,6 +246,9 @@ pub fn run() {
                 if pip_follow::ENABLED {
                     pip_follow::spawn();
                 }
+                // The microphone kept awake while Arkadia is in front: a
+                // Bluetooth one would lose a dictation's first words.
+                mic_wake::spawn();
                 // Nothing inside a wedged webview can repair it, so the
                 // watchdog lives out here (see `uiwatch`).
                 uiwatch::spawn_watchdog(app.handle().clone());

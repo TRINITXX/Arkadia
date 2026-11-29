@@ -202,6 +202,20 @@ pub fn restore_on_exit() {
     imp::close();
 }
 
+/// The foreground window's side, read now, for the microphone (`mic_wake`):
+/// Some(true) Arkadia (daily or Lab, the laid Chrome panel), Some(false)
+/// another app, None neither (the PiP, a notification, a parked panel
+/// window). Works whether or not this instance moves the PiP.
+#[cfg(windows)]
+pub fn front_side() -> Option<bool> {
+    imp::front_side()
+}
+
+#[cfg(not(windows))]
+pub fn front_side() -> Option<bool> {
+    None
+}
+
 #[cfg(not(windows))]
 pub fn spawn() {}
 
@@ -502,6 +516,12 @@ mod imp {
         if away == Some(true) {
             restore_now();
         }
+    }
+
+    pub fn front_side() -> Option<bool> {
+        // SAFETY: plain read of the foreground window.
+        let kind = classify(unsafe { GetForegroundWindow() });
+        (!kind.is_neutral()).then_some(kind == Foreground::Arkadia)
     }
 
     fn classify(hwnd: HWND) -> Foreground {
