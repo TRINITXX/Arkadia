@@ -22,6 +22,8 @@ interface Mark {
   kind: string;
   /** Its top, 0..1 of the column. */
   at: number;
+  /** Its height, 0..1 of the column: drawn for a visual only. */
+  size: number;
   preview: string;
   el: HTMLElement;
 }
@@ -35,11 +37,12 @@ const topIn = (scroller: HTMLElement, el: HTMLElement) =>
 /**
  * A map of the conversation on the column's right edge (the user's pick 12
  * of 01/11/2026): a tick per message, green the user's, violet Claude's
- * answers, orange its questions, blue its visuals, red its errors (the
- * units' `data-mark`), and the part on screen framed. Hovered, a tick says
- * what it is; clicked, the column goes there. Only for a conversation of a
- * few screens, in a pane wide enough. Light: the marks are read on a slow
- * clock, the frame alone follows the scroll.
+ * answers, orange its questions, red its errors, and each visual an orange
+ * frame as tall as its card (the units' `data-mark`). No frame of the part
+ * on screen: it read as a second scrollbar (the user's ask of 29/11/2026).
+ * Hovered, a tick says what it is; clicked, the column goes there. Only for
+ * a conversation of a few screens, in a pane wide enough. Light: the marks
+ * are read on a slow clock, never at each scroll.
  */
 export const ChatMinimap = memo(function ChatMinimap({
   scrollRef,
@@ -55,7 +58,7 @@ export const ChatMinimap = memo(function ChatMinimap({
   onLeave: () => void;
 }) {
   const [marks, setMarks] = useState<Mark[]>([]);
-  const [view, setView] = useState({ top: 0, height: 1, long: false });
+  const [long, setLong] = useState(false);
   const [box, setBox] = useState({ top: 0, height: 0 });
   const [hover, setHover] = useState<Mark | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -67,26 +70,18 @@ export const ChatMinimap = memo(function ChatMinimap({
     const inner = innerRef.current;
     if (!scroller || !inner) return;
     const wide = () => scroller.clientWidth >= MIN_PANE_PX;
-    // The part on screen, at each scroll: cheap.
-    const readView = () => {
-      const total = Math.max(1, scroller.scrollHeight);
-      setView({
-        top: scroller.scrollTop / total,
-        height: scroller.clientHeight / total,
-        long: wide() && total >= scroller.clientHeight * MIN_SCREENS,
-      });
-    };
     // The marks: each one's place in the whole column. Never while the map
     // can't show (narrow pane).
     const readMarks = () => {
-      readView();
-      if (!wide()) return;
       const total = Math.max(1, scroller.scrollHeight);
+      setLong(wide() && total >= scroller.clientHeight * MIN_SCREENS);
+      if (!wide()) return;
       setBox({ top: scroller.offsetTop, height: scroller.clientHeight });
       setMarks(
         [...inner.querySelectorAll<HTMLElement>("[data-mark]")].map((el) => ({
           kind: el.dataset.mark ?? "claude",
           at: topIn(scroller, el) / total,
+          size: el.offsetHeight / total,
           preview: el.dataset.preview ?? "",
           el,
         })),
@@ -102,23 +97,27 @@ export const ChatMinimap = memo(function ChatMinimap({
     readMarks();
     const observer = new ResizeObserver(later);
     observer.observe(scroller);
-    observer.observe(inner);
-    scroller.addEventListener("scroll", readView, { passive: true });
+    // Its border box: the room kept under the column is its padding, trimmed
+    // as the column scrolls (`trimFoldRoom`), and the total moves with it.
+    observer.observe(inner, { box: "border-box" });
     return () => {
       window.clearTimeout(timer.current);
       timer.current = undefined;
       observer.disconnect();
-      scroller.removeEventListener("scroll", readView);
     };
   }, [scrollRef, innerRef, version]);
 
   // A tick gone (a rewind) or the map gone (a short chat again): no hover
   // left behind.
   useEffect(() => {
-    if (hover && (!hover.el.isConnected || !view.long)) setHover(null);
-  }, [hover, marks, view.long]);
+    if (hover && (!hover.el.isConnected || !long)) setHover(null);
+  }, [hover, marks, long]);
 
-  if (!view.long || marks.length === 0) return null;
+  if (!long || marks.length === 0) return null;
+  // The hover's bubble faces the middle of a visual's frame, a tick itself.
+  const anchor = hover
+    ? hover.at + (hover.kind === "visual" ? hover.size / 2 : 0)
+    : 0;
   const go = (mark: Mark) => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -141,15 +140,18 @@ export const ChatMinimap = memo(function ChatMinimap({
       style={{ top: box.top + 12, height: Math.max(0, box.height - 24) }}
       aria-hidden
     >
-      <div
-        className="view"
-        style={{ top: `${view.top * 100}%`, height: `${view.height * 100}%` }}
-      />
       {marks.map((mark, i) => (
         <i
-          key={i}
+          // A new kind at this place (older units loaded above) is a new
+          // mark: never a tick stretched into a frame.
+          key={`${i}-${mark.kind}`}
           className={mark.kind}
-          style={{ top: `${mark.at * 100}%` }}
+          style={{
+            top: `${mark.at * 100}%`,
+            // A visual is a frame as tall as the card (the user's ask of
+            // 29/11/2026), the other marks ticks.
+            height: mark.kind === "visual" ? `${mark.size * 100}%` : undefined,
+          }}
           onMouseEnter={() => setHover(mark)}
           onMouseLeave={() => setHover(null)}
           onClick={() => go(mark)}
@@ -159,12 +161,12 @@ export const ChatMinimap = memo(function ChatMinimap({
         <div
           className="peek"
           style={{
-            top: `${hover.at * 100}%`,
+            top: `${anchor * 100}%`,
             // Kept inside the map's height at its two ends.
             transform:
-              hover.at < 0.1
+              anchor < 0.1
                 ? "none"
-                : hover.at > 0.9
+                : anchor > 0.9
                   ? "translateY(-100%)"
                   : "translateY(-50%)",
           }}
