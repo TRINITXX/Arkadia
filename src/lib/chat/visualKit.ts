@@ -246,22 +246,27 @@ function talkKeys(B){var ta=B.remark,talk=null;
 // wide) is not one; a size not known yet (an image still loading) counts.
 function pictured(o){return Array.prototype.some.call(o.querySelectorAll("img,svg,video,picture,canvas"),function(m){var w=m.getBoundingClientRect().width;return !w||w>=64;});}
 // A short card whose text the page squeezed beside a box of its own (a swatch,
-// a block of fixed width): a run of text under 60% of its text area's width that
-// wraps past three lines. Its lines are measured, never its element's box (a
-// flex row stretches one line to its swatch's height), one run per box that
-// holds it (plain inline tags join it). Null while the card is not laid out
-// (hidden tab).
+// a block of fixed width): a run of text under 60% of its text area's width
+// that wraps three times or more. Only wraps count, the lines a text node
+// breaks onto by itself: never its element's box (a flex row stretches one
+// line to its swatch's height), nor lines the page broke on purpose (a short
+// list, one item per line). One run per box that holds the text (plain inline
+// tags join it). Null while the card is not laid out (hidden tab).
 function squeezed(b){var st=b.querySelector(".ark-st"),full=st?st.getBoundingClientRect().width:0;if(!full)return null;
  var runs=[],walk=document.createTreeWalker(st,4),n;
  while((n=walk.nextNode())){if(!n.data.trim())continue;
-  var box=n.parentNode;while(box!==st&&/^(inline|contents)$/.test(window.getComputedStyle(box).display))box=box.parentNode;
-  var R=document.createRange();R.selectNodeContents(n);var r=R.getBoundingClientRect(),run=null;
+  var p=n.parentNode,box=p;while(box!==st&&/^(inline|contents)$/.test(window.getComputedStyle(box).display))box=box.parentNode;
+  var R=document.createRange();R.selectNodeContents(n);var r=R.getBoundingClientRect(),run=null,tops={},lines=0;
   if(!r.width)continue;
+  Array.prototype.forEach.call(R.getClientRects(),function(c){var k=Math.round(c.top);if(c.width>0&&!tops[k]){tops[k]=1;lines++;}});
+  // Where the page keeps its newlines (pre-line, pre-wrap…), each piece of
+  // text between them starts a line on purpose (a blank one draws none).
+  var parts=/^(pre|break-spaces)/.test(window.getComputedStyle(p).whiteSpace)?n.data.split("\\n").filter(function(s){return /\\S/.test(s);}).length:1,wraps=Math.max(0,lines-Math.max(1,parts));
   for(var i=0;i<runs.length;i++)if(runs[i].box===box)run=runs[i];
-  if(!run)runs.push({box:box,l:r.left,t:r.top,r:r.right,b:r.bottom});
-  else{run.l=Math.min(run.l,r.left);run.t=Math.min(run.t,r.top);run.r=Math.max(run.r,r.right);run.b=Math.max(run.b,r.bottom);}
+  if(!run)runs.push({box:box,l:r.left,r:r.right,wraps:wraps});
+  else{run.l=Math.min(run.l,r.left);run.r=Math.max(run.r,r.right);run.wraps+=wraps;}
  }
- return runs.some(function(u){var cs=window.getComputedStyle(u.box),lh=parseFloat(cs.lineHeight)||(parseFloat(cs.fontSize)||16)*1.25;return u.r-u.l<full*0.6&&u.b-u.t>lh*3.5;});}
+ return runs.some(function(u){return u.r-u.l<full*0.6&&u.wraps>=3;});}
 function mark(kind,i){return kind==="letter"?String.fromCharCode(65+i):(i<9?"0":"")+(i+1);}
 function group(src){return {title:src?at(src,"data-title"):"",sub:src?at(src,"data-sub"):"",forLine:src?at(src,"data-for"):"",blocks:[],qs:[],previews:[],seen:false};}
 function question(c,G){

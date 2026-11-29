@@ -177,17 +177,19 @@ describe("the choice kit", () => {
   /**
    * happy-dom lays nothing out: a short card's text area 132px wide (none in
    * a hidden tab), the text right in a `.r` row squeezed to 30px over 15
-   * lines, the one word of a `.one` box on a single line.
+   * lines, the one word of a `.one` box on a single line, a `.list` of days
+   * one per line (its `<br>`, or its newlines in one text), each 50px wide,
+   * and two `.paras` broken by a blank line, squeezed to 30px over 6 lines.
    */
   const squeeze = (win: Window) => {
     const real = win.Element.prototype.getBoundingClientRect;
     type Rect = ReturnType<typeof real>;
-    const rect = (width: number, height: number) =>
+    const rect = (width: number, height: number, top = 0) =>
       ({
         left: 0,
-        top: 0,
+        top,
         right: width,
-        bottom: height,
+        bottom: top + height,
         width,
         height,
       }) as Rect;
@@ -196,11 +198,38 @@ describe("the choice kit", () => {
         return this.closest("[hidden]") ? rect(0, 0) : rect(132, 40);
       return real.call(this);
     };
+    const days = ["Lundi", "Mardi", "Mercredi", "Jeudi"];
+    /** A text node's line boxes. */
+    const lines = (range: { startContainer: Node }): Rect[] => {
+      const text = range.startContainer;
+      const holder = text.parentElement;
+      if (holder?.classList.contains("r"))
+        return Array.from({ length: 15 }, (_, i) => rect(30, 20, i * 20));
+      if (holder?.classList.contains("one")) return [rect(46, 20)];
+      if (holder?.classList.contains("paras"))
+        return Array.from({ length: 6 }, (_, i) => rect(30, 20, i * 20));
+      const said = text.textContent?.trim() ?? "";
+      if (holder?.classList.contains("list") && said.includes("\n"))
+        return days.map((_, i) => rect(50, 20, i * 20));
+      const day = days.indexOf(said);
+      if (holder?.classList.contains("list") && day >= 0)
+        return [rect(50, 20, day * 20)];
+      return [];
+    };
+    win.Range.prototype.getClientRects = function () {
+      return lines(this) as unknown as ReturnType<
+        typeof win.Range.prototype.getClientRects
+      >;
+    };
     win.Range.prototype.getBoundingClientRect = function () {
-      const holder = this.startContainer.parentElement;
-      if (holder?.classList.contains("r")) return rect(30, 300);
-      if (holder?.classList.contains("one")) return rect(46, 20);
-      return rect(0, 0);
+      const all = lines(this);
+      if (!all.length) return rect(0, 0);
+      const top = all[0].top;
+      return rect(
+        Math.max(...all.map((r) => r.width)),
+        all[all.length - 1].bottom - top,
+        top,
+      );
     };
   };
 
@@ -209,17 +238,35 @@ describe("the choice kit", () => {
       `<div class="ark-choice">
       <div class="ark-question" data-title="Couleurs"><div class="ark-option"><div class="r"><div class="sw"></div>Rouge vif</div></div><div class="ark-option">Bleu</div></div>
       <div class="ark-question" data-title="Mots"><div class="ark-option"><div class="r"><div class="sw"></div><div class="one">Rouge</div></div></div><div class="ark-option">B</div></div>
+      <div class="ark-question" data-title="Jours"><div class="ark-option"><div class="list">Lundi<br>Mardi<br>Mercredi<br>Jeudi</div></div><div class="ark-option">Week-end</div></div>
     </div>`,
       true,
       true,
       squeeze,
     );
-    const [colors, words] = all(".ark-grid");
+    const [colors, words, list] = all(".ark-grid");
     expect(colors.classList.contains("ark-long")).toBe(true);
-    // One line beside a tall swatch is not squeezed.
+    // One line beside a tall swatch is not squeezed, nor a short list the page broke itself.
     expect(words.classList.contains("ark-long")).toBe(false);
-    // The frame widened with them (420px sized for short cards): two long cards side by side.
+    expect(list.classList.contains("ark-long")).toBe(false);
+    // The frame widened with them: two long cards side by side.
     expect(parseInt(q(".ark-choice").style.maxWidth, 10)).toBe(2 * 280 + 12);
+  });
+
+  it("counts the lines a page keeps its newlines for as no squeeze, its blank ones as nothing", () => {
+    const { all } = page(
+      `<div class="ark-choice">
+      <div class="ark-question" data-title="Jours"><div class="ark-option"><div class="list" style="white-space:pre-line">Lundi\nMardi\nMercredi\nJeudi</div></div><div class="ark-option">Week-end</div></div>
+      <div class="ark-question" data-title="Notes"><div class="ark-option"><div class="paras" style="white-space:pre-line">Un texte assez long ici\n\nTexte deux\n</div></div><div class="ark-option">Rien</div></div>
+    </div>`,
+      true,
+      true,
+      squeeze,
+    );
+    const [list, notes] = all(".ark-grid");
+    expect(list.classList.contains("ark-long")).toBe(false);
+    // Six lines for two pieces of text: four wraps, squeezed.
+    expect(notes.classList.contains("ark-long")).toBe(true);
   });
 
   it("measures a squeeze in a hidden tab once it shows", () => {
