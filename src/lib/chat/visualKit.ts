@@ -15,7 +15,8 @@
  * size: it drops the cap that fits media to the pane's height, and a max-width
  * the page's CSS gives it, which together left a phone screenshot a third of
  * its card wide (Alexis, 13/11/2026). One with a width, height or style
- * attribute stays as the page sized it.
+ * attribute stays as the page sized it. Its question's cards take the long
+ * ones' width, room for a text beside it (29/11/2026).
  *
  * Added to a page only when it uses the kit (`usesChoiceKit`). The kit moves
  * the page's own nodes into its cards, never re-parses their text, and keeps
@@ -240,6 +241,9 @@ function talkKeys(B){var ta=B.remark,talk=null;
  ta.addEventListener("keyup",function(e){if(e.key===" "&&talk)release();});
  ta.addEventListener("blur",release);
 }
+// A picture that needs room beside a text: an icon (laid out under 64px
+// wide) is not one; a size not known yet (an image still loading) counts.
+function pictured(o){return Array.prototype.some.call(o.querySelectorAll("img,svg,video,picture,canvas"),function(m){var w=m.getBoundingClientRect().width;return !w||w>=64;});}
 function mark(kind,i){return kind==="letter"?String.fromCharCode(65+i):(i<9?"0":"")+(i+1);}
 function group(src){return {title:src?at(src,"data-title"):"",sub:src?at(src,"data-sub"):"",forLine:src?at(src,"data-for"):"",blocks:[],qs:[],previews:[],seen:false};}
 function question(c,G){
@@ -248,7 +252,7 @@ function question(c,G){
  (function keep(w){nodes(w).forEach(function(n){if(blank(n)||has(n,"ark-option"))return;if(n.nodeType===1&&n.querySelector(".ark-option"))keep(n);else Q.extra.push(n);});})(c);
  Array.prototype.filter.call(c.querySelectorAll(".ark-option"),function(o){return o.parentNode.closest(".ark-question")===c;}).forEach(function(o,i){
   var long=o.hasAttribute("data-title"),label=long?at(o,"data-title"):txt(o);
-  Q.opts.push({src:o,long:long,label:label,sub:at(o,"data-sub"),reco:o.hasAttribute("data-reco"),mk:mark(kind,i),preview:o.hasAttribute("data-preview")?at(o,"data-preview"):txt(o),len:txt(o).length,on:o.hasAttribute("data-reco")});
+  Q.opts.push({src:o,long:long,media:pictured(o),label:label,sub:at(o,"data-sub"),reco:o.hasAttribute("data-reco"),mk:mark(kind,i),preview:o.hasAttribute("data-preview")?at(o,"data-preview"):txt(o),len:txt(o).length,on:o.hasAttribute("data-reco")});
  });
  if(!Q.multi){var one=false;Q.opts.forEach(function(o){if(o.on&&one)o.on=false;if(o.on)one=true;});}
  G.qs.push(Q);return Q;
@@ -290,7 +294,10 @@ function mount(root){
   else if(B.kind==="preview"){var pv=el("div","ark-prev");moveAll(B.src,pv);B.box=pv;sec.appendChild(pv);}
   else{
    if(B.extra.length){var x=el("div","ark-qx");B.extra.forEach(function(e){x.appendChild(e);});sec.appendChild(x);}
-   var grid=el("div","ark-grid"+(B.opts.some(function(o){return o.long;})?" ark-long":""));
+   // A picture in an option gets the long cards' width: at the short ones', a
+   // thumbnail beside its text left the text a few letters wide (the user's
+   // report of 29/11/2026).
+   var grid=el("div","ark-grid"+(B.opts.some(function(o){return o.long||o.media;})?" ark-long":""));
    grid.setAttribute("role",B.multi?"group":"radiogroup");if(B.title)grid.setAttribute("aria-label",B.title);
    B.opts.forEach(function(o){
     var b=el("button","ark-opt");b.type="button";b.setAttribute("role",B.multi?"checkbox":"radio");

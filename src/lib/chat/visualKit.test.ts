@@ -155,6 +155,18 @@ describe("the choice kit", () => {
     );
   });
 
+  it("gives a question whose options hold a picture the long cards' width", () => {
+    const { all } = page(`<div class="ark-choice">
+      <div class="ark-question" data-title="Clips"><div class="ark-option"><div class="r"><img src="data:," alt=""><div><b>Un clip</b></div></div></div><div class="ark-option">Sans image</div></div>
+      <div class="ark-question" data-title="Mots"><div class="ark-option">A</div><div class="ark-option">B</div></div>
+      <div class="ark-question" data-title="Dessins"><div class="ark-option"><svg></svg>Un schéma</div><div class="ark-option"><video></video>Une vidéo</div></div>
+    </div>`);
+    const [clips, words, drawn] = all(".ark-grid");
+    expect(clips.classList.contains("ark-long")).toBe(true);
+    expect(words.classList.contains("ark-long")).toBe(false);
+    expect(drawn.classList.contains("ark-long")).toBe(true);
+  });
+
   it("lets a mockup in an option fill its card, never the pane-height cap", () => {
     const win = new Window({ url: "http://localhost/" });
     const doc = win.document;
