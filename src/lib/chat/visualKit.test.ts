@@ -4,10 +4,17 @@ import { VISUAL_THEME_CSS } from "@/lib/chat/chatVisual";
 import { VISUAL_KIT_CSS, VISUAL_KIT_JS } from "@/lib/chat/visualKit";
 
 /** A page with the kit run over it, in a window of its own; `sent`: what it chose. */
-function page(body: string, framed = true, asks = true) {
+function page(
+  body: string,
+  framed = true,
+  asks = true,
+  /** Run on the window before the kit (a layout stub). */
+  setup?: (win: Window) => void,
+) {
   const win = new Window({ url: "http://localhost/" });
   const doc = win.document;
   doc.body.innerHTML = body;
+  setup?.(win);
   const sent: string[] = [];
   /** The images each choice carried. */
   const shots: unknown[] = [];
@@ -165,6 +172,70 @@ describe("the choice kit", () => {
     expect(clips.classList.contains("ark-long")).toBe(true);
     expect(words.classList.contains("ark-long")).toBe(false);
     expect(drawn.classList.contains("ark-long")).toBe(true);
+  });
+
+  /**
+   * happy-dom lays nothing out: a short card's text area 132px wide (none in
+   * a hidden tab), the text right in a `.r` row squeezed to 30px over 15
+   * lines, the one word of a `.one` box on a single line.
+   */
+  const squeeze = (win: Window) => {
+    const real = win.Element.prototype.getBoundingClientRect;
+    type Rect = ReturnType<typeof real>;
+    const rect = (width: number, height: number) =>
+      ({
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+        width,
+        height,
+      }) as Rect;
+    win.Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this.classList.contains("ark-st"))
+        return this.closest("[hidden]") ? rect(0, 0) : rect(132, 40);
+      return real.call(this);
+    };
+    win.Range.prototype.getBoundingClientRect = function () {
+      const holder = this.startContainer.parentElement;
+      if (holder?.classList.contains("r")) return rect(30, 300);
+      if (holder?.classList.contains("one")) return rect(46, 20);
+      return rect(0, 0);
+    };
+  };
+
+  it("widens short cards whose text the page squeezed beside a box of its own", () => {
+    const { all, q } = page(
+      `<div class="ark-choice">
+      <div class="ark-question" data-title="Couleurs"><div class="ark-option"><div class="r"><div class="sw"></div>Rouge vif</div></div><div class="ark-option">Bleu</div></div>
+      <div class="ark-question" data-title="Mots"><div class="ark-option"><div class="r"><div class="sw"></div><div class="one">Rouge</div></div></div><div class="ark-option">B</div></div>
+    </div>`,
+      true,
+      true,
+      squeeze,
+    );
+    const [colors, words] = all(".ark-grid");
+    expect(colors.classList.contains("ark-long")).toBe(true);
+    // One line beside a tall swatch is not squeezed.
+    expect(words.classList.contains("ark-long")).toBe(false);
+    // The frame widened with them (420px sized for short cards): two long cards side by side.
+    expect(parseInt(q(".ark-choice").style.maxWidth, 10)).toBe(2 * 280 + 12);
+  });
+
+  it("measures a squeeze in a hidden tab once it shows", () => {
+    const { all, click } = page(
+      `<div class="ark-choice">
+      <section class="ark-group" data-title="Un"><div class="ark-question" data-title="Q"><div class="ark-option">A</div><div class="ark-option">B</div></div></section>
+      <section class="ark-group" data-title="Deux"><div class="ark-question" data-title="Couleurs"><div class="ark-option"><div class="r"><div class="sw"></div>Rouge vif</div></div><div class="ark-option">Bleu</div></div></section>
+    </div>`,
+      true,
+      true,
+      squeeze,
+    );
+    const colors = () => all(".ark-grid")[1];
+    expect(colors().classList.contains("ark-long")).toBe(false);
+    click(".ark-step", "Deux");
+    expect(colors().classList.contains("ark-long")).toBe(true);
   });
 
   it("lets a mockup in an option fill its card, never the pane-height cap", () => {

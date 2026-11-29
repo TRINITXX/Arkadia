@@ -16,7 +16,8 @@
  * the page's CSS gives it, which together left a phone screenshot a third of
  * its card wide (Alexis, 13/11/2026). One with a width, height or style
  * attribute stays as the page sized it. Its question's cards take the long
- * ones' width, room for a text beside it (29/11/2026).
+ * ones' width, room for a text beside it, and so do short cards whose text
+ * the page squeezed beside a box of its own, a swatch (29/11/2026).
  *
  * Added to a page only when it uses the kit (`usesChoiceKit`). The kit moves
  * the page's own nodes into its cards, never re-parses their text, and keeps
@@ -244,6 +245,23 @@ function talkKeys(B){var ta=B.remark,talk=null;
 // A picture that needs room beside a text: an icon (laid out under 64px
 // wide) is not one; a size not known yet (an image still loading) counts.
 function pictured(o){return Array.prototype.some.call(o.querySelectorAll("img,svg,video,picture,canvas"),function(m){var w=m.getBoundingClientRect().width;return !w||w>=64;});}
+// A short card whose text the page squeezed beside a box of its own (a swatch,
+// a block of fixed width): a run of text under 60% of its text area's width that
+// wraps past three lines. Its lines are measured, never its element's box (a
+// flex row stretches one line to its swatch's height), one run per box that
+// holds it (plain inline tags join it). Null while the card is not laid out
+// (hidden tab).
+function squeezed(b){var st=b.querySelector(".ark-st"),full=st?st.getBoundingClientRect().width:0;if(!full)return null;
+ var runs=[],walk=document.createTreeWalker(st,4),n;
+ while((n=walk.nextNode())){if(!n.data.trim())continue;
+  var box=n.parentNode;while(box!==st&&/^(inline|contents)$/.test(window.getComputedStyle(box).display))box=box.parentNode;
+  var R=document.createRange();R.selectNodeContents(n);var r=R.getBoundingClientRect(),run=null;
+  if(!r.width)continue;
+  for(var i=0;i<runs.length;i++)if(runs[i].box===box)run=runs[i];
+  if(!run)runs.push({box:box,l:r.left,t:r.top,r:r.right,b:r.bottom});
+  else{run.l=Math.min(run.l,r.left);run.t=Math.min(run.t,r.top);run.r=Math.max(run.r,r.right);run.b=Math.max(run.b,r.bottom);}
+ }
+ return runs.some(function(u){var cs=window.getComputedStyle(u.box),lh=parseFloat(cs.lineHeight)||(parseFloat(cs.fontSize)||16)*1.25;return u.r-u.l<full*0.6&&u.b-u.t>lh*3.5;});}
 function mark(kind,i){return kind==="letter"?String.fromCharCode(65+i):(i<9?"0":"")+(i+1);}
 function group(src){return {title:src?at(src,"data-title"):"",sub:src?at(src,"data-sub"):"",forLine:src?at(src,"data-for"):"",blocks:[],qs:[],previews:[],seen:false};}
 function question(c,G){
@@ -255,6 +273,10 @@ function question(c,G){
   Q.opts.push({src:o,long:long,media:pictured(o),label:label,sub:at(o,"data-sub"),reco:o.hasAttribute("data-reco"),mk:mark(kind,i),preview:o.hasAttribute("data-preview")?at(o,"data-preview"):txt(o),len:txt(o).length,on:o.hasAttribute("data-reco")});
  });
  if(!Q.multi){var one=false;Q.opts.forEach(function(o){if(o.on&&one)o.on=false;if(o.on)one=true;});}
+ // A picture in an option gets the long cards' width: at the short ones', a
+ // thumbnail beside its text left the text a few letters wide (the user's
+ // report of 29/11/2026). A squeeze from anything else shows once laid out (fit).
+ Q.wide=Q.opts.some(function(o){return o.long||o.media;});
  G.qs.push(Q);return Q;
 }
 function block(n,G,questions){
@@ -280,7 +302,7 @@ function mount(root){
  function width(){
   var w=flat?420:Math.max(520,groups.length*230+(groups.length-1)*10);
   groups.forEach(function(G){G.qs.forEach(function(Q){
-   var long=Q.opts.some(function(o){return o.long;}),n=Math.max(1,Math.min(Q.opts.length,long?3:4)),c=0;
+   var long=Q.wide,n=Math.max(1,Math.min(Q.opts.length,long?3:4)),c=0;
    Q.opts.forEach(function(o){var t=o.long?Math.max(66+o.label.length*8.6,220+o.len*0.6):36+o.label.length*8.2;if(t>c)c=t;});
    c=long?Math.max(280,Math.min(440,c)):Math.max(170,Math.min(300,c));
    w=Math.max(w,n*c+(n-1)*12);
@@ -294,10 +316,7 @@ function mount(root){
   else if(B.kind==="preview"){var pv=el("div","ark-prev");moveAll(B.src,pv);B.box=pv;sec.appendChild(pv);}
   else{
    if(B.extra.length){var x=el("div","ark-qx");B.extra.forEach(function(e){x.appendChild(e);});sec.appendChild(x);}
-   // A picture in an option gets the long cards' width: at the short ones', a
-   // thumbnail beside its text left the text a few letters wide (the user's
-   // report of 29/11/2026).
-   var grid=el("div","ark-grid"+(B.opts.some(function(o){return o.long||o.media;})?" ark-long":""));
+   var grid=el("div","ark-grid"+(B.wide?" ark-long":""));B.grid=grid;
    grid.setAttribute("role",B.multi?"group":"radiogroup");if(B.title)grid.setAttribute("aria-label",B.title);
    B.opts.forEach(function(o){
     var b=el("button","ark-opt");b.type="button";b.setAttribute("role",B.multi?"checkbox":"radio");
@@ -355,6 +374,17 @@ function mount(root){
  function idle(){cta.textContent=sendLabel;}
  // A remark keeps its height right when the pane's width changes or its tab shows again.
  function regrow(){groups.forEach(function(G){G.qs.forEach(function(Q){if(Q.remark&&Q.remark.value)grow(Q.remark);});});}
+ // A question whose short cards squeeze their text takes the long ones, and
+ // the frame's width with them (never a narrower one). Measured once its grid
+ // shows, again on a resize; once long, it stays long.
+ function fit(){var grew=false;
+  groups.forEach(function(G){G.qs.forEach(function(Q){
+   if(Q.wide||Q.fitted)return;var seen=false;
+   var tight=Q.opts.some(function(o){var s=squeezed(o.btn);if(s!==null)seen=true;return s===true;});
+   if(tight){Q.wide=true;Q.grid.classList.add("ark-long");grew=true;}else if(seen)Q.fitted=true;
+  });});
+  if(grew&&root.style.maxWidth)root.style.maxWidth=Math.max(parseInt(root.style.maxWidth,10)||0,Math.ceil(width()))+"px";
+ }
  function draw(){
   groups.forEach(function(G,gi){
    var on=gi===cur;
@@ -364,7 +394,7 @@ function mount(root){
    G.previews.forEach(fill);
   });
   shared.previews.forEach(fill);
-  regrow();
+  fit();regrow();
   if(!flat){var last=cur>=groups.length-1;next.hidden=last;if(!last)next.textContent="Liste suivante : "+groups[cur+1].title+"  \\u2192";
    var un=groups.filter(function(G){return !G.seen;}).map(function(G){return G.title;});
    left.textContent=un.length?(un.length===1?un[0]+" pas encore vue":un.slice(0,-1).join(", ")+" et "+un[un.length-1]+" pas encore vues"):"";}
@@ -407,7 +437,7 @@ function mount(root){
    var i=kind==="num"?+k-1:k.charCodeAt(0)-65;if(Q&&Q.opts[i])pick(Q,Q.opts[i]);else hit=false;}
   if(hit){root.classList.add("ark-nomo");requestAnimationFrame(function(){requestAnimationFrame(function(){root.classList.remove("ark-nomo");});});}
  });
- window.addEventListener("resize",regrow);
+ window.addEventListener("resize",function(){groups.forEach(function(G){G.qs.forEach(function(Q){Q.fitted=false;});});fit();regrow();});
  // Its state for its next load (keepSoon), and back from Arkadia.
  mounts.push({
   snap:function(){var qs=[];groups.forEach(function(G){G.qs.forEach(function(Q){qs.push({on:Q.opts.map(function(o){return o.on?1:0;}),r:Q.remark?Q.remark.value:"",p:(Q.pics||[]).map(function(p){return {n:p.n,url:p.url,m:p.m};})});});});
