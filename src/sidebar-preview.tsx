@@ -79,7 +79,8 @@ const tabs: Tab[] = [
   tab("t1", "ark", "Crash de Chrome au lancement"),
   tab("t2", "ark", "Note vocale envoyée en double"),
   tab("t3", "ark", "Habitudes d'utilisation d'Arkadia"),
-  tab("t6", "ark", "pwsh", false),
+  // A plain shell: listed too, with a hollow dot instead of a badge.
+  tab("t6", "ark", "C:\\Program Files\\PowerShell\\7\\pwsh.exe", false),
   tab("t4", "vtc", "Paywall et code promo"),
   tab("t5", "assets", "Catalogue de packs Superhéros"),
 ];
@@ -89,7 +90,6 @@ const states: Record<string, AgentStateValue> = {
   "t1-p": busy,
   "t2-p": { kind: "waiting", session_id: "s2", questionPending: true },
   "t3-p": busy,
-  "t6-p": busy,
   "t4-p": { kind: "waiting", session_id: "s4" },
   "t5-p": busy,
 };

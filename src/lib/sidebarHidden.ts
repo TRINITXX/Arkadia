@@ -1,26 +1,10 @@
 import type { Tab } from "@/types";
-import { aggregate, isActive, type AgentStateValue } from "./agentState";
+import type { AgentStateValue } from "./agentState";
 
 // Tabs hidden from the sidebar "Active" list until the next launch (right-click
 // → "Masquer jusqu'au prochain redémarrage"). In-memory only: the tab keeps
 // running, it just stops being listed. Typing in it, or Claude finishing a
 // turn in it, lists it again.
-
-/** Claude state of each tab: the aggregate of its panes (splits). */
-export function tabAgentStates(
-  tabs: Tab[],
-  paneStates: Record<string, AgentStateValue>,
-): Record<string, AgentStateValue> {
-  const byTab: Record<string, AgentStateValue> = {};
-  for (const tab of tabs) {
-    byTab[tab.id] = aggregate(
-      Object.keys(tab.panes).map(
-        (paneId) => paneStates[paneId] ?? { kind: "none" },
-      ),
-    );
-  }
-  return byTab;
-}
 
 /** How long a pane must keep waiting before its hidden tab comes back. Claude
  *  stamps ✳ in the title as soon as it hands back the prompt, but the count of
@@ -49,25 +33,20 @@ export function waitingTransitions(
   return { entered, left };
 }
 
-/** Active projects still shown under "Active". A project whose listed tabs
- *  (Claude busy or waiting) are all hidden goes back to "Inactive", so its
- *  tabs stay reachable. One the user never hid a tab of is left alone, even
- *  with no listed tab. */
+/** Active projects still shown under "Active". Every tab is listed there,
+ *  Claude or not: a project whose tabs are all hidden goes back to
+ *  "Inactive", so its tabs stay reachable. */
 export function visibleActiveProjectIds(
   activeProjectIds: ReadonlySet<string>,
   tabs: Tab[],
-  tabStates: Record<string, AgentStateValue>,
   hidden: ReadonlySet<string>,
 ): ReadonlySet<string> {
   if (hidden.size === 0) return activeProjectIds;
   const visible = new Set<string>();
   for (const projectId of activeProjectIds) {
-    const projectTabs = tabs.filter((t) => t.projectId === projectId);
-    const hasHidden = projectTabs.some((t) => hidden.has(t.id));
-    const hasListed = projectTabs.some(
-      (t) => !hidden.has(t.id) && isActive(tabStates[t.id] ?? { kind: "none" }),
-    );
-    if (!hasHidden || hasListed) visible.add(projectId);
+    if (tabs.some((t) => t.projectId === projectId && !hidden.has(t.id))) {
+      visible.add(projectId);
+    }
   }
   return visible;
 }

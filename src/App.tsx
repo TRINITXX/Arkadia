@@ -99,7 +99,6 @@ import { applyActiveReorder } from "@/lib/activeOrder";
 import { closeConfirmMessage } from "@/lib/closeConfirm";
 import {
   REVEAL_ON_WAITING_MS,
-  tabAgentStates,
   visibleActiveProjectIds,
   waitingTransitions,
 } from "@/lib/sidebarHidden";
@@ -549,11 +548,6 @@ export function App() {
       for (const { timer } of timers.values()) clearTimeout(timer);
     };
   }, []);
-  const tabStates = useMemo(
-    () => tabAgentStates(tabs, effectivePaneStates),
-    [tabs, effectivePaneStates],
-  );
-
   // Projects shown under the sidebar "Active" tab: received input this session
   // AND still have at least one open tab.
   const activeProjectIds = useMemo(
@@ -569,16 +563,10 @@ export function App() {
       ),
     [projects, activeInputProjectIds, tabs],
   );
-  // Minus those whose listed tabs are all hidden: back under "Inactive".
+  // Minus those whose tabs are all hidden: back under "Inactive".
   const sidebarActiveProjectIds = useMemo(
-    () =>
-      visibleActiveProjectIds(
-        activeProjectIds,
-        tabs,
-        tabStates,
-        hiddenSidebarTabIds,
-      ),
-    [activeProjectIds, tabs, tabStates, hiddenSidebarTabIds],
+    () => visibleActiveProjectIds(activeProjectIds, tabs, hiddenSidebarTabIds),
+    [activeProjectIds, tabs, hiddenSidebarTabIds],
   );
 
   const visibleTabs = useMemo(

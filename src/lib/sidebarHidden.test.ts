@@ -41,40 +41,20 @@ describe("waitingTransitions", () => {
 
 describe("visibleActiveProjectIds", () => {
   const active = new Set(["a", "b"]);
+  const tabs = [tab("t1", "a"), tab("t2", "a"), tab("t3", "b")];
 
-  it("sends a project back to Inactive once its last listed tab is hidden", () => {
-    const tabs = [tab("t1", "a"), tab("t2", "a"), tab("t3", "b")];
-    // t2 is a plain shell: never listed, so hiding t1 empties the group.
-    const states = { t1: waiting, t3: busy };
+  it("sends a project back to Inactive once all its tabs are hidden", () => {
     const visible = visibleActiveProjectIds(
       active,
       tabs,
-      states,
-      new Set(["t1"]),
+      new Set(["t1", "t2"]),
     );
     expect([...visible]).toEqual(["b"]);
   });
 
-  it("keeps the project while another of its tabs is listed", () => {
-    const tabs = [tab("t1", "a"), tab("t2", "a"), tab("t3", "b")];
-    const states = { t1: waiting, t2: busy, t3: busy };
-    const visible = visibleActiveProjectIds(
-      active,
-      tabs,
-      states,
-      new Set(["t1"]),
-    );
+  it("keeps the project while a plain shell tab of it is still listed", () => {
+    // t2 runs no Claude: it is listed all the same.
+    const visible = visibleActiveProjectIds(active, tabs, new Set(["t1"]));
     expect([...visible]).toEqual(["a", "b"]);
-  });
-
-  it("leaves alone a project with no listed tab that was never hidden", () => {
-    const tabs = [tab("t1", "a"), tab("t3", "b")];
-    const visible = visibleActiveProjectIds(
-      active,
-      tabs,
-      { t3: busy },
-      new Set(["t3"]),
-    );
-    expect([...visible]).toEqual(["a"]);
   });
 });

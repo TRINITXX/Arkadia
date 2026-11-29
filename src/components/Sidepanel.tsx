@@ -171,8 +171,8 @@ type DropData =
 
 // One entry per tab, in tab-bar order (`tabs` array order — drag-reordering
 // the tabs reorders them too). A tab's state is the aggregate of its panes
-// (splits); only tabs with an active Claude session (busy/waiting) show up —
-// idle tabs are left out entirely.
+// (splits). The "Active" list shows every tab (`listAll`); the Inactive rows'
+// badges only those with a Claude busy or waiting.
 interface TabAgentState {
   tabId: string;
   /** Title of the tab's active pane, minus the status glyph Claude Code stamps
@@ -185,6 +185,7 @@ function projectAgentStates(
   projectId: string,
   tabs: Tab[],
   paneAgentStates: Record<string, AgentStateValue>,
+  listAll = false,
 ): TabAgentState[] {
   const states: TabAgentState[] = [];
   for (const tab of tabs) {
@@ -194,7 +195,7 @@ function projectAgentStates(
         (paneId) => paneAgentStates[paneId] ?? { kind: "none" },
       ),
     );
-    if (!isActive(tabState)) continue;
+    if (!listAll && !isActive(tabState)) continue;
     states.push({
       tabId: tab.id,
       title:
@@ -541,6 +542,7 @@ export function Sidepanel({
                       project.id,
                       tabs,
                       paneAgentStates,
+                      true,
                     ).filter((s) => !hiddenTabIds.has(s.tabId))}
                     accountMarks={accountMarks}
                   />
@@ -956,6 +958,19 @@ interface ActiveProjectGroupProps extends Omit<
   accountMarks: Record<string, AccountMark>;
 }
 
+/** State of a listed tab: Claude's badge, or a hollow dot of the same size
+ *  for a tab with no Claude busy or waiting (a plain shell), so every title
+ *  lines up. */
+function TabStateDot({ state }: { state: AgentStateValue }) {
+  if (isActive(state)) return <AgentBadge state={state} size={8} inline />;
+  return (
+    <span
+      title="Pas de Claude en cours"
+      className="inline-block h-2 w-2 shrink-0 rounded-full border border-zinc-600"
+    />
+  );
+}
+
 /** Account of a listed tab, at the row's right edge (absent with one account). */
 function TabAccountDot({ mark }: { mark: AccountMark | undefined }) {
   if (!mark) return null;
@@ -968,8 +983,8 @@ function TabAccountDot({ mark }: { mark: AccountMark | undefined }) {
   );
 }
 
-/** Entry of the flat "Active" list: the project name as a quiet header, its
- *  tabs with a live Claude session listed underneath as clickable children.
+/** Entry of the flat "Active" list: the project name as a quiet header, all
+ *  its tabs (Claude or not) listed underneath as clickable children.
  *  The project's color bar runs along the whole group. Drag the header to
  *  reorder (persisted as `activeOrder`), middle-click it to close all tabs —
  *  or middle-click a single child to close just that tab. A project down to
@@ -1043,7 +1058,7 @@ function ActiveProjectGroup({
         >
           <div className="truncate text-[13px]">{project.name}</div>
           <div className="mt-[1px] flex items-center gap-2 text-xs">
-            <AgentBadge state={solo.state} size={8} inline />
+            <TabStateDot state={solo.state} />
             <span className="min-w-0 flex-1 truncate">{solo.title}</span>
             <TabAccountDot mark={accountMarks[solo.tabId]} />
           </div>
@@ -1113,7 +1128,7 @@ function ActiveProjectGroup({
               }`}
               title={title}
             >
-              <AgentBadge state={state} size={8} inline />
+              <TabStateDot state={state} />
               <span className="min-w-0 flex-1 truncate">{title}</span>
               <TabAccountDot mark={accountMarks[tabId]} />
             </button>
