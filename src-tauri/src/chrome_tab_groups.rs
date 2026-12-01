@@ -16,6 +16,10 @@
 //! with full Chrome sync (`has_setup_completed`) is a person's own and is
 //! left alone. The same write gives the profile the panel's default page
 //! zoom (`set_panel_zoom`): Chrome reads it only when a profile starts.
+//! It also marks a profile that died with the PC as closed cleanly
+//! (`clear_crash`): else each of the panel's profiles showed its own
+//! « Restaurer les pages ? » bubble at the next start, 7 in a row, on a page
+//! nobody needs back (01/12/2026).
 //! It runs in a child process of the same exe (`TIDY_ARG`):
 //! the store is data Arkadia does not control, and a panic in the LevelDB
 //! reader must not take Arkadia down (`panic = "abort"`).
@@ -45,6 +49,7 @@ pub(crate) struct Tidied {
     pub tabs: usize,
     pub sync_turned_off: bool,
     pub zoom_set: bool,
+    pub crash_cleared: bool,
 }
 
 /// The profile folder when Arkadia was started as `tidy`'s child.
@@ -65,11 +70,12 @@ pub fn run_child(profile: &Path) {
         "{}",
         match tidy(profile) {
             Ok(t) => format!(
-                "ok {} {} {} {}",
+                "ok {} {} {} {} {}",
                 t.groups,
                 t.tabs,
                 u8::from(t.sync_turned_off),
-                u8::from(t.zoom_set)
+                u8::from(t.zoom_set),
+                u8::from(t.crash_cleared)
             ),
             Err(e) => format!("err {e}"),
         }
@@ -121,18 +127,20 @@ fn parse_outcome(line: &str) -> Option<Result<Tidied, String>> {
     let groups = parts.next()?.parse().ok()?;
     let tabs = parts.next()?.parse().ok()?;
     let sync_turned_off = parts.next()? == "1";
-    // Absent from the line of a helper exe built before the zoom.
+    // Absent from the line of a helper exe built before them.
     let zoom_set = parts.next() == Some("1");
+    let crash_cleared = parts.next() == Some("1");
     Some(Ok(Tidied {
         groups,
         tabs,
         sync_turned_off,
         zoom_set,
+        crash_cleared,
     }))
 }
 
-/// Empties the Claude groups of the profile in folder `profile` and gives it
-/// the panel's zoom. Err while Chrome has its sync store open, or for a
+/// Empties the Claude groups of the profile in folder `profile`, gives it
+/// the panel's zoom and marks a crashed last run clean. Err while Chrome has its sync store open, or for a
 /// profile with full sync. A profile with no sync store yet is left as is:
 /// without its LOCK nothing proves Chrome has closed it.
 pub(crate) fn tidy(profile: &Path) -> Result<Tidied, String> {
@@ -161,6 +169,7 @@ pub(crate) fn tidy(profile: &Path) -> Result<Tidied, String> {
     let (mut prefs, stamp) = read_prefs(&prefs_file)?;
     let sync_turned_off = turn_off_tab_sync(&mut prefs);
     let zoom_set = set_panel_zoom(&mut prefs);
+    let crash_cleared = clear_crash(&mut prefs);
     let mut ids = HashSet::new();
     let mut entities = Vec::new();
     let mut iter = db.new_iter().map_err(|e| format!("sync store: {e}"))?;
@@ -191,7 +200,7 @@ pub(crate) fn tidy(profile: &Path) -> Result<Tidied, String> {
     }
     // After the store, so a refused rename does not keep the groups; still
     // under the LOCK.
-    let written = if sync_turned_off || zoom_set {
+    let written = if sync_turned_off || zoom_set || crash_cleared {
         write_prefs(&prefs_file, &prefs, &stamp)
     } else {
         Ok(())
@@ -207,7 +216,23 @@ pub(crate) fn tidy(profile: &Path) -> Result<Tidied, String> {
         tabs: doomed.len() - groups,
         sync_turned_off,
         zoom_set,
+        crash_cleared,
     })
+}
+
+/// Marks the last run of a profile Chrome did not close (PC crash, Chrome
+/// killed) as a clean one: Chrome shows « Restaurer les pages ? » only when
+/// `profile.exit_type` reads "Crashed" as the profile starts (tried on a
+/// throwaway profile killed twice, 01/12/2026: bubble, then none once
+/// marked). True when it changed.
+fn clear_crash(prefs: &mut Value) -> bool {
+    match prefs.pointer_mut("/profile/exit_type") {
+        Some(exit) if exit == "Crashed" => {
+            *exit = json!("Normal");
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Gives the profile the panel's default page zoom, unless it has one: a
@@ -519,14 +544,41 @@ mod tests {
     }
 
     #[test]
+    fn marks_a_crashed_run_clean_and_nothing_else() {
+        let mut crashed = json!({"profile": {"exit_type": "Crashed", "name": "x"}});
+        assert!(clear_crash(&mut crashed));
+        assert_eq!(
+            crashed,
+            json!({"profile": {"exit_type": "Normal", "name": "x"}})
+        );
+        assert!(!clear_crash(&mut crashed));
+
+        let mut ended = json!({"profile": {"exit_type": "SessionEnded"}});
+        assert!(!clear_crash(&mut ended));
+        assert_eq!(ended["profile"]["exit_type"], "SessionEnded");
+        assert!(!clear_crash(&mut json!({})));
+    }
+
+    #[test]
     fn reads_the_childs_outcome() {
         assert_eq!(
-            parse_outcome("ok 3 5 1 0"),
+            parse_outcome("ok 3 5 1 0 1"),
             Some(Ok(Tidied {
                 groups: 3,
                 tabs: 5,
                 sync_turned_off: true,
                 zoom_set: false,
+                crash_cleared: true,
+            }))
+        );
+        assert_eq!(
+            parse_outcome("ok 3 5 1 1"),
+            Some(Ok(Tidied {
+                groups: 3,
+                tabs: 5,
+                sync_turned_off: true,
+                zoom_set: true,
+                crash_cleared: false,
             }))
         );
         assert_eq!(
@@ -557,7 +609,10 @@ mod tests {
 
     #[test]
     fn empties_a_closed_profile_and_keeps_the_rest() {
-        let prefs = json!({"sync": {"selected_types_per_account": {"a": {"sync.tabs": true}}}});
+        let prefs = json!({
+            "profile": {"exit_type": "Crashed"},
+            "sync": {"selected_types_per_account": {"a": {"sync.tabs": true}}}
+        });
         let dir = profile_with(
             &[
                 ("c1", group("c1", "⌛Claude")),
@@ -574,6 +629,7 @@ mod tests {
                 tabs: 1,
                 sync_turned_off: true,
                 zoom_set: true,
+                crash_cleared: true,
             }
         );
         let mut db = DB::open(
@@ -591,12 +647,17 @@ mod tests {
             false
         );
         assert!(written["partition"]["default_zoom_level"]["x"].is_f64());
+        assert_eq!(written["profile"]["exit_type"], "Normal");
         assert!(!dir.path().join("Preferences.arkadia-tmp").exists());
     }
 
     #[test]
     fn leaves_an_open_or_fully_synced_profile_alone() {
-        let prefs = json!({"sync": {"selected_types_per_account": {"a": {"sync.tabs": true}}}});
+        // A running profile always reads "Crashed" on disk.
+        let prefs = json!({
+            "profile": {"exit_type": "Crashed"},
+            "sync": {"selected_types_per_account": {"a": {"sync.tabs": true}}}
+        });
         let dir = profile_with(&[("c1", group("c1", "⌛Claude"))], &prefs);
         let held = DB::open(
             dir.path().join("Sync Data").join("LevelDB"),

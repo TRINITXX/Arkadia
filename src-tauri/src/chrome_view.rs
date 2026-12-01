@@ -1035,8 +1035,8 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
         }
     ));
     // Chrome cannot have the profile's sync store open: the only moment its
-    // saved Claude groups can go and its default zoom be set
-    // (`chrome_tab_groups`).
+    // saved Claude groups can go, its default zoom be set and a crashed last
+    // run be marked clean (`chrome_tab_groups`).
     if profile_started {
         match crate::chrome_profile::profile_path(&dir)
             .ok_or_else(|| "no Chrome folder".to_string())
@@ -1058,6 +1058,9 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
                         "default zoom set to {} %",
                         crate::chrome_tab_groups::PANEL_ZOOM_PERCENT
                     ));
+                }
+                if t.crash_cleared {
+                    done.push("last run marked clean, no restore bubble".to_string());
                 }
                 if !done.is_empty() {
                     log(&format!("profile {dir} before launch: {}", done.join(", ")));
