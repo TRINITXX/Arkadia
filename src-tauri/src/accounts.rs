@@ -644,17 +644,28 @@ fn sync_account(id: &str) {
 }
 
 /// Config dir to hand a new pane (`CLAUDE_CONFIG_DIR`), after refreshing its
-/// shared files. `None` = main account, launched without the variable. An
-/// unknown id (account removed since) falls back to the main account.
+/// shared files. `None` = main account, launched without the variable: the
+/// main id, an invalid one (the credits' included), and a removed account
+/// (see [`keeps_own_dir`]).
 pub fn prepare_launch(account_id: Option<&str>) -> Option<PathBuf> {
     let id = account_id.unwrap_or(MAIN_ID);
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if !load_registry().accounts.iter().any(|a| a.id == id) {
+    let dir = secondary_dir(id)?;
+    let known = load_registry().accounts.iter().any(|a| a.id == id);
+    if !keeps_own_dir(known, &dir) {
         return None;
     }
-    let dir = secondary_dir(id)?;
     sync_account(id);
     Some(dir)
+}
+
+/// An account missing from the registry still launches on its own folder
+/// while that folder is there. On 2026-12-01 a crash emptied the registry:
+/// the chats of 4 accounts were started on the main one, hit its weekly limit,
+/// and blocked their own accounts in its place. A removed account has its
+/// folder renamed aside ([`set_aside`]), so it alone goes to the main one.
+fn keeps_own_dir(known: bool, dir: &Path) -> bool {
+    known || dir.is_dir()
 }
 
 /// Config dir of the account currently selected for new tabs.
@@ -1269,20 +1280,38 @@ pub async fn account_remove(id: String) -> Result<(), String> {
         return Err("le compte principal ne se retire pas".into());
     }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The folder goes aside first and must: a launch keeps a folder still
+    // there (`keeps_own_dir`), so a failed rename leaves the account listed.
+    let aside = match secondary_dir(&id) {
+        Some(_) => set_aside(&accounts_root(), &id)
+            .map_err(|e| format!("dossier du compte occupé, réessayer : {e}"))?,
+        None => None,
+    };
     let mut reg = load_registry();
     reg.accounts.retain(|a| a.id != id);
     if reg.current == id {
         reg.current = MAIN_ID.into();
     }
-    save_registry(&reg)?;
-    if let Some(dir) = secondary_dir(&id) {
-        if dir.exists() {
-            let aside = accounts_root().join(format!("{id}.removed-{}", now_ms()));
-            let _ = fs::rename(&dir, aside);
+    if let Err(e) = save_registry(&reg) {
+        if let Some(aside) = aside {
+            let _ = fs::rename(aside, accounts_root().join(&id));
         }
+        return Err(e);
     }
     let _ = fs::remove_file(usage_path(&id));
     Ok(())
+}
+
+/// Renames `<root>/<id>` to `<id>.removed-<ms>`, a name `valid_id` refuses,
+/// so it never reads as an account again. `Ok(None)`: no folder to move.
+fn set_aside(root: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
+    let dir = root.join(id);
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let aside = root.join(format!("{id}.removed-{}", now_ms()));
+    fs::rename(&dir, &aside)?;
+    Ok(Some(aside))
 }
 
 #[tauri::command]
@@ -1438,6 +1467,24 @@ mod tests {
         assert_eq!(from_sub, Some((tmp.join("app"), true)));
         // Bare repo: the shared git folder itself, as Claude Code keys it.
         assert_eq!(memory_root(&tmp.join("proj").join("main")), Some((bare, true)));
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn an_account_missing_from_a_lost_registry_keeps_its_own_folder() {
+        let tmp = std::env::temp_dir().join(format!("arkadia-owndir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        for id in ["6c78197d", "1e37cada"] {
+            fs::create_dir_all(tmp.join(id)).unwrap();
+        }
+        assert!(keeps_own_dir(true, &tmp.join("6c78197d")));
+        assert!(keeps_own_dir(false, &tmp.join("6c78197d")));
+
+        // A removed account: its folder set aside, under a name no id takes.
+        let aside = set_aside(&tmp, "1e37cada").unwrap().unwrap();
+        assert!(!keeps_own_dir(false, &tmp.join("1e37cada")));
+        assert!(!valid_id(&aside.file_name().unwrap().to_string_lossy()));
+        assert_eq!(set_aside(&tmp, "1e37cada").unwrap(), None);
         fs::remove_dir_all(&tmp).unwrap();
     }
 
