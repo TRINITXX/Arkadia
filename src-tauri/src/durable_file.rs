@@ -58,8 +58,8 @@ pub fn read_whole(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Replaces `path` with `text` whole: temp sibling, flush, rename.
-pub fn write_whole(path: &Path, text: &str) -> io::Result<()> {
+/// Replaces `path` with `contents` whole: temp sibling, flush, rename.
+pub fn write_whole(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     // Unique per call: two saves of the same file may run at once.
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = path
@@ -77,7 +77,7 @@ pub fn write_whole(path: &Path, text: &str) -> io::Result<()> {
     ));
     let written = (|| {
         let mut out = fs::File::create(&tmp)?;
-        out.write_all(text.as_bytes())?;
+        out.write_all(contents.as_ref())?;
         out.sync_all()?;
         drop(out);
         rename_with_retry(&tmp, path)

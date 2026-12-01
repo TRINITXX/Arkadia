@@ -327,9 +327,7 @@ pub async fn chrome_pairing_set(email: String, name: Option<String>) -> Result<(
         table.insert(email, Value::String(name));
     }
     let text = serde_json::to_string_pretty(&Value::Object(table)).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::durable_file::write_whole(&path, text).map_err(|e| e.to_string())
 }
 
 /// The panel's "open in browser": the artifact opens in the Chrome profile of

@@ -119,9 +119,7 @@ fn postpone_in(dir: &Path, id: &str, at: &str) -> Result<(), String> {
     };
     fields.insert("at".into(), Value::String(at.to_owned()));
     let out = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{id}.json.tmp"));
-    std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
+    crate::durable_file::write_whole(&file, out).map_err(|e| e.to_string())
 }
 
 /// Whether this instance launches reminders: only the daily build, as

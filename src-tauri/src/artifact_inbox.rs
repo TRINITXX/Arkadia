@@ -87,9 +87,8 @@ fn drop_in_inbox(dir: &Path, pane: &str, url: &str) -> std::io::Result<()> {
         pane_id: pane.to_string(),
         url: url.to_string(),
     })?;
-    let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, dir.join(format!("{name}.json")))
+    // Flushed and renamed whole: the watcher only takes `*.json`.
+    crate::durable_file::write_whole(&dir.join(format!("{name}.json")), body)
 }
 
 /// What a pane's `BROWSER` holds: this exe's link, which a rebuild never

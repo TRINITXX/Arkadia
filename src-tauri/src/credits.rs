@@ -223,13 +223,7 @@ fn store(next: &Stored) {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(next.clone());
     let path = state_file();
     if let Ok(text) = serde_json::to_string_pretty(next) {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = path.with_extension("arkadia-tmp");
-        if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, &path).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
+        let _ = crate::durable_file::write_whole(&path, text);
     }
 }
 

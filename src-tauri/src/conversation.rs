@@ -426,20 +426,15 @@ fn cache_image(dir: &Path, media_type: &str, b64: &str) -> Option<ConvImage> {
     let hash = Sha256::digest(&bytes);
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
     let path = dir.join(format!("{hex}.{}", ext_for_media_type(media_type)));
-    if !path.is_file() {
-        std::fs::create_dir_all(dir).ok()?;
-        // Write to a temp name then rename, so a crash never leaves a torn
-        // half-file under the final (content-addressed) name.
-        let tmp = dir.join(format!("{hex}.tmp-{}", Uuid::new_v4()));
-        std::fs::write(&tmp, &bytes).ok()?;
-        if std::fs::rename(&tmp, &path).is_err() {
-            // Lost a race with another writer of the same content: the final
-            // file exists either way; drop our temp.
-            let _ = std::fs::remove_file(&tmp);
-            if !path.is_file() {
-                return None;
-            }
-        }
+    // Written whole and flushed before it takes the final (content-addressed)
+    // name, so a crash never leaves a torn or empty image there. A failed
+    // write that lost a race with another writer of the same content still
+    // finds the file.
+    if !path.is_file()
+        && crate::durable_file::write_whole(&path, &bytes).is_err()
+        && !path.is_file()
+    {
+        return None;
     }
     Some(ConvImage {
         path: path.to_string_lossy().into_owned(),

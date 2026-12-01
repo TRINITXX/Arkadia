@@ -69,9 +69,7 @@ fn write_flag(dir: &Path, pane_id: &str, on: bool) -> std::io::Result<()> {
     let body = serde_json::to_string(&ViewFlag {
         only_messages: true,
     })?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, &path)
+    crate::durable_file::write_whole(&path, body)
 }
 
 fn set_flag(

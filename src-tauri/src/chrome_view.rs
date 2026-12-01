@@ -531,11 +531,7 @@ fn write_ack<T: Serialize>(id: &str, prepared: Option<&T>) {
         Some(p) => serde_json::to_string(p).unwrap_or_else(|_| "{}".into()),
         None => "{}".into(),
     };
-    let dir = inbox_dir();
-    let tmp = dir.join(format!("{id}.ack.tmp"));
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join(format!("{id}.ack")));
-    }
+    let _ = crate::durable_file::write_whole(&inbox_dir().join(format!("{id}.ack")), body);
 }
 
 /// Tells the hook waiting on request `id` that a window is being launched:

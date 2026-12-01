@@ -74,12 +74,9 @@ fn prompt_of(hook_input: &str) -> Option<String> {
     (!prompt.is_empty()).then(|| prompt.to_string())
 }
 
-/// Written under a temporary name then renamed, so a reader never sees half.
+/// Written whole (temp file, flush, rename), so a reader never sees half.
 fn write_capture(dir: &Path, pane: &str, text: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{pane}.tmp"));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, dir.join(format!("{pane}.txt")))
+    crate::durable_file::write_whole(&dir.join(format!("{pane}.txt")), text)
 }
 
 fn take_capture(dir: &Path, pane: &str) -> Option<String> {
