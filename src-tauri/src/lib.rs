@@ -11,6 +11,7 @@ mod chrome_view;
 mod claude_watcher;
 mod conversation;
 mod credits;
+mod durable_file;
 mod exe_link;
 // Only consumed by the release-only single-instance block below; in debug the
 // cfg removes that call site, so silence the resulting dead-code lint there.
@@ -326,6 +327,8 @@ pub fn run() {
             accounts::account_set_current,
             accounts::account_report_usage,
             credits::credits_state,
+            durable_file::durable_file_read,
+            durable_file::durable_file_write,
             credits::credits_refresh,
             credits::credits_console_login,
             artifact_view::artifact_view_show,

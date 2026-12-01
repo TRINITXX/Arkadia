@@ -2,10 +2,11 @@ import { describe, it, expect } from "vitest";
 import { storeIsHealthy } from "@/lib/storeHealth";
 import {
   ensureDurableOnLoad,
+  type BackupFiles,
   type DurableSpec,
   type Entries,
   type KvStore,
-  type StoreOpener,
+  type Snapshot,
 } from "@/lib/durableStore";
 
 // ── Minimal in-memory store seam (mirrors durableStore.test.ts) ─────────
@@ -28,23 +29,23 @@ function makeFakeStore(
   };
 }
 
-function makeOpener(seed: Record<string, Entries> = {}): StoreOpener {
-  const stores = new Map<string, ReturnType<typeof makeFakeStore>>();
-  for (const [name, e] of Object.entries(seed))
-    stores.set(name, makeFakeStore(e));
-  return async (name: string) => {
-    let s = stores.get(name);
-    if (!s) {
-      s = makeFakeStore();
-      stores.set(name, s);
-    }
-    return s;
+function makeFiles(seed: Record<string, Snapshot> = {}): BackupFiles {
+  const texts = new Map<string, string>();
+  for (const [name, snap] of Object.entries(seed))
+    texts.set(name, JSON.stringify({ snapshot: snap }));
+  return {
+    async read(name) {
+      return texts.get(name) ?? null;
+    },
+    async write(name, text) {
+      texts.set(name, text);
+    },
   };
 }
 
 const spec: DurableSpec = {
   base: "store",
-  ringSize: 3,
+  tiers: [{ slots: 3, spacingMs: 0 }],
   isHealthy: storeIsHealthy,
 };
 
@@ -84,13 +85,11 @@ describe("delete-all persists across load (durable ring regression)", () => {
     ];
     const primary = makeFakeStore(emptied);
     // A pre-delete backup still sits in the ring.
-    const open = makeOpener({
-      "store.bak1.json": [
-        ["snapshot", { savedAt: 50, data: [["projects", [{ id: "p1" }]]] }],
-      ],
+    const files = makeFiles({
+      "store.bak1.json": { savedAt: 50, data: [["projects", [{ id: "p1" }]]] },
     });
 
-    const res = await ensureDurableOnLoad(open, spec, primary, {
+    const res = await ensureDurableOnLoad(files, spec, primary, {
       heal: true,
       now: () => 1,
     });
@@ -103,11 +102,11 @@ describe("delete-all persists across load (durable ring regression)", () => {
   it("still restores over a genuinely crash-wiped primary (recovery intact)", async () => {
     const primary = makeFakeStore([]); // no keys → crash-wiped
     const data: Entries = [["projects", [{ id: "p1" }]]];
-    const open = makeOpener({
-      "store.bak1.json": [["snapshot", { savedAt: 50, data }]],
+    const files = makeFiles({
+      "store.bak1.json": { savedAt: 50, data },
     });
 
-    const res = await ensureDurableOnLoad(open, spec, primary, {
+    const res = await ensureDurableOnLoad(files, spec, primary, {
       heal: true,
       now: () => 1,
     });

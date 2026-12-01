@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { Store } from "@tauri-apps/plugin-store";
 import { DEFAULT_CUSTOM_PALETTE } from "@/lib/palettes";
 import { resolveBackgroundId } from "@/lib/backgrounds";
@@ -30,11 +31,14 @@ import {
   type Workspace,
 } from "@/types";
 import {
+  DAY_MS,
+  HOUR_MS,
   ensureDurableOnLoad,
   pushBackupIfHealthy,
+  type BackupFiles,
   type DurableSpec,
+  type Entries,
   type KvStore,
-  type StoreOpener,
 } from "@/lib/durableStore";
 import {
   normalizeSessionSnapshot,
@@ -239,24 +243,62 @@ function normalizeScrollbackLines(raw: unknown): number {
   );
 }
 
-/** Opens any plugin-store file as a durable-store-compatible KV handle. */
-const openStore: StoreOpener = async (name) =>
-  (await Store.load(name, { autoSave: false, defaults: {} })) as KvStore;
+/**
+ * Whole-file I/O in the app data dir (Rust `durable_file`): temp file, flush,
+ * rename. Used for store.json itself and its backups, so a crash never leaves
+ * a torn file. The plugin's in-place `save()` is never called on store.json;
+ * the plugin still rewrites it once on exit, with the same content, and a
+ * crash during that write is healed from the backups on the next launch.
+ */
+const durableFiles: BackupFiles = {
+  read: (name) => invoke<string | null>("durable_file_read", { name }),
+  write: (name, text) => invoke<void>("durable_file_write", { name, text }),
+};
 
 /**
- * Backup ring for store.json (store.bak1..3.json, alongside it). "Healthy" =
- * the store has been INITIALIZED by us (it carries a `projects` array, even an
- * empty one). A crash truncates the file so the plugin surfaces a completely
- * empty cache (no keys at all): that is the only unhealthy state, and the one
- * that triggers a restore on load. An empty `projects` list is a legitimate
- * user state (they deleted every project) and must persist — not be resurrected
- * from an old backup. See `storeIsHealthy`.
+ * Backups of store.json, alongside it: bak1 follows every save, bak2/bak3 are
+ * refreshed at most once an hour, bak4/bak5 at most once a day, so one copy is
+ * always at least 1 h old and one at least 24 h old. "Healthy" = the store has
+ * been INITIALIZED by us (it carries a `projects` array, even an empty one). A
+ * crash truncates the file so the plugin surfaces a completely empty cache (no
+ * keys at all): that is the only unhealthy state, and the one that triggers a
+ * restore on load. An empty `projects` list is a legitimate user state (they
+ * deleted every project) and must persist — not be resurrected from an old
+ * backup. See `storeIsHealthy`.
  */
 const STORE_SPEC: DurableSpec = {
   base: STORE_BASE,
-  ringSize: 3,
+  tiers: [
+    { slots: 1, spacingMs: 0 },
+    { slots: 2, spacingMs: HOUR_MS },
+    { slots: 2, spacingMs: DAY_MS },
+  ],
   isHealthy: storeIsHealthy,
 };
+
+// One write of store.json at a time, each with the latest content: two saves
+// racing could otherwise land the older one last.
+let persistChain: Promise<void> = Promise.resolve();
+
+/** Writes the store's whole content to its file (never in place). */
+function persist(store: Store): Promise<void> {
+  const run = persistChain.then(async () => {
+    const data = Object.fromEntries(await store.entries());
+    await durableFiles.write(STORE_FILE, JSON.stringify(data, null, 2));
+  });
+  persistChain = run.catch(() => {});
+  return run;
+}
+
+/** The plugin store as the durable layer sees it, saved through `persist`. */
+function durablePrimary(store: Store): KvStore {
+  return {
+    get: (key) => store.get(key),
+    set: (key, value) => store.set(key, value),
+    entries: () => store.entries() as Promise<Entries>,
+    save: () => persist(store),
+  };
+}
 
 let storePromise: Promise<Store> | null = null;
 
@@ -291,7 +333,7 @@ async function seedDevStore(store: Store): Promise<void> {
     if (key === KEY_SESSION_SNAPSHOT || key === KEY_LIMIT_STATE) continue;
     await store.set(key, value);
   }
-  await store.save();
+  await persist(store);
 }
 
 function normalizeAction(b: unknown): ActionButton {
@@ -444,7 +486,7 @@ async function tryMigrateFromLocalStorage(
     await store.set(KEY_USE_WEBGPU, state.useWebGPU);
     await store.set(KEY_CUSTOM_PALETTE, state.customPalette);
     await store.set(KEY_EDITOR_PROTOCOL, state.editorProtocol);
-    await store.save();
+    await persist(store);
     localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
     return state;
   } catch {
@@ -461,16 +503,23 @@ export async function loadState(
   // Guard: if store.json is corrupt/empty but a healthy backup exists, restore
   // it into the store (and heal the file) before we read any keys below. The
   // popup passes { heal: false } so it only reads — never touches the shared file.
-  await ensureDurableOnLoad(openStore, STORE_SPEC, store as KvStore, { heal });
+  await ensureDurableOnLoad(durableFiles, STORE_SPEC, durablePrimary(store), {
+    heal,
+  });
 
   const hasProjects = (await store.has(KEY_PROJECTS)) === true;
   if (!hasProjects) {
     const migrated = await tryMigrateFromLocalStorage(store);
     if (migrated) {
       // Seed a backup from the freshly-migrated legacy state.
-      await pushBackupIfHealthy(openStore, STORE_SPEC, store as KvStore, {
-        heal,
-      });
+      await pushBackupIfHealthy(
+        durableFiles,
+        STORE_SPEC,
+        durablePrimary(store),
+        {
+          heal,
+        },
+      );
       return migrated;
     }
   }
@@ -620,7 +669,7 @@ export async function loadLimitState(): Promise<LimitState> {
 export async function saveLimitState(state: LimitState): Promise<void> {
   const store = await getStore();
   await store.set(KEY_LIMIT_STATE, state);
-  await store.save();
+  await persist(store);
 }
 
 export async function saveState(state: PersistedState): Promise<void> {
@@ -655,10 +704,9 @@ export async function saveState(state: PersistedState): Promise<void> {
   if (state.sessionSnapshot && state.sessionSnapshot.tabs.length > 0) {
     await store.set(KEY_SESSION_SNAPSHOT, state.sessionSnapshot);
   }
-  await store.save();
-  // Rotate a healthy snapshot into the backup ring (main window only). Ordered
-  // after the primary save so at most one file is ever mid-write on a crash.
-  await pushBackupIfHealthy(openStore, STORE_SPEC, store as KvStore, {
+  await persist(store);
+  // Copy a healthy snapshot into the time-spaced backups (main window only).
+  await pushBackupIfHealthy(durableFiles, STORE_SPEC, durablePrimary(store), {
     heal: true,
   });
 }
