@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { publishFrame } from "@/lib/frameStore";
 import { clearPromptChunks } from "@/lib/promptClear";
 import {
+  dropIfUnheard,
   emptyAfterCapture,
   hookReportsFailure,
+  UNHEARD_WAIT_MS,
   waitForPrompt,
 } from "@/lib/useHiddenVoice";
 import type { CellRun, RenderPayload } from "@/types";
@@ -121,6 +123,52 @@ describe("emptyAfterCapture", () => {
     expect(keys()).toEqual(clearPromptChunks());
     field("");
     await done;
+  });
+});
+
+describe("dropIfUnheard", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(invoke).mockClear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const ESC = [0x1b];
+  /** Claude Code's status over the field, as seen through a PTY (v2.1.310). */
+  const screen = (status: string, text: string) =>
+    show([status, "─".repeat(40), `❯ ${text}`, "─".repeat(40)]);
+
+  it("drops a dictation no word came to, a second after the release", async () => {
+    screen("Voice: processing…", "");
+    const dropped = dropIfUnheard(PANE);
+    await vi.advanceTimersByTimeAsync(UNHEARD_WAIT_MS);
+    await expect(dropped).resolves.toBe(true);
+    expect(keys()).toEqual([ESC]);
+  });
+
+  it("lets the last words said land", async () => {
+    screen("Voice: processing…", "");
+    const dropped = dropIfUnheard(PANE);
+    await vi.advanceTimersByTimeAsync(400);
+    screen("Voice: processing…", "refais la vue");
+    await expect(dropped).resolves.toBe(false);
+    expect(keys()).toEqual([]);
+  });
+
+  it("sends no Esc to a dictation already over", async () => {
+    screen("", "");
+    const dropped = dropIfUnheard(PANE);
+    await vi.advanceTimersByTimeAsync(UNHEARD_WAIT_MS);
+    await expect(dropped).resolves.toBe(true);
+    expect(keys()).toEqual([]);
+  });
+
+  it("leaves a failure Claude Code tells to the usual end", async () => {
+    screen("No audio detected from microphone.", "");
+    const dropped = dropIfUnheard(PANE);
+    await vi.advanceTimersByTimeAsync(UNHEARD_WAIT_MS);
+    await expect(dropped).resolves.toBe(false);
+    expect(keys()).toEqual([]);
   });
 });
 

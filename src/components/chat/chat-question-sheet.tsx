@@ -65,7 +65,8 @@ const plainSpace = (e: React.KeyboardEvent) =>
  * (a reco naming none is a choice of its own), then the mic left of a free
  * field that shows only a caret. Dictation (the mic, Ctrl+Space, or Space
  * held as in the input) lands in the field that started it, its words dim
- * in the field as they come. A pick moves on to a question left.
+ * in the field as they come; moving to another question ends it. A pick
+ * moves on to a question left.
  * While it shows, Claude's message drops its questions (`useSheetReply`).
  * Enter in the field goes on to a question left, and sends once all are
  * answered; the button at its end steps forward and sends from the last
@@ -274,7 +275,19 @@ export function ChatQuestionSheet({
   const { questions } = round;
   const isAnswered = (q: RoundQuestion) =>
     !!roundReply([q], sheetReplyParts(sheet.answers).answers);
-  const goTo = (i: number) => setView({ replyId, step: i });
+  // Off to another question (the arrow, Enter, a bar, a pick): a dictation
+  // of the sheet ends, its words still land in the question that started it
+  // (the user's report of 01/12/2026), as in Claude's own questions
+  // (`ChatQuestionPanel`). Transcribing, it ends already.
+  const goTo = (i: number) => {
+    if (
+      i !== step &&
+      dictating !== null &&
+      (voice.status === "starting" || voice.status === "listening")
+    )
+      void voice.stop();
+    setView({ replyId, step: i });
+  };
   const q = questions[step];
   const a = sheet.answers[q.key] ?? {};
   const set = (id: string, patch: RoundAnswer) =>

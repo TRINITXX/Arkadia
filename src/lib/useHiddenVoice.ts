@@ -10,6 +10,7 @@ import {
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
 import { holdPaneShown } from "@/lib/shownPanes";
 import {
+  isDictating,
   isPromptField,
   promptFieldText,
   trustAnswerKey,
@@ -54,6 +55,11 @@ const CAPTURE_POLL_MS = 100;
 const RESTORE_WAIT_MS = 2_000;
 /** The clearing keys' effect on screen. */
 const EMPTY_WAIT_MS = 1_500;
+/**
+ * After the release, how long the last words said may take to show: past it,
+ * nothing was said (the user's ask of 01/12/2026).
+ */
+export const UNHEARD_WAIT_MS = 1_000;
 /** A wide grid keeps a long dictation on few rows. */
 const COLS = 160;
 const ROWS = 40;
@@ -61,6 +67,7 @@ const ROWS = 40;
 const ENTER = [0x0d];
 const SPACE = [0x20];
 const DOWN = [0x1b, 0x5b, 0x42];
+const ESC = [0x1b];
 
 function send(paneId: string, bytes: number[]): Promise<void> {
   return invoke("send_input", { sessionId: paneId, bytes });
@@ -204,11 +211,15 @@ async function clearPrompt(paneId: string): Promise<void> {
   }
 }
 
-/** Resolves true once the field's text passes `test`, false after `ms`. */
+/**
+ * Resolves true once the field's text passes `test`, false after `ms`.
+ * `dim`: a dictation's words still dim count (`promptFieldText`).
+ */
 function waitForField(
   paneId: string,
   test: (text: string) => boolean,
   ms: number,
+  dim = false,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false;
@@ -220,7 +231,7 @@ function waitForField(
       resolve(ok);
     };
     const check = () => {
-      const text = promptFieldText(getFrame(paneId));
+      const text = promptFieldText(getFrame(paneId), { dim });
       if (text !== null && test(text)) finish(true);
     };
     const unsubscribe = subscribeFrame(paneId, check);
@@ -249,6 +260,34 @@ export async function emptyAfterCapture(paneId: string): Promise<void> {
   }
 }
 
+/**
+ * A dictation released before any word showed. Claude Code would wait for
+ * words that never come: 1.5 s, then a second try on a fresh connection
+ * (v2.1.333), some 10 s of « transcription… » for a mic clicked by mistake
+ * (the user's report of 01/12/2026). Words said last show within
+ * UNHEARD_WAIT_MS: resolves false then, the dictation ends as usual. Else Esc
+ * drops it in Claude Code (its `cancelRecording`, mid-processing too) and it
+ * resolves true: nothing was said.
+ */
+export async function dropIfUnheard(paneId: string): Promise<boolean> {
+  const heard = await waitForField(
+    paneId,
+    (text) => text !== "",
+    UNHEARD_WAIT_MS,
+    true,
+  );
+  if (heard) return false;
+  const frame = getFrame(paneId);
+  if (isDictating(frame)) {
+    await send(paneId, ESC).catch(() => {});
+    return true;
+  }
+  // Over already (no Esc: on the idle prompt it would arm its rewind). A
+  // failure Claude Code tells (a dead mic, no network) or a dialog goes on
+  // to the usual end, which reports it.
+  return isPromptField(frame) && !voiceFailure(frame);
+}
+
 /** The text the hook kept, polled until it lands; null if nothing came. */
 async function takeCapture(paneId: string): Promise<string | null> {
   const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
@@ -262,7 +301,10 @@ async function takeCapture(paneId: string): Promise<string | null> {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** How a stop ended: the text handed to `onText`, or why not. */
+/**
+ * How a stop ended: the text handed to `onText` (none when nothing was said,
+ * `dropIfUnheard`), or why not.
+ */
 export type DictationEnd = { ok: true } | { ok: false; error: string };
 
 /**
@@ -297,6 +339,8 @@ export function useHiddenVoice(onText: (text: string) => void) {
   // (dim until final), while it records and transcribes. Frozen once Enter
   // goes (the field empties and refills), gone once the text lands.
   const [interim, setInterim] = useState("");
+  // A word showed in this dictation: its stop waits for the transcript.
+  const heardRef = useRef(false);
   const unwatchRef = useRef<(() => void) | null>(null);
   const unwatch = useCallback(() => {
     unwatchRef.current?.();
@@ -308,13 +352,14 @@ export function useHiddenVoice(onText: (text: string) => void) {
       // The screen as it was: the field just emptied may not show yet, and
       // its old words are no live words (`emptyPrompt`).
       const before = getFrame(paneId);
+      heardRef.current = false;
       setInterim("");
       const read = () => {
-        if (!mountedRef.current) return;
         const frame = getFrame(paneId);
         if (frame === before) return;
         const text = promptFieldText(frame, { dim: true });
-        if (text !== null) setInterim(text);
+        if (text) heardRef.current = true;
+        if (text !== null && mountedRef.current) setInterim(text);
       };
       unwatchRef.current = subscribeFrame(paneId, read);
     },
@@ -369,10 +414,14 @@ export function useHiddenVoice(onText: (text: string) => void) {
         quietRef.current = null;
         return Promise.resolve({ ok: false, error: "Aucune dictée en cours" });
       }
+      const heard = heardRef.current;
       stopSpaces();
       setStatus("transcribing");
       const stopping = (async () => {
         try {
+          // No word yet: over within a second if none comes, no text.
+          if (!heard && (await dropIfUnheard(paneId)))
+            return { ok: true } as const;
           // Enter only on the prompt field: on a dialog it would pick its
           // default answer, and mid-transcription it would send half the text.
           const ended = await waitForDictationEnd(paneId);
@@ -382,6 +431,10 @@ export function useHiddenVoice(onText: (text: string) => void) {
           }
           const failure = voiceFailure(frame);
           if (failure) throw new Error(voiceFailureText(failure));
+          // Words showed, none stayed: Enter would bring nothing (11 s).
+          if (!promptFieldText(frame, { dim: true })) {
+            throw new Error("Aucun texte reçu de la dictée");
+          }
           unwatch();
           await send(paneId, ENTER);
           const text = await takeCapture(paneId);
