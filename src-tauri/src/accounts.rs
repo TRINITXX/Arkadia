@@ -254,18 +254,12 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
 }
 
-/// tmp + rename, so a crash never leaves a torn file behind.
+/// Temp file, flush to disk, rename (`durable_file::write_whole`). A rename
+/// without the flush is not enough: after the 2026-12-01 crash accounts.json
+/// came back empty and Arkadia fell back to the main account alone.
 fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("arkadia-tmp");
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        e.to_string()
-    })
+    crate::durable_file::write_whole(path, &text).map_err(|e| e.to_string())
 }
 
 // ─── Registry ───────────────────────────────────────────────────────
