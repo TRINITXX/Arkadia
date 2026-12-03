@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { RenderPayload } from "@/types";
 import { holdPaneShown } from "@/lib/shownPanes";
+import { forgetDictationPane, noteDictationFrame } from "@/lib/dictationMute";
 
 const frames = new Map<string, RenderPayload>();
 const listeners = new Map<string, Set<() => void>>();
@@ -19,6 +20,8 @@ const listeners = new Map<string, Set<() => void>>();
 /** Stores a pane's latest frame and wakes that pane's subscribers. */
 export function publishFrame(payload: RenderPayload): void {
   frames.set(payload.session_id, payload);
+  // Chrome falls silent while any pane dictates (`dictationMute`).
+  noteDictationFrame(payload);
   const subs = listeners.get(payload.session_id);
   if (subs) for (const cb of subs) cb();
 }
@@ -64,6 +67,7 @@ export function releaseAdoptedPane(paneId: string): void {
 
 /** Forgets a closed pane's frame and subscribers. */
 export function dropFrame(paneId: string): void {
+  forgetDictationPane(paneId);
   frames.delete(paneId);
   listeners.delete(paneId);
   desktopSizes.delete(paneId);

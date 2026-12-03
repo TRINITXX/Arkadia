@@ -11,6 +11,7 @@ mod chrome_view;
 mod claude_watcher;
 mod conversation;
 mod credits;
+mod dictation_mute;
 mod durable_file;
 mod exe_link;
 // Only consumed by the release-only single-instance block below; in debug the
@@ -250,6 +251,8 @@ pub fn run() {
                 // The microphone kept awake while Arkadia is in front: a
                 // Bluetooth one would lose a dictation's first words.
                 mic_wake::spawn();
+                // Chrome falls silent while a dictation is under way.
+                dictation_mute::spawn();
                 // Nothing inside a wedged webview can repair it, so the
                 // watchdog lives out here (see `uiwatch`).
                 uiwatch::spawn_watchdog(app.handle().clone());
@@ -320,6 +323,7 @@ pub fn run() {
             voice::voice_pane,
             chat::chat_command,
             voice::voice_take,
+            dictation_mute::dictation_mute_set,
             accounts::accounts_state,
             accounts::account_add,
             accounts::account_remove,
@@ -444,6 +448,8 @@ pub fn run() {
                 if pip_follow::ENABLED {
                     pip_follow::restore_on_exit();
                 }
+                // Chrome's sound back, should Arkadia quit mid-dictation.
+                dictation_mute::restore_on_exit();
                 popup::log_line("[run] exiting");
             }
             tauri::RunEvent::WindowEvent {
@@ -1034,6 +1040,7 @@ mod tests {
             "ai_search_forget",
             "artifact_open_in_browser",
             "close_terminal",
+            "dictation_mute_set",
             "evict_transcript_cache",
             "get_text_range",
             "list_live_panes",

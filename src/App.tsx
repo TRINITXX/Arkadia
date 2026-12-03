@@ -142,6 +142,7 @@ import {
   publishFrame,
   sizeToReclaim,
 } from "@/lib/frameStore";
+import { forgetDictationPane } from "@/lib/dictationMute";
 import { useRemoteSnapshot } from "@/lib/useRemoteSnapshot";
 import { useRemoteActions } from "@/lib/useRemoteActions";
 import {
@@ -2687,6 +2688,9 @@ export function App() {
       }),
       subscribeStable<ClosedPayload>(listen, "terminal-closed", (payload) => {
         const paneId = payload.session_id;
+        // The chat's hidden dictation pane has no tab: its Claude Code
+        // quitting mid-dictation gives Chrome's sound back all the same.
+        forgetDictationPane(paneId);
         const tabId = paneToTab.current.get(paneId);
         if (!tabId) return;
         void closePaneRef.current(tabId, paneId);
