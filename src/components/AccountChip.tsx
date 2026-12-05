@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
-import { accountTooltip, formatPct, type AccountsState } from "@/lib/accounts";
+import {
+  accountTooltip,
+  currentLocal,
+  formatPct,
+  type AccountsState,
+} from "@/lib/accounts";
+import {
+  localModelStateLabel,
+  localModelTooltip,
+  useLocalModel,
+} from "@/lib/localModel";
 import { AccountDot } from "./AccountDot";
 
 interface AccountChipProps {
@@ -11,7 +21,8 @@ interface AccountChipProps {
 
 /**
  * Toolbar stand-in for the accounts block while the sidepanel is hidden: the
- * account new tabs open on, and a dropdown to pick another one.
+ * account new tabs open on, and a dropdown to pick another one. The local
+ * model (`state.local`) comes last, its state where an account has its usage.
  */
 export function AccountChip({ state, onSelect }: AccountChipProps) {
   // Anchor of the dropdown (null = closed). The dropdown is portalled to
@@ -25,6 +36,9 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const current = state.accounts.find((a) => a.id === state.current);
+  // New tabs on the local model: never in `accounts`, still the chip's.
+  const local = currentLocal(state);
+  const model = useLocalModel();
 
   useEffect(() => {
     if (!open) return;
@@ -44,7 +58,8 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
     };
   }, [open]);
 
-  if (!current) return null;
+  const shown = current ?? local;
+  if (!shown) return null;
   return (
     <div ref={ref} className="relative mr-1 shrink-0">
       <button
@@ -54,11 +69,15 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
           const r = e.currentTarget.getBoundingClientRect();
           setAnchor({ x: r.left, y: r.bottom + 4 });
         }}
-        title={`Compte des nouveaux onglets\n${accountTooltip(current)}`}
+        title={`Compte des nouveaux onglets\n${
+          current
+            ? accountTooltip(current)
+            : localModelTooltip(shown.label, model)
+        }`}
         className="flex h-7 items-center gap-1.5 rounded px-2 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
       >
-        <AccountDot color={current.color} label={current.label} />
-        <span className="max-w-[110px] truncate">{current.label}</span>
+        <AccountDot color={shown.color} label={shown.label} />
+        <span className="max-w-[110px] truncate">{shown.label}</span>
         <ChevronDown size={12} className="text-zinc-500" />
       </button>
       {anchor &&
@@ -89,6 +108,31 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
                 </span>
               </button>
             ))}
+            {/* The local model: its state where an account has its usage. */}
+            {state.local && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (state.local) onSelect(state.local.id);
+                  setOpen(false);
+                }}
+                title={localModelTooltip(state.local.label, model)}
+                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-zinc-800 ${
+                  local ? "text-zinc-100" : "text-zinc-400"
+                }`}
+              >
+                <AccountDot
+                  color={state.local.color}
+                  label={state.local.label}
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {state.local.label}
+                </span>
+                <span className="max-w-[150px] truncate text-zinc-500">
+                  {localModelStateLabel(model)}
+                </span>
+              </button>
+            )}
           </div>,
           document.body,
         )}

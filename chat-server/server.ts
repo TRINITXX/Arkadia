@@ -85,7 +85,16 @@ import {
   type SleepFacts,
 } from "./sleep.ts";
 import { answerDeadline, askedMarker, callShowsTab } from "./chromePanel.ts";
-import { bangEnv, sessionArgs, sessionModel, strayModel } from "./onCredits.ts";
+import {
+  bangEnv,
+  busyLine,
+  modelBusy,
+  pseudoAccount,
+  sessionArgs,
+  sessionModel,
+  strayModel,
+  type ModelUse,
+} from "./pseudoAccount.ts";
 import { unwrapPastedContent } from "./pastedContent.ts";
 import { needsReread, outputFiles, readConsoleTail } from "./taskOutput.ts";
 import { sessionTitle, TITLE_LOOKS_MS } from "./title.ts";
@@ -331,6 +340,8 @@ const VISUAL_CHECK_MS = 8_000;
  * Claude Code: it is the server's own.
  */
 const ACCOUNT = process.env.ARKADIA_CHAT_ACCOUNT ?? null;
+/** The API credits or the local model: one model for every session (`pseudoAccount`). */
+const PSEUDO = pseudoAccount(ACCOUNT, process.env);
 
 function chromeInbox(local: string, lab: boolean): string {
   return join(local, "Arkadia", lab ? "chrome-inbox-lab" : "chrome-inbox");
@@ -673,6 +684,25 @@ function emit(event: ServerEvent, to?: string): void {
     });
   }
   process.stdout.write(`${line}\n`);
+  // Whatever the event changed: a turn opened, a task ended.
+  reportModelBusy(false);
+}
+
+/** The local model's server's last word on its chats (`modelBusy`), null before any. */
+let busySaid: boolean | null = null;
+
+/**
+ * On the local model, Rust stops its server after a while with no chat at
+ * work (`local_model.rs`): a turn Claude Code opens by itself sends no
+ * command. Said at each change, and `again` at each check.
+ */
+function reportModelBusy(again: boolean): void {
+  if (PSEUDO?.kind !== "local") return;
+  const now = Date.now();
+  const busy = modelBusy([...chats.values()].map((chat) => chat.modelUse(now)));
+  if (busy === busySaid && !again) return;
+  busySaid = busy;
+  process.stdout.write(`${busyLine(busy)}\n`);
 }
 
 /** The phone a command came from (`to` of its reads), for its error too. */
@@ -978,8 +1008,9 @@ class Chat {
     this.cwd = start.cwd;
     this.start = start;
     this.mode = start.permissionMode;
-    // Opus 5.5 on the API credits, whatever the pane asked (`onCredits`).
-    this.model = sessionModel(ACCOUNT, start.model);
+    // Opus 5.5 on the API credits, the local model on its own, whatever the
+    // pane asked (`pseudoAccount`).
+    this.model = sessionModel(PSEUDO, start.model);
     this.effort = start.effort;
     this.cutBefore = start.historyBefore;
     this.whole = start.whole === true;
@@ -1176,8 +1207,9 @@ class Chat {
         // (`showThinkingSummaries`), an SDK session gets empty thinking
         // blocks unless `--thinking-display summarized` (checked 01/11/2026:
         // 0 characters without, 245 with). It keeps the model's own thinking.
-        // On the API credits, no `--chrome`: a key turns it off (`onCredits`).
-        extraArgs: sessionArgs(ACCOUNT),
+        // On the API credits or the local model, no `--chrome`: a key turns
+        // it off (`pseudoAccount`).
+        extraArgs: sessionArgs(PSEUDO),
         // Another session's message always comes in, whatever the sender's
         // mode: the user's choice (31/10/2026), and the chat has no accept
         // button for a held one. Session only, never written to a file.
@@ -1244,6 +1276,23 @@ class Chat {
       // Their entries count until Claude Code wrote them.
       bangs: this.bangs.size + this.writing.size,
       crons: this.crons,
+    };
+  }
+
+  /** What it holds the local model up with (`modelBusy`). */
+  modelUse(now: number): ModelUse {
+    const f = this.sleepFacts();
+    return {
+      facts: {
+        ...f,
+        // A request on its way, or a handoff being written, calls the model
+        // before any word streams.
+        turn: f.turn || this.requesting || this.taken.length > 0 || this.handingOff !== null,
+        // A sign-in's callback goes straight to Claude Code, which goes on:
+        // no answer of the page's starts the model again.
+        requests: this.pending.size + this.elicitations.size,
+      },
+      quietMs: now - this.lastActive,
     };
   }
 
@@ -1391,8 +1440,8 @@ class Chat {
     const slot: Extract<Outgoing, { kind: "bash" }> = { kind: "bash", id, entries: null };
     this.outbox.push(slot);
     const chatId = this.chatId;
-    // Never the credits' key: the user's own shell (`onCredits`).
-    const env = bangEnv({ ...process.env, ...this.start.env } as Record<string, string>);
+    // Never the credits' key nor the local model: the user's own shell (`pseudoAccount`).
+    const env = bangEnv(PSEUDO, { ...process.env, ...this.start.env } as Record<string, string>);
     let stdout: Kept = NOTHING_KEPT;
     let stderr: Kept = NOTHING_KEPT;
     this.out({ type: "bash", chatId, id, command, state: "running" });
@@ -2002,12 +2051,13 @@ class Chat {
   }
 
   /**
-   * The model a report names, kept on the API credits: another one there
-   * (`/model fable` typed in the chat) goes back to Opus 5.5, and a wake
-   * never starts on it (`onCredits`).
+   * The model a report names, kept on a pseudo-account: another one there
+   * (`/model fable` typed in the chat) goes back to Opus 5.5 on the API
+   * credits, to the local model on its own, and a wake never starts on it
+   * (`pseudoAccount`).
    */
   private keptModel(q: Query, reported: string): string {
-    const back = strayModel(ACCOUNT, reported);
+    const back = strayModel(PSEUDO, reported);
     if (!back) return reported;
     void q.setModel(back).catch(() => {});
     this.out({ type: "info", chatId: this.chatId, model: back });
@@ -2393,6 +2443,10 @@ class Chat {
     // handoff already prepared waits for a message.
     if (slash) return this.wake();
     if (!this.asleep || this.prepared || this.handingOff || this.ended || this.silent) return;
+    // On the local model, nothing written ahead: its writer would call a
+    // model Rust may have stopped (a `wake` waits for nothing). `send`,
+    // which waits for it, writes the handoff.
+    if (PSEUDO?.kind === "local") return this.wake();
     const candidate = this.coldCandidate("");
     if (!candidate) return this.wake();
     let release = () => {};
@@ -2616,8 +2670,9 @@ class Chat {
 
   /** For this session alone: `setModel` writes no settings file (checked 12/11/2026). */
   async setModel(asked: string): Promise<void> {
-    // On the API credits, Opus 5.5 stays (`onCredits`).
-    const model = sessionModel(ACCOUNT, asked) ?? asked;
+    // On the API credits, Opus 5.5 stays; on the local model, its own
+    // (`pseudoAccount`).
+    const model = sessionModel(PSEUDO, asked) ?? asked;
     this.model = model;
     // The menu follows the click at once, even while an asleep chat wakes:
     // before this, nothing said it until the next turn's end.
@@ -3227,6 +3282,8 @@ setInterval(() => {
     // asleep as due (`idleCompactAhead` holds its sleep till then).
     if (!chat.compactIfDue("idle", now)) chat.sleepIfDue(now, sleepAfterMs);
   }
+  // A turn waiting on the user goes quiet with no event.
+  reportModelBusy(true);
 }, SLEEP_CHECK_MS).unref();
 
 /**

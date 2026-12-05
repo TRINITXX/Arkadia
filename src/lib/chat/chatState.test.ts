@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { holdMessage, releaseHeld } from "@/lib/chat/chatHeld";
 import type { ChatEvent } from "@/lib/chat/chatProtocol";
 import {
   EMPTY_CHAT,
@@ -442,6 +443,50 @@ describe("a message sent while Claude works", () => {
     state = reduceChat(state, { type: "closed", chatId: "c" }, 500);
     expect(dropped(state, "u3")).toBe(true);
     expect(dropped(state, "u1")).toBe(false);
+  });
+
+  // A local chat's message, held by Rust while its model starts (`runHeld`).
+  const held = (text: string) =>
+    holdMessage(EMPTY_CHAT, "1", { type: "send", chatId: "c", text }, 100);
+  const users = (s: ChatState) => s.items.filter((i) => i.kind === "user");
+
+  it("says plainly a message dropped while the local model started", () => {
+    const failed = (message: string): ChatEvent => ({
+      type: "error",
+      chatId: "c",
+      message,
+    });
+    // `chat_command`'s refusal after an Esc (`local_model.rs`): the entry
+    // goes (its words back in the input), the column says why.
+    const dropped =
+      "Message non envoyé : le modèle local n'était pas encore prêt.";
+    let state = reduceChat(
+      releaseHeld(held("corrige"), "1", false),
+      failed(dropped),
+      200,
+    );
+    expect(users(state)).toEqual([]);
+    expect(state.items.at(-1)).toMatchObject({
+      kind: "notice",
+      text: dropped,
+      tone: "info",
+      command: true,
+    });
+    expect(state.working).toBe(false);
+    expect(state.closed).toBeNull();
+    // Any other refusal (a start that failed) stays an error.
+    state = reduceChat(state, failed("Le modèle local a été arrêté."), 300);
+    expect(state.items.at(-1)).toMatchObject({ kind: "notice", tone: "error" });
+  });
+
+  it("gives way to its own message once the local model took it, never twice", () => {
+    let state = held("u1");
+    expect(users(state).map((i) => i.id)).toEqual(["held:1"]);
+    expect(state.working).toBe(false);
+    state = reduceChat(state, sent("u1"), 200);
+    expect(users(state).map((i) => i.id)).toEqual(["sent:u1"]);
+    expect(users(state)[0]).not.toHaveProperty("held");
+    expect(state.working).toBe(true);
   });
 });
 

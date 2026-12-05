@@ -1,4 +1,5 @@
 import type { PermissionMode } from "@/lib/chat/chatProtocol";
+import { isLocalModel, LOCAL_MODEL } from "@/lib/pseudoAccounts";
 
 /** A folder's last name: a chat's label before Claude names its session. */
 export function folderOf(path: string | null | undefined): string {
@@ -45,9 +46,13 @@ export const MODELS: { id: string; alias: string; label: string }[] = [
   { id: "claude-mythos-5-2", alias: "claude-mythos-5-2", label: "Mythos 5.2" },
 ];
 
-/** "Opus 5.5" for `claude-opus-5-5`, `claude-opus-5-5[1m]` or `opus`. */
+/**
+ * "Opus 5.5" for `claude-opus-5-5`, `claude-opus-5-5[1m]` or `opus`;
+ * « Flash-Next » for the local model's id.
+ */
 export function modelLabel(model: string | null): string {
   if (!model) return "…";
+  if (isLocalModel(model)) return LOCAL_MODEL.name;
   const base = model.replace(/\[.*\]$/, "");
   const known = MODELS.find((m) => m.id === base || m.alias === base);
   if (known) return known.label;

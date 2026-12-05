@@ -3,11 +3,15 @@ import {
   accountBlocks,
   blockedFor,
   claudePanesToSwitch,
+  currentLocal,
   formatCountdown,
   formatIn,
   formatPct,
   formatReturnDate,
+  newTabAccounts,
+  paneRunAccount,
   planAutoSwitch,
+  startedChatAccount,
   subscriptionAccount,
   tabAccountMarks,
   type Account,
@@ -30,17 +34,25 @@ function account(id: string, color: string, label: string): Account {
   };
 }
 
-function tab(id: string, accountId?: string): Tab {
+function tab(id: string, accountId?: string, chat = false): Tab {
   return {
     id,
     projectId: "p",
     tree: { kind: "leaf", paneId: `${id}-pane` },
     activePaneId: `${id}-pane`,
     panes: {
-      [`${id}-pane`]: { id: `${id}-pane`, title: "", cwd: null, accountId },
+      [`${id}-pane`]: {
+        id: `${id}-pane`,
+        title: "",
+        cwd: null,
+        accountId,
+        ...(chat ? { chat: { cwd: "C:/repo" } } : {}),
+      },
     },
   };
 }
+
+const LOCAL = { id: "local", label: "Local (Flash-Next)", color: "#a3e635" };
 
 describe("tabAccountMarks", () => {
   const two: AccountsState = {
@@ -67,6 +79,25 @@ describe("tabAccountMarks", () => {
   it("falls back to the main account for a removed account", () => {
     expect(tabAccountMarks([tab("t1", "gone")], two).t1?.label).toBe("Max 5x");
   });
+
+  it("marks a local chat « L » in citron, a terminal on it as main", () => {
+    const marks = tabAccountMarks(
+      [tab("t1", "local", true), tab("t2", "local"), tab("t3", "api", true)],
+      { ...two, local: LOCAL },
+    );
+    expect(marks).toEqual({
+      t1: { color: "#a3e635", label: "Local (Flash-Next)" },
+      t2: { color: "#a78bfa", label: "Max 5x" },
+      t3: { color: "#34d399", label: "Crédits API" },
+    });
+  });
+
+  it("marks a chat on a pseudo-account even with a single account", () => {
+    const one = { ...two, accounts: [two.accounts[0]] };
+    expect(tabAccountMarks([tab("t1"), tab("t2", "local", true)], one)).toEqual(
+      { t2: { color: "#a3e635", label: "Local" } },
+    );
+  });
 });
 
 describe("subscriptionAccount", () => {
@@ -74,6 +105,62 @@ describe("subscriptionAccount", () => {
     expect(subscriptionAccount("api")).toBeUndefined();
     expect(subscriptionAccount("b2")).toBe("b2");
     expect(subscriptionAccount(undefined)).toBeUndefined();
+  });
+
+  it("puts those of a local chat on main too", () => {
+    expect(subscriptionAccount("local")).toBeUndefined();
+  });
+});
+
+describe("newTabAccounts", () => {
+  it("opens a terminal on main under the local model, a chat on it", () => {
+    expect(newTabAccounts("local")).toEqual({
+      terminal: "main",
+      chat: "local",
+    });
+  });
+
+  it("opens both on a subscription picked for new tabs", () => {
+    expect(newTabAccounts("b2")).toEqual({ terminal: "b2", chat: "b2" });
+    expect(newTabAccounts("main")).toEqual({ terminal: "main", chat: "main" });
+  });
+});
+
+describe("startedChatAccount", () => {
+  it("puts a new tab's chat on the account it was given", () => {
+    expect(startedChatAccount(undefined, "local")).toBe("local");
+    expect(startedChatAccount("b2", "main")).toBeUndefined();
+  });
+
+  it("keeps the account a terminal ran on when it turns into a chat", () => {
+    expect(startedChatAccount("b2")).toBe("b2");
+    expect(startedChatAccount(undefined)).toBeUndefined();
+    // A terminal never runs on the local model: its session stays on main.
+    expect(startedChatAccount("local")).toBeUndefined();
+  });
+});
+
+describe("paneRunAccount", () => {
+  it("restores a terminal saved on the local model on main, a chat on it", () => {
+    expect(paneRunAccount("local", false)).toBeUndefined();
+    expect(paneRunAccount("local", true)).toBe("local");
+    expect(paneRunAccount("b2", false)).toBe("b2");
+  });
+});
+
+describe("currentLocal", () => {
+  const state: AccountsState = {
+    current: "local",
+    max: 5,
+    accounts: [account("main", "#a78bfa", "Max 5x")],
+    local: LOCAL,
+  };
+
+  it("gives the local model while new tabs open on it", () => {
+    expect(currentLocal(state)).toEqual(LOCAL);
+    expect(currentLocal({ ...state, current: "main" })).toBeNull();
+    // Its mode unavailable: Rust shows main current, and offers none.
+    expect(currentLocal({ ...state, local: null })).toBeNull();
   });
 });
 

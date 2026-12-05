@@ -8,7 +8,7 @@ import {
   type UsageWindow,
 } from "@/lib/accounts";
 import type { JsonObject } from "@/lib/chat/chatProtocol";
-import { CREDITS_ACCOUNT_ID } from "@/lib/creditsAccount";
+import { isPseudoAccount } from "@/lib/pseudoAccounts";
 
 /**
  * A chat stopped by the account's usage limit, and where it goes next (the
@@ -297,18 +297,20 @@ export type ChatLimitStep =
   /**
    * No account free: it waits till `at`. `here`: its own account's reset
    * (« reprise ici »), else the first account back (« bascule »).
-   * `credits`: the banner offers the API credits meanwhile.
+   * `credits`: the banner offers a pseudo-account meanwhile (the local
+   * model, else the API credits).
    */
   | { kind: "wait"; at: number; here: boolean; credits: boolean }
-  /** On the credits, refused, and no subscription account to go back to. */
+  /** On a pseudo-account, refused, and no subscription account to go back to. */
   | { kind: "stuck" };
 
 /**
  * The limit switch's rule, one step: a free account takes the chat now;
  * else it waits for the first account back, or for its own reset (`until`)
- * when that comes first. A chat on the API credits (`from` = `api`) never
- * waits for « its own » reset: the credits have none, it goes back to a
- * subscription account, and the credits are not offered again. `keep`: the
+ * when that comes first. A chat on a pseudo-account (`from` = `api`, the
+ * credits, or `local`, the local model) never waits for « its own » reset:
+ * it has none, it goes back to a subscription account, and the credits are
+ * not offered again. `keep`: the
  * chat's kept account, waited for whatever the others' quotas.
  */
 export function chatLimitStep(
@@ -338,7 +340,7 @@ export function chatLimitStep(
     };
   }
   const next = nextFreeAccountAt(accounts, blocked, from, now, family);
-  if (from === CREDITS_ACCOUNT_ID)
+  if (isPseudoAccount(from))
     return next === null
       ? { kind: "stuck" }
       : { kind: "wait", at: next, here: false, credits: false };

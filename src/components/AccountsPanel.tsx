@@ -6,6 +6,7 @@ import {
   ACCOUNT_COLORS,
   MAIN_ACCOUNT_ID,
   accountTooltip,
+  currentLocal,
   formatIn,
   formatReset,
   inRotation,
@@ -15,6 +16,7 @@ import {
 import { useModelQuota } from "@/lib/accountQuota";
 import { refreshCredits, showsCreditsCard, useCredits } from "@/lib/credits";
 import { CreditsCard } from "./credits-card";
+import { LocalModelCard } from "./local-model-card";
 
 interface AccountsPanelProps {
   state: AccountsState;
@@ -35,7 +37,8 @@ interface AccountsPanelProps {
  * per Claude account: its 5-hour, weekly and Fable usage, each with its return. Clicking a line makes it
  * the account new tabs open on; right-click for login / rename / colour /
  * rotation / remove. Below them, the API credits (`CreditsCard`), read again from the
- * Console each time the menu opens.
+ * Console each time the menu opens, then the local model while it can run
+ * (`LocalModelCard`), picked as an account is.
  */
 export function AccountsPanel({
   state,
@@ -58,7 +61,8 @@ export function AccountsPanel({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const open = anchor !== null;
-  const current = state.accounts.find((a) => a.id === state.current);
+  const current =
+    state.accounts.find((a) => a.id === state.current) ?? currentLocal(state);
   const credits = useCredits();
   // Countdown clock: set on opening, then ticks while the popover is up.
   const [now, setNow] = useState(() => Date.now());
@@ -165,6 +169,16 @@ export function AccountsPanel({
               ))}
               {showsCreditsCard(credits) && (
                 <CreditsCard credits={credits} now={now} />
+              )}
+              {state.local && (
+                <LocalModelCard
+                  local={state.local}
+                  current={state.current === state.local.id}
+                  onSelect={() => {
+                    if (state.local) onSelect(state.local.id);
+                    setAnchor(null);
+                  }}
+                />
               )}
             </div>
           </div>,

@@ -211,6 +211,19 @@ describe("chatBusyReason", () => {
       /Réponds/,
     );
   });
+
+  it("keeps a chat whose message waits for the local model, as for a turn", () => {
+    expect(chatBusyReason({ ...IDLE_CHAT, waitsForModel: true }, false)).toBe(
+      "Un message attend le modèle local : bascule à la fin de son tour (Échap l'annule)",
+    );
+    expect(
+      chatBusyReason({ ...IDLE_CHAT, waitsForModel: false }, false),
+    ).toBeNull();
+    // Claude at work says so first: the wait is no turn of its own.
+    expect(
+      chatBusyReason({ ...IDLE_CHAT, busy: true, waitsForModel: true }, false),
+    ).toMatch(/travaille/);
+  });
 });
 
 describe("chatTurnHolds", () => {
@@ -224,6 +237,15 @@ describe("chatTurnHolds", () => {
         false,
       ),
     ).toBe(false);
+  });
+
+  it("holds a limit's move for a message waiting for the local model", () => {
+    expect(chatTurnHolds({ ...IDLE_CHAT, waitsForModel: true }, false)).toBe(
+      true,
+    );
+    expect(chatTurnHolds({ ...IDLE_CHAT, waitsForModel: false }, false)).toBe(
+      false,
+    );
   });
 });
 

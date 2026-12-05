@@ -53,4 +53,8 @@ describe("modelLabel", () => {
     expect(modelLabel("claude-opus-5-5[1m]")).toBe("Opus 5.5");
     expect(modelLabel("claude-mythos-5-2")).toBe("Mythos 5.2");
   });
+
+  it("names the local model by its short name, never its raw id", () => {
+    expect(modelLabel("qwen3.8-flash-next-iq3_s")).toBe("Flash-Next");
+  });
 });

@@ -11,7 +11,6 @@ import {
 } from "@/lib/accounts";
 import {
   chatActivity,
-  chatCommand,
   chatReplaying,
   subscribeChatActivity,
   subscribeEveryChat,
@@ -27,11 +26,12 @@ import {
   withHomeInRotation,
   type ChatLimitHit,
 } from "@/lib/chat/chatLimit";
-import { setLimitNotice } from "@/lib/chat/chatLimitNotice";
+import { setLimitNotice, type LimitNotice } from "@/lib/chat/chatLimitNotice";
 import { resetClock } from "@/lib/chat/chatQuota";
 import {
   attachLiveChat,
   liveChatState,
+  runOrHold,
   startLiveChat,
 } from "@/lib/chat/chatLive";
 import { chatTurnHolds } from "@/lib/chat/usePaneChats";
@@ -40,6 +40,14 @@ import {
   CREDITS_LABEL,
   CREDITS_MODEL,
 } from "@/lib/credits";
+import {
+  isLocalModel,
+  isPseudoAccount,
+  LOCAL_ACCOUNT_ID,
+  LOCAL_LABEL,
+  LOCAL_MODEL,
+  pseudoAccountKind,
+} from "@/lib/pseudoAccounts";
 import type { PaneChat, PaneState, Tab } from "@/types";
 
 /**
@@ -62,7 +70,7 @@ const MAX_SWITCHES = 3;
 const SWITCH_WINDOW_MS = 30 * 60_000;
 /** Events older than this come from a replay, not from now. */
 const FRESH_MS = 60_000;
-/** A chat on the API credits looks this often whether an account is back. */
+/** A chat on a pseudo-account looks this often whether an account is back. */
 const RETURN_CHECK_MS = 60_000;
 
 /** The chats' saved waits (`LimitState.chatWaits`): session id → next look. */
@@ -95,14 +103,39 @@ function logSwitch(message: string): void {
   );
 }
 
-/** The ids keeping a chat busy, for the log: a stuck task has a name there. */
+/**
+ * The ids keeping a chat busy, for the log: a stuck task has a name there.
+ * Its model too: a local chat's says which one held it.
+ */
 function activityLine(chatId: string): string {
   const a = chatActivity(chatId);
-  return `busy=${a.busy} pending=${a.pending} tasks=[${a.tasks}] shells=[${a.shells}] bangs=[${a.bangs}] held=[${a.held}]`;
+  return `model=${liveChatState(chatId).model ?? "?"} busy=${a.busy} pending=${a.pending} tasks=[${a.tasks}] shells=[${a.shells}] bangs=[${a.bangs}] held=[${a.held}]`;
 }
 
 /** « à 07:20 » for a time in ms. */
 const clock = (at: number) => resetClock(Math.round(at / 1000), Date.now());
+
+/** Where a chat comes back from: « des crédits API », « de Flash-Next ». */
+const pseudoFrom = (id: string) =>
+  pseudoAccountKind(id) === "local"
+    ? `de ${LOCAL_MODEL.name}`
+    : "des crédits API";
+
+/** Where the banner sends a chat: « les crédits API », « Flash-Next ». */
+const pseudoTo = (id: string) =>
+  pseudoAccountKind(id) === "local" ? LOCAL_MODEL.name : "les crédits API";
+
+/**
+ * Arkadia's own « continue », not the user's: the phone keeps its tab. On
+ * the local model, it waits for it, shown pending, not awaited (`runOrHold`).
+ */
+const goOnWith = (accountId: string | undefined, chatId: string) =>
+  runOrHold(
+    chatId,
+    accountId,
+    { type: "send", chatId, text: "continue", images: [] },
+    "auto",
+  ).catch(() => {});
 
 /** How `move` takes a chat to another account. */
 interface MoveOptions {
@@ -155,10 +188,13 @@ function waitForTurnEnd(chatId: string, timeoutMs: number): Promise<boolean> {
  * when Fable alone is out.
  *
  * No account free: a banner above its input says the wait, and offers the
- * API credits (`toCredits`, pseudo-account `api`, Opus 5.5). A chat on the
- * credits goes back to a subscription account as soon as one is free, at
- * the end of its turn (`tryReturn`), and at once when the API refuses it (a
- * balance used up, a bad key): the credits' account is never blocked.
+ * local model while its mode can run (`toPseudo`, pseudo-account `local`,
+ * Flash-Next), else the API credits (pseudo-account `api`, Opus 5.5). A
+ * chat on the credits, or one the banner took to the local model, goes
+ * back to a subscription account as soon as one is free, at the end of its
+ * turn (`tryReturn`); on the credits, at once when the API refuses it (a
+ * balance used up, a bad key): a pseudo-account is never blocked. A chat
+ * opened on the local model (the user's pick for new tabs) stays there.
  */
 export function useChatLimitSwitch({
   enabledRef,
@@ -201,10 +237,18 @@ export function useChatLimitSwitch({
   });
 
   useEffect(() => {
-    const label = (id: string) =>
-      id === CREDITS_ACCOUNT_ID
-        ? CREDITS_LABEL
-        : (accountsRef.current?.accounts.find((a) => a.id === id)?.label ?? id);
+    const label = (id: string) => {
+      switch (pseudoAccountKind(id)) {
+        case "credits":
+          return CREDITS_LABEL;
+        case "local":
+          return accountsRef.current?.local?.label ?? LOCAL_LABEL;
+        default:
+          return (
+            accountsRef.current?.accounts.find((a) => a.id === id)?.label ?? id
+          );
+      }
+    };
     const find = (chatId: string) => {
       const tab = (tabsRef.current ?? []).find((t) => t.panes[chatId]);
       const pane = tab?.panes[chatId];
@@ -212,22 +256,23 @@ export function useChatLimitSwitch({
     };
     /**
      * The account a chat keeps at the limit (its input's lock), or null: on
-     * a subscription, the one it runs on; on the credits, the one it left.
+     * a subscription, the one it runs on; on a pseudo-account (the credits,
+     * the local model), the one it left.
      */
     const keepOf = (chatId: string): string | null => {
       const found = find(chatId);
       if (!found?.chat.keepAccount) return null;
       const on = paneAccountId(found.pane.accountId);
-      return on === CREDITS_ACCOUNT_ID ? found.chat.keepAccount : on;
+      return isPseudoAccount(on) ? found.chat.keepAccount : on;
     };
     /** The setting on, or the chat's lock: alone, it says to go on too. */
     const enabledFor = (chatId: string) =>
       enabledRef.current || keepOf(chatId) !== null;
 
-    /** A chat's wait, cut short when it moves to the credits (`wake`). */
+    /** A chat's wait, cut short when the banner moves it (`wake`). */
     const wakers = new Map<string, () => void>();
     /**
-     * Chats moving to the credits (the banner's button): the move's
+     * Chats the banner's button moves to a pseudo-account: the move's
      * outcome, true once moved. Their wait does nothing meanwhile.
      */
     const leaving = new Map<string, Promise<boolean>>();
@@ -235,7 +280,7 @@ export function useChatLimitSwitch({
     const moving = new Set<string>();
     /**
      * The loop's own move or « continue »: its banner goes first, and the
-     * button can't start a second relaunch of the chat (`toCredits`).
+     * button can't start a second relaunch of the chat (`toPseudo`).
      */
     const owned = async <T>(chatId: string, run: () => Promise<T>) => {
       setLimitNotice(chatId, null);
@@ -246,20 +291,28 @@ export function useChatLimitSwitch({
         moving.delete(chatId);
       }
     };
-    /** Chats going back from the credits now. */
+    /** Chats going back from a pseudo-account now. */
     const returning = new Set<string>();
     /**
-     * The model a conversation ran before the credits (session → model,
-     * null: unknown), for its return. Lost on a restart: the return then
-     * takes the account's default.
+     * The model a conversation ran before a pseudo-account (session →
+     * model, null: unknown), for its return. Lost on a restart: the return
+     * then takes the account's default.
      */
     const modelBefore = new Map<string, string | null>();
     /**
-     * The account a conversation left for the credits (session → id): back
-     * there even out of the rotation (`withHomeInRotation`). Lost on a
+     * The account a conversation left for a pseudo-account (session → id):
+     * back there even out of the rotation (`withHomeInRotation`). Lost on a
      * restart, as `modelBefore`.
      */
     const accountBefore = new Map<string, string>();
+    /**
+     * Chat panes the banner's button moved to a pseudo-account (pane id →
+     * seen in the tabs since): on the local model, only those go back on
+     * their own, a chat opened there stays. Dropped once back, or once its
+     * pane is gone (seen first: the tabs follow the move a little later).
+     * Lost on a restart, as `accountBefore`.
+     */
+    const bannerMoved = new Map<string, boolean>();
 
     /**
      * Waits until `at` (« time »); « gone » as soon as its pane no longer
@@ -336,11 +389,12 @@ export function useChatLimitSwitch({
           );
           return;
         }
-        // No account free either: the banner offers the credits (a move
-        // there is not counted) till its reset, or till the cap lifts.
+        // No account free either: the banner offers the local model or the
+        // credits (a move there is not counted) till its reset, or till the
+        // cap lifts.
         setLimitNotice(chatId, {
           text: `Limite atteinte sur ${label(from)} · ${recent.length} bascules en 30 min, chat laissé là`,
-          onCredits: () => toCredits(chatId),
+          ...offerFor(chatId),
         });
         const woke = await sleepUntil(
           chatId,
@@ -420,9 +474,9 @@ export function useChatLimitSwitch({
       // Time went by since the limit (a wait, a restart): Alexis may be at
       // work in the chat again, its own account back.
       let waited = firstLook !== undefined;
-      // The banner's move to the credits under way decides first: moved,
-      // the wait ends; failed, it goes on (`toCredits`).
-      const movedToCredits = async () =>
+      // The banner's move under way decides first: moved, the wait ends;
+      // failed, it goes on (`toPseudo`).
+      const movedByBanner = async () =>
         (await leaving.get(chatId)?.catch(() => false)) === true;
       // Where a chat on the credits goes back: its kept account, else any.
       const backTo = () => {
@@ -440,13 +494,13 @@ export function useChatLimitSwitch({
               }
             : {
                 text: `Limite atteinte sur ${label(from)} · ${keepOf(chatId) ? "compte gardé" : "aucun autre compte libre"}, reprise ${clock(firstLook)}`,
-                onCredits: () => toCredits(chatId),
+                ...offerFor(chatId),
               },
         );
         if ((await sleepUntil(chatId, firstLook)) === "gone") return save(null);
       }
       for (;;) {
-        if (await movedToCredits()) return save(null);
+        if (await movedByBanner()) return save(null);
         // The setting may have been turned off during a wait.
         if (!onCredits && !enabledFor(chatId)) {
           logSwitch(`${chatId} on ${from}: setting turned off, no move`);
@@ -532,8 +586,9 @@ export function useChatLimitSwitch({
         // None free now: the first account back takes the chat (the user's
         // report of 01/11/2026: one came back at 07:20, the chat never
         // moved), else its own account at its reset, as the terminal does.
-        // Meanwhile the banner offers the credits (not to a chat on them).
-        const offer = step.credits ? () => toCredits(chatId) : undefined;
+        // Meanwhile the banner offers the local model or the credits (not
+        // to a chat on them).
+        const offer = step.credits ? offerFor(chatId) : {};
         if (onCredits) {
           if (!told)
             logSwitch(
@@ -551,14 +606,14 @@ export function useChatLimitSwitch({
           );
           setLimitNotice(chatId, {
             text: `Limite atteinte sur ${label(from)} · ${kept ? "compte gardé" : "aucun autre compte libre"}, reprise ici ${clock(step.at)}`,
-            onCredits: offer,
+            ...offer,
           });
           save(step.at + RESET_MARGIN_MS);
           const woke = await sleepUntil(chatId, step.at + RESET_MARGIN_MS);
           if (woke === "gone") return save(null);
-          // Its reset came during a move to the credits: never « continue »
-          // to the chat it closes.
-          if (await movedToCredits()) return save(null);
+          // Its reset came during the banner's move: never « continue » to
+          // the chat it closes.
+          if (await movedByBanner()) return save(null);
           // Its lock turned on or off: the next step worked out again.
           if (woke === "lock") {
             waited = true;
@@ -574,7 +629,7 @@ export function useChatLimitSwitch({
             );
           setLimitNotice(chatId, {
             text: `Limite atteinte sur ${label(from)} · aucun autre compte libre, bascule ${clock(step.at)}`,
-            onCredits: offer,
+            ...offer,
           });
         }
         told = true;
@@ -600,12 +655,7 @@ export function useChatLimitSwitch({
       const account = here.pane.accountId;
       if (attachLiveChat(chatId, account))
         await startLiveChat(chatId, account, here.chat);
-      // Arkadia's own « continue »: not the user, the phone keeps its tab.
-      await chatCommand(
-        account,
-        { type: "send", chatId, text: "continue", images: [] },
-        "auto",
-      ).catch(() => {});
+      await goOnWith(account, chatId);
       logSwitch(`${chatId} on ${from}: continued after its reset`);
     };
 
@@ -614,7 +664,7 @@ export function useChatLimitSwitch({
      * (`goOn`). `model`: started on it, its own being out (Fable's limit);
      * `to` may then be its own account, relaunched rather than switched in
      * place, where the model's change could reach Claude Code after
-     * « continue ». True once it moved.
+     * « continue ». Its new pane's id once it moved, else null.
      */
     const move = async (
       chatId: string,
@@ -624,7 +674,7 @@ export function useChatLimitSwitch({
       key: string,
       recent: number[],
       { model, goOn = true, counted = true, force = true }: MoveOptions = {},
-    ): Promise<boolean> => {
+    ): Promise<string | null> => {
       const { relaunch, onSwitched, onToast } = deps.current;
       // The model it runs goes with it (Opus after Fable's limit): the plan
       // checked the account for it, the default would be Fable again. Read
@@ -659,11 +709,11 @@ export function useChatLimitSwitch({
         logSwitch(`${chatId} on ${from}: move to ${to} ${result}`);
         onToast(
           "error",
-          from === CREDITS_ACCOUNT_ID
-            ? `retour des crédits API sur ${label(to)} impossible`
+          isPseudoAccount(from)
+            ? `retour ${pseudoFrom(from)} sur ${label(to)} impossible`
             : `limite atteinte sur ${label(from)} · bascule impossible`,
         );
-        return false;
+        return null;
       }
       if (counted) moves.current.set(key, [...recent, Date.now()]);
       // Started here, its pane shown or not: « continue » waits in its input.
@@ -672,41 +722,56 @@ export function useChatLimitSwitch({
         next.account,
         startOn ? { ...next.chat, model: startOn } : next.chat,
       );
-      if (goOn)
-        await chatCommand(
-          next.account,
-          { type: "send", chatId: next.id, text: "continue", images: [] },
-          "auto",
-        ).catch(() => {});
-      // New tabs never open on the credits.
-      if (to !== from && to !== CREDITS_ACCOUNT_ID) onSwitched(to);
+      if (goOn) await goOnWith(next.account, next.id);
+      // New tabs never follow a chat to a pseudo-account, nor back from the
+      // local model: they may run there by the user's pick.
+      if (
+        to !== from &&
+        !isPseudoAccount(to) &&
+        pseudoAccountKind(from) !== "local"
+      )
+        onSwitched(to);
       logSwitch(
         `${chatId} on ${from}: moved to ${to}${startOn ? ` on ${startOn}` : ""}`,
       );
-      const on = model ? ` en ${modelName(model)}` : "";
+      // The local model is said by its name already.
+      const on = model && !isLocalModel(model) ? ` en ${modelName(model)}` : "";
       onToast(
         "info",
         to === from
           ? `⟳ limite du modèle atteinte sur ${label(from)} · reprise${on}`
-          : from === CREDITS_ACCOUNT_ID
-            ? `⟳ retour des crédits API sur ${label(to)}${on}`
-            : `⟳ limite atteinte sur ${label(from)} · reprise sur ${to === CREDITS_ACCOUNT_ID ? "les crédits API" : label(to)}${on}`,
+          : isPseudoAccount(from)
+            ? `⟳ retour ${pseudoFrom(from)} sur ${label(to)}${on}`
+            : `⟳ limite atteinte sur ${label(from)} · reprise sur ${isPseudoAccount(to) ? pseudoTo(to) : label(to)}${on}`,
       );
-      return true;
+      return next.id;
     };
 
     /**
-     * « Continuer sur les crédits » (the banner): the chat on the API
-     * credits, Opus 5.5, its session resumed with « continue ». Its wait
-     * ends with it; failed, the wait goes on.
+     * « Continuer avec Flash-Next » or « Continuer sur les crédits » (the
+     * banner): the chat on the local model, or on the API credits in Opus
+     * 5.5, its session resumed with « continue ». Its wait ends with it;
+     * failed, the wait goes on. Only on a click, never by the loop.
      */
-    const toCredits = (chatId: string): Promise<boolean> => {
+    const toPseudo = (
+      chatId: string,
+      to: string,
+      model: string,
+    ): Promise<boolean> => {
       const found = find(chatId);
       if (!found || leaving.has(chatId)) return Promise.resolve(false);
       const from = paneAccountId(found.pane.accountId);
       // The limit switch moves it already: never two relaunches of a chat.
       if (moving.has(chatId)) {
-        logSwitch(`${chatId} on ${from}: credits refused, already moving`);
+        logSwitch(`${chatId} on ${from}: ${to} refused, already moving`);
+        return Promise.resolve(false);
+      }
+      // The local mode stopped since the banner showed (its config gone).
+      if (to === LOCAL_ACCOUNT_ID && !accountsRef.current?.local) {
+        deps.current.onToast(
+          "error",
+          `${LOCAL_MODEL.name} indisponible · l'attente continue`,
+        );
         return Promise.resolve(false);
       }
       const key = found.chat.resume ?? chatId;
@@ -716,26 +781,40 @@ export function useChatLimitSwitch({
         accountBefore.set(key, from);
         // Forced: its turn and what runs behind stop.
         logSwitch(
-          `${chatId} on ${from}: to the API credits (banner, ${activityLine(chatId)})`,
+          `${chatId} on ${from}: to ${to} (banner, ${activityLine(chatId)})`,
         );
-        const moved = await move(
-          chatId,
-          found,
-          from,
-          CREDITS_ACCOUNT_ID,
-          key,
-          [],
-          { model: CREDITS_MODEL, counted: false },
-        );
-        if (!moved) {
+        const next = await move(chatId, found, from, to, key, [], {
+          model,
+          counted: false,
+        });
+        if (!next) {
           modelBefore.delete(key);
           accountBefore.delete(key);
-        } else wake(chatId);
-        return moved;
+          return false;
+        }
+        bannerMoved.set(next, false);
+        wake(chatId);
+        return true;
       })().finally(() => leaving.delete(chatId));
       leaving.set(chatId, going);
       return going;
     };
+
+    /**
+     * The banner's way on: the local model while its mode can run (the
+     * user's pick, in place of the credits), else the API credits.
+     */
+    const offerFor = (
+      chatId: string,
+    ): Pick<LimitNotice, "onCredits" | "onLocal"> =>
+      accountsRef.current?.local
+        ? {
+            onLocal: () => toPseudo(chatId, LOCAL_ACCOUNT_ID, LOCAL_MODEL.id),
+          }
+        : {
+            onCredits: () =>
+              toPseudo(chatId, CREDITS_ACCOUNT_ID, CREDITS_MODEL),
+          };
 
     /**
      * A chat on the credits the API refused (a balance used up, a bad
@@ -766,16 +845,22 @@ export function useChatLimitSwitch({
     };
 
     /**
-     * A chat on the credits, its turn and questions over: back to the
-     * subscription account the limit switch would pick, as soon as one is
-     * free. Forced, as for the limit (`chatTurnHolds`): what runs behind (a
-     * dev server) never ends, and the credits pay meanwhile. Nothing sent:
-     * no turn was refused.
+     * A chat on a pseudo-account (the credits, the local model), its turn
+     * and questions over: back to the subscription account the limit switch
+     * would pick, as soon as one is free, on the same session. Forced, as
+     * for the limit (`chatTurnHolds`): what runs behind (a dev server) never
+     * ends, and the credits pay meanwhile. Nothing sent: no turn was
+     * refused. Rust stops the local model once no local chat remains. On
+     * the local model, only a chat the banner moved there (`bannerMoved`):
+     * one opened there stays, the user's pick.
      */
     const tryReturn = async (chatId: string) => {
       if (returning.has(chatId) || handling.current.has(chatId)) return;
       const found = find(chatId);
-      if (!found || paneAccountId(found.pane.accountId) !== CREDITS_ACCOUNT_ID)
+      if (!found) return;
+      const from = paneAccountId(found.pane.accountId);
+      if (!isPseudoAccount(from)) return;
+      if (pseudoAccountKind(from) === "local" && !bannerMoved.has(chatId))
         return;
       const activity = chatActivity(chatId);
       // A `!` command costs no credits: the move, which would kill it, waits.
@@ -792,7 +877,7 @@ export function useChatLimitSwitch({
           accountBefore.get(key),
         ),
         deps.current.blocked(),
-        CREDITS_ACCOUNT_ID,
+        from,
         Date.now(),
         modelFamily(before),
         keepOf(chatId),
@@ -801,40 +886,46 @@ export function useChatLimitSwitch({
       returning.add(chatId);
       try {
         logSwitch(
-          `${chatId} on ${CREDITS_ACCOUNT_ID}: ${plan.accountId} free, goes back (${activityLine(chatId)})`,
+          `${chatId} on ${from}: ${plan.accountId} free, goes back (${activityLine(chatId)})`,
         );
-        const moved = await move(
-          chatId,
-          found,
-          CREDITS_ACCOUNT_ID,
-          plan.accountId,
-          key,
-          [],
-          { model: plan.model ?? before, goOn: false, counted: false },
-        );
+        const moved = await move(chatId, found, from, plan.accountId, key, [], {
+          model: plan.model ?? before,
+          goOn: false,
+          counted: false,
+        });
         if (moved) {
           modelBefore.delete(key);
           accountBefore.delete(key);
+          bannerMoved.delete(chatId);
         }
       } finally {
         returning.delete(chatId);
       }
     };
-    /** The chat panes on the credits now. */
-    const creditsPanes = () =>
+    /** The chat panes on a pseudo-account now. */
+    const pseudoPanes = () =>
       (tabsRef.current ?? []).flatMap((t) =>
         Object.values(t.panes)
-          .filter(
-            (p) => p.chat && paneAccountId(p.accountId) === CREDITS_ACCOUNT_ID,
-          )
+          .filter((p) => p.chat && isPseudoAccount(paneAccountId(p.accountId)))
           .map((p) => p.id),
       );
+    /** The banner's marks of panes gone (closed, relaunched) dropped. */
+    const forgetGone = () => {
+      const here = new Set(
+        (tabsRef.current ?? []).flatMap((t) => Object.keys(t.panes)),
+      );
+      for (const [id, seen] of bannerMoved) {
+        if (here.has(id)) bannerMoved.set(id, true);
+        else if (seen) bannerMoved.delete(id);
+      }
+    };
     const returnTimer = window.setInterval(() => {
-      for (const id of creditsPanes()) void tryReturn(id);
+      forgetGone();
+      for (const id of pseudoPanes()) void tryReturn(id);
     }, RETURN_CHECK_MS);
     // The end of its turn: back at once when an account is free.
     const offActivity = subscribeChatActivity((id) => {
-      if (creditsPanes().includes(id)) void tryReturn(id);
+      if (pseudoPanes().includes(id)) void tryReturn(id);
     });
 
     let rearmTimers: number[] = [];
@@ -887,10 +978,13 @@ export function useChatLimitSwitch({
       const why = creditsFailure(event.message);
       if (!hit && !why) return;
       // On the credits, the API's own refusals; never a subscription limit
-      // (it would block the credits' account).
-      const onCredits =
-        paneAccountId(find(event.chatId)?.pane.accountId) ===
-        CREDITS_ACCOUNT_ID;
+      // on a pseudo-account (it would block it). The local model has
+      // neither: its failures are its own (`ChatLocalLine`).
+      const kind = pseudoAccountKind(
+        paneAccountId(find(event.chatId)?.pane.accountId),
+      );
+      if (kind === "local") return;
+      const onCredits = kind === "credits";
       if (onCredits ? !why : !hit) return;
       // A reattach replays the chat's past: an old refusal is no news.
       const at = (event as { at?: unknown }).at;

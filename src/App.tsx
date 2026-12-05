@@ -16,7 +16,8 @@ import { startReminderPolling } from "@/lib/reminderStore";
 import { AccountChip } from "@/components/AccountChip";
 import { useAccounts } from "@/lib/useAccounts";
 import { useCreditsPoll } from "@/lib/credits";
-import { CREDITS_ACCOUNT_ID } from "@/lib/creditsAccount";
+import { useLocalModelFeed } from "@/lib/localModel";
+import { isPseudoAccount } from "@/lib/pseudoAccounts";
 import { publishAccountQuota } from "@/lib/accountQuota";
 import {
   isModelLimit,
@@ -29,7 +30,9 @@ import {
   accountBlocks,
   claudePanesToSwitch,
   formatReset,
+  newTabAccounts,
   paneAccountId,
+  paneRunAccount,
   planAutoSwitch,
   subscriptionAccount,
   tabAccountMarks,
@@ -167,12 +170,14 @@ import { publishedArtifact } from "@/lib/chat/chatArtifactOpen";
 import { isLiveEvent } from "@/lib/chat/chatNotify";
 import { sentUuid } from "@/lib/chat/phoneFeed";
 import { dropDraft, moveDraft } from "@/lib/chat/chatDrafts";
+import { chatHolds } from "@/lib/chat/chatHeld";
 import {
   attachLiveChat,
   dropLiveChat,
   liveChatState,
   liveSessionId,
   markPhoneWithdrawal,
+  runOrHold,
   startLiveChat,
 } from "@/lib/chat/chatLive";
 import {
@@ -465,6 +470,9 @@ export function App() {
   // The API credits (key, Console balance) for the menu, a chat's banner
   // and its status bar.
   useCreditsPoll();
+  // The local model's state for the menu, the toolbar's chip and a local
+  // chat's lines.
+  useLocalModelFeed();
   // Read at spawn time through a ref: the 15 s state refresh must not churn
   // the identity of every spawn callback.
   const currentAccountRef = useRef(MAIN_ACCOUNT_ID);
@@ -1436,15 +1444,22 @@ export function App() {
       /** Start the pane here instead of the project root — a resumed session
        *  must run in its own cwd, which may be a subfolder of the project. */
       cwd?: string,
-      /** Defaults to the account currently selected for new tabs. */
+      /** Defaults to the account currently selected for new tabs. Its
+       *  terminal runs on a subscription, a chat started on the tab on
+       *  `chatAccount`: the local model serves chats only (`newTabAccounts`). */
       accountId: string = currentAccountRef.current,
       /** False from the phone: the desktop keeps showing its current tab
        *  (the new one only becomes the project's tab if it had none). */
       activate = true,
       /** Fixed name for the tab, shown instead of its terminal's title. */
       label?: string,
-    ): Promise<{ tabId: string; paneId: string } | null> => {
-      const paneAccount = accountId === MAIN_ACCOUNT_ID ? undefined : accountId;
+    ): Promise<{
+      tabId: string;
+      paneId: string;
+      chatAccount: string;
+    } | null> => {
+      const { terminal, chat: chatAccount } = newTabAccounts(accountId);
+      const paneAccount = terminal === MAIN_ACCOUNT_ID ? undefined : terminal;
       const paneId = await spawnPane(
         cwd ?? project.path,
         initCommand,
@@ -1471,7 +1486,7 @@ export function App() {
       setActiveTabIdByProject((prev) =>
         activate || !prev[project.id] ? { ...prev, [project.id]: tabId } : prev,
       );
-      return { tabId, paneId };
+      return { tabId, paneId, chatAccount };
     },
     [spawnPane],
   );
@@ -1535,7 +1550,9 @@ export function App() {
               )
             : st.panes[i].title || project.name,
           cwd: null,
-          accountId: st.panes[i].accountId,
+          // A terminal saved on the local model runs on main (Rust's
+          // `prepare_launch`): it says so, and a chat it turns into too.
+          accountId: paneRunAccount(st.panes[i].accountId, !!chats[i]),
           ...(chats[i] ? { chat: chats[i] } : {}),
         };
       });
@@ -1619,7 +1636,7 @@ export function App() {
   const chatResumeRef = useRef<{
     holding: (sessionId: string) => Promise<string | null>;
     reveal: (paneId: string) => void;
-    start: (paneId: string, chat: PaneChat) => void;
+    start: (paneId: string, chat: PaneChat, accountId?: string) => void;
   } | null>(null);
 
   // Reopens a past conversation: a tab in the project that owns its folder
@@ -1675,7 +1692,11 @@ export function App() {
       if (!spawned) return null;
       // The pane's shell stays under the chat, for a later switch.
       if (chat)
-        chat.start(spawned.paneId, { cwd: session.cwd, resume: session.id });
+        chat.start(
+          spawned.paneId,
+          { cwd: session.cwd, resume: session.id },
+          spawned.chatAccount,
+        );
       if (activate) setActiveProjectId(project.id);
       // The project is where the user is about to work: surface it in the
       // sidebar's "Active" list now, not on the first keystroke.
@@ -2025,14 +2046,17 @@ export function App() {
         force &&
         chatBusyReason(chatActivity(old.id), chatReplaying(old.id)) !== null
       ) {
-        const queued = liveChatState(old.id).items.flatMap((i) => {
+        const live = liveChatState(old.id);
+        const queued = live.items.flatMap((i) => {
           const uuid =
             (i.kind === "user" || i.kind === "command") && i.queued
               ? sentUuid(i.id)
               : null;
           return uuid ? [uuid] : [];
         });
-        await stopAndCloseChat(old.accountId, old.id, queued);
+        // A local chat's message held for its model: dropped first, or the
+        // rest would wait behind it (`stopAndCloseChat`).
+        await stopAndCloseChat(old.accountId, old.id, queued, chatHolds(live));
       } else await closeChat(old.accountId, old.id).catch(() => {});
       // Closed meanwhile: the new pane has no place left.
       if (!stillThere()) {
@@ -2058,14 +2082,14 @@ export function App() {
       dropLiveChat(old.id);
       dropSheet(old.id);
       // Its lock goes with it, as it is now (clicked during the move): the
-      // account it runs on now, or on the API credits the one it left
-      // (`useChatLimitSwitch` takes it back there).
+      // account it runs on now, or on a pseudo-account (the API credits, the
+      // local model) the one it left (`useChatLimitSwitch` takes it back there).
       const oldNow = tabsRef.current.find((t) => t.id === tabId)?.panes[old.id]
         ?.chat;
       const keptNow = oldNow ? oldNow.keepAccount : chat.keepAccount;
       const keep = keptNow
         ? {
-            keepAccount: accountId === CREDITS_ACCOUNT_ID ? keptNow : accountId,
+            keepAccount: isPseudoAccount(accountId) ? keptNow : accountId,
           }
         : {};
       const next: PaneChat = resume
@@ -2399,7 +2423,11 @@ export function App() {
       const now = Date.now();
       const label = (id: string) =>
         state.accounts.find((a) => a.id === id)?.label ?? id;
-      const from = paneAccountId(tab.panes[paneId].accountId);
+      // A terminal opened while new tabs go to the local model runs on the
+      // main account (Rust's `prepare_launch`).
+      const from = paneAccountId(
+        subscriptionAccount(tab.panes[paneId].accountId),
+      );
       // The terminal knows no model: a model's limit blocks its account.
       const plan = planAutoSwitch(
         state.accounts,
@@ -2799,8 +2827,6 @@ export function App() {
       prompt: string,
       shown = true,
     ): Promise<boolean> => {
-      const accountId = currentAccountRef.current;
-      const paneAccount = accountId === MAIN_ACCOUNT_ID ? undefined : accountId;
       const surface = (paneId = "") => {
         if (!shown) bringMainForward(paneId);
       };
@@ -2808,7 +2834,7 @@ export function App() {
         project,
         undefined,
         undefined,
-        accountId,
+        undefined,
         shown,
       );
       if (!spawned) {
@@ -2816,8 +2842,13 @@ export function App() {
         surface();
         return false;
       }
+      // The chat on the account picked for new tabs, the local model maybe;
+      // its terminal underneath on a subscription (`newTabAccounts`).
+      const { chatAccount } = spawned;
+      const paneAccount =
+        chatAccount === MAIN_ACCOUNT_ID ? undefined : chatAccount;
       const chat: PaneChat = { cwd: project.path };
-      startChat(spawned.paneId, chat);
+      startChat(spawned.paneId, chat, chatAccount);
       markProjectInput(project.id);
       if (shown) {
         setSessionPreview(null);
@@ -2833,12 +2864,14 @@ export function App() {
           surface(spawned.paneId);
           return false;
         }
-        await chatCommand(paneAccount, {
-          type: "send",
-          chatId: spawned.paneId,
-          text: prompt,
-          images: [],
-        });
+        // On the local model, the prompt waits for it, a minute maybe:
+        // shown pending, given back to the input on a refusal (`runHeld`).
+        await runOrHold(
+          spawned.paneId,
+          paneAccount,
+          { type: "send", chatId: spawned.paneId, text: prompt, images: [] },
+          "desktop",
+        );
       } catch (e) {
         pushToast("error", `Prompt non envoyé : ${String(e)}`);
         surface(spawned.paneId);
@@ -2902,7 +2935,11 @@ export function App() {
         void spawnTabFor(project).then((spawned) => {
           const chats = chatResumeRef.current;
           if (spawned && chats)
-            chats.start(spawned.paneId, { cwd: project.path, asleep: true });
+            chats.start(
+              spawned.paneId,
+              { cwd: project.path, asleep: true },
+              spawned.chatAccount,
+            );
         });
       }
     } else if (!activeTabIdByProject[activeProject.id]) {
@@ -3404,7 +3441,12 @@ export function App() {
     ): Promise<string | null> => {
       const project = remote?.project ?? activeProject;
       if (!project) return null;
-      const sendCommand = async (paneId: string) => {
+      const sendCommand = async (
+        paneId: string,
+        /** A new tab's chat account (`spawnTabFor`); a reused shell's own
+         *  without it. */
+        chatAccount?: string,
+      ) => {
         // Claude opens as a chat rather than in the terminal, for a client
         // that shows chats (the iPhone app since 02/11/2026).
         const pane = tabsRef.current.map((t) => t.panes[paneId]).find(Boolean);
@@ -3413,7 +3455,7 @@ export function App() {
             ? null
             : chatForCommand(button.command, pane?.cwd ?? project.path);
         if (chat) {
-          startChat(paneId, chat);
+          startChat(paneId, chat, chatAccount);
           return;
         }
         try {
@@ -3453,7 +3495,10 @@ export function App() {
       toolbarClaimedPanesRef.current.add(spawned.paneId);
       markProjectInput(project.id);
       // Wait for pwsh + PSReadLine to be ready, then send the command.
-      setTimeout(() => void sendCommand(spawned.paneId), TOOLBAR_RUN_DELAY_MS);
+      setTimeout(
+        () => void sendCommand(spawned.paneId, spawned.chatAccount),
+        TOOLBAR_RUN_DELAY_MS,
+      );
       return spawned.tabId;
     },
     [
@@ -3530,7 +3575,11 @@ export function App() {
           // it for a later switch (the user's choice of 02/11/2026). The old
           // web page reads terminals only: its shell, as before.
           if (action.chat === true)
-            startChat(spawned.paneId, { cwd: project.path, asleep: true });
+            startChat(
+              spawned.paneId,
+              { cwd: project.path, asleep: true },
+              spawned.chatAccount,
+            );
           markProjectInput(project.id);
           return { tabId: spawned.tabId };
         }
@@ -3566,7 +3615,10 @@ export function App() {
             if (run.kind === "type") return { text: run.text };
             if (run.kind === "panel")
               return { panel: { name: run.panel, query: run.query } };
-            await chatCommand(
+            // A local chat's message waits for its model: answered at once,
+            // as the phone's own messages (`runOrHold`).
+            await runOrHold(
+              pane.id,
               pane.accountId,
               run.kind === "bash"
                 ? {
@@ -3659,7 +3711,11 @@ export function App() {
           // Withdrawn from the phone: its text goes back there, not here.
           if (command.type === "cancel_queued")
             markPhoneWithdrawal(pane.id, command.uuid);
-          await chatCommand(pane.accountId, command, "phone");
+          // A local chat's message or answer waits for its model, minutes
+          // maybe: the phone gives up after 20 s and the user sends again.
+          // Answered at once; the column shows it pending, and a refusal
+          // (`runOrHold`).
+          await runOrHold(pane.id, pane.accountId, command, "phone");
           return {};
         }
         case "chatToggle": {
@@ -3869,7 +3925,8 @@ export function App() {
               onToggleSidepanel={() => setSidepanelOpen((v) => !v)}
               sidepanelBadge={<RemindersDot />}
               accountChip={
-                accounts.state && accounts.state.accounts.length > 1 ? (
+                accounts.state &&
+                (accounts.state.accounts.length > 1 || accounts.state.local) ? (
                   <AccountChip
                     state={accounts.state}
                     onSelect={(id) => void accounts.setCurrent(id)}

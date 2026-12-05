@@ -19,6 +19,13 @@ export interface ChatActivity {
   bangs: string[];
   /** Messages and commands the server holds behind them (uuids), not taken yet. */
   held: string[];
+  /**
+   * A local chat's message or answer waits for its model (`chatHolds`):
+   * page-side, never from an event (`chatEvents.setWaitsForModel`). Rust
+   * delivers it minutes later and its turn starts then: a relaunch, a
+   * switch or a return would cut it, or lose a phone's message.
+   */
+  waitsForModel?: boolean;
 }
 
 export const IDLE_CHAT: ChatActivity = {

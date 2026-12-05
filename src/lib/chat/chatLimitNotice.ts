@@ -2,9 +2,9 @@ import { useSyncExternalStore } from "react";
 
 /**
  * A chat the usage limit stopped with no other account free: the banner
- * above its input (`ChatLimitBanner`) says what happens and offers the API
- * credits. Written by the limit switch, which lives in App, read by the
- * pane, which may be unmounted meanwhile.
+ * above its input (`ChatLimitBanner`) says what happens and offers the local
+ * model, else the API credits. Written by the limit switch, which lives in
+ * App, read by the pane, which may be unmounted meanwhile.
  */
 export interface LimitNotice {
   /** « Limite atteinte sur 2 Boutique · aucun autre compte libre, reprise ici à 14:35 » */
@@ -14,6 +14,11 @@ export interface LimitNotice {
    * when it could not (the wait goes on).
    */
   onCredits?: () => Promise<boolean>;
+  /**
+   * « Continuer avec Flash-Next », in its place while the local mode can
+   * run: the chat moves to the local model; false as `onCredits`.
+   */
+  onLocal?: () => Promise<boolean>;
 }
 
 const notices = new Map<string, LimitNotice>();

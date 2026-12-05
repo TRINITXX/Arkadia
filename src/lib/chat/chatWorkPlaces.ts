@@ -36,7 +36,8 @@ export interface WorkPlaces {
 const opensExchange = (unit: ChatUnit): boolean =>
   ((unit.kind === "user" || unit.kind === "command") &&
     !unit.item.queued &&
-    !unit.item.dropped) ||
+    !unit.item.dropped &&
+    !(unit.kind === "user" && unit.item.held)) ||
   unit.kind === "bash" ||
   unit.kind === "peer";
 

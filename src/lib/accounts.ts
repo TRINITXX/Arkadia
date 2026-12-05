@@ -7,11 +7,13 @@
 
 import type { Tab } from "@/types";
 import { stateFromTitle } from "@/lib/agentState";
+import { CREDITS_COLOR, CREDITS_LABEL } from "@/lib/creditsAccount";
 import {
-  CREDITS_ACCOUNT_ID,
-  CREDITS_COLOR,
-  CREDITS_LABEL,
-} from "@/lib/creditsAccount";
+  isPseudoAccount,
+  LOCAL_COLOR,
+  LOCAL_LABEL,
+  pseudoAccountKind,
+} from "@/lib/pseudoAccounts";
 
 export const MAIN_ACCOUNT_ID = "main";
 
@@ -65,10 +67,25 @@ export interface Account {
   stale: boolean;
 }
 
+/**
+ * The local model's pseudo-account (`LocalAccountView`): offered beside the
+ * accounts, never among them, so the rotation, the usage and the limit
+ * switch never see it.
+ */
+export interface LocalAccount {
+  id: string;
+  /** « Local (Flash-Next) ». */
+  label: string;
+  color: string;
+}
+
 export interface AccountsState {
+  /** Its id when new tabs open on the local model. */
   current: string;
   max: number;
   accounts: Account[];
+  /** Null while the local mode can't run; absent from an older backend. */
+  local?: LocalAccount | null;
 }
 
 export interface AccountMark {
@@ -83,33 +100,102 @@ export function paneAccountId(accountId: string | undefined): string {
 /**
  * A pane's account where only a subscription serves: a split, the terminal a
  * chat turns back into, claude.ai's sign-in for artifacts, a Chrome profile,
- * a terminal's quota. A chat on the API credits counts as the main account's
- * there (its shell runs on it). Undefined: the main account, as panes hold it.
+ * a terminal's quota. A chat on a pseudo-account (the API credits, the local
+ * model) counts as the main account's there (its shell runs on it).
+ * Undefined: the main account, as panes hold it.
  */
 export function subscriptionAccount(
   accountId: string | undefined,
 ): string | undefined {
-  return accountId === CREDITS_ACCOUNT_ID ? undefined : accountId;
+  return isPseudoAccount(accountId) ? undefined : accountId;
 }
 
 /**
- * Account mark of each tab (its focused pane's account), or an empty map while
- * there is a single account — one account needs no marking.
+ * The account a pane runs on, as panes hold it: a chat's own, a terminal's
+ * subscription (a pseudo-account serves chats only: Rust's `prepare_launch`
+ * runs a terminal on it on the main account). A terminal restored with
+ * `local` reopens on main.
+ */
+export function paneRunAccount(
+  accountId: string | undefined,
+  chat: boolean,
+): string | undefined {
+  return chat ? accountId : subscriptionAccount(accountId);
+}
+
+/**
+ * The accounts of a new tab, `current` being the one picked for new tabs:
+ * its terminal on a subscription (the main account under the local model,
+ * whose mode is for chats only), a chat started on the tab on `current`.
+ */
+export function newTabAccounts(current: string): {
+  terminal: string;
+  chat: string;
+} {
+  return {
+    terminal: paneAccountId(subscriptionAccount(current)),
+    chat: current,
+  };
+}
+
+/**
+ * The account of a pane turned into a chat, as panes hold it: `chosen` (an
+ * account's id) for a new tab's chat (`newTabAccounts`), the local model
+ * maybe; without it, the one its terminal ran on, so a session it resumes
+ * stays on its account.
+ */
+export function startedChatAccount(
+  paneAccount: string | undefined,
+  chosen?: string,
+): string | undefined {
+  if (chosen === undefined) return paneRunAccount(paneAccount, false);
+  return chosen === MAIN_ACCOUNT_ID ? undefined : chosen;
+}
+
+/** The local model's pseudo-account while new tabs open on it. */
+export function currentLocal(state: AccountsState): LocalAccount | null {
+  return state.local && state.current === state.local.id ? state.local : null;
+}
+
+/** A pseudo-account's mark: the credits' « C », the local model's « L ». */
+function pseudoAccountMark(
+  accountId: string,
+  state: AccountsState,
+): AccountMark | null {
+  switch (pseudoAccountKind(accountId)) {
+    case "credits":
+      return { color: CREDITS_COLOR, label: CREDITS_LABEL };
+    case "local":
+      return {
+        color: state.local?.color ?? LOCAL_COLOR,
+        label: state.local?.label ?? LOCAL_LABEL,
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Account mark of each tab (its focused pane's account). One account needs
+ * no marking: only a chat on a pseudo-account is marked then.
  */
 export function tabAccountMarks(
   tabs: Tab[],
   state: AccountsState | null,
 ): Record<string, AccountMark> {
-  if (!state || state.accounts.length < 2) return {};
+  if (!state) return {};
+  const several = state.accounts.length >= 2;
   const byId = new Map(state.accounts.map((a) => [a.id, a]));
   const marks: Record<string, AccountMark> = {};
   for (const tab of tabs) {
-    const id = paneAccountId(tab.panes[tab.activePaneId]?.accountId);
-    // A chat on the API credits: their mark, not the main account's.
-    if (id === CREDITS_ACCOUNT_ID) {
-      marks[tab.id] = { color: CREDITS_COLOR, label: CREDITS_LABEL };
+    const pane = tab.panes[tab.activePaneId];
+    const id = paneAccountId(paneRunAccount(pane?.accountId, !!pane?.chat));
+    const pseudo = pseudoAccountMark(id, state);
+    if (pseudo) {
+      marks[tab.id] = pseudo;
       continue;
     }
+    if (!several) continue;
     const account = byId.get(id) ?? byId.get(MAIN_ACCOUNT_ID);
     if (account) marks[tab.id] = { color: account.color, label: account.label };
   }

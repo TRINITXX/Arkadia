@@ -13,8 +13,12 @@ import {
   subscribeChatActivity,
   type ChatActivity,
 } from "@/lib/chat/chatEvents";
-import { paneAccountId, subscriptionAccount } from "@/lib/accounts";
-import { CREDITS_ACCOUNT_ID } from "@/lib/creditsAccount";
+import {
+  paneAccountId,
+  startedChatAccount,
+  subscriptionAccount,
+} from "@/lib/accounts";
+import { isPseudoAccount } from "@/lib/pseudoAccounts";
 import { folderOf } from "@/lib/chat/chatLabels";
 import {
   dropLiveChat,
@@ -160,6 +164,10 @@ export function chatBusyReason(
   if (replaying) return "Le chat se recharge : réessaie dans un instant";
   if (activity.pending > 0) return "Réponds d'abord à Claude, puis bascule";
   if (activity.busy) return "Claude travaille : bascule à la fin de son tour";
+  // Its turn starts once the model is up: closing or relaunching the chat
+  // meanwhile would cut it, or lose a message no input can take back.
+  if (activity.waitsForModel)
+    return "Un message attend le modèle local : bascule à la fin de son tour (Échap l'annule)";
   // Closing its Claude Code would kill the command, its output never Claude's.
   if (activity.bangs.length > 0)
     return "Une commande ! tourne : attends sa fin (Échap l'arrête)";
@@ -174,13 +182,19 @@ export function chatBusyReason(
  * another account: for its turn, or a question to Claude, never for what
  * runs behind. A background shell (a dev server) never ends, and the quota
  * is gone anyway (« s'il y a plus de quota, il faut quoi qu'il arrive
- * changer de compte », 02/11/2026).
+ * changer de compte », 02/11/2026). A message held for the local model is
+ * a turn about to start (`waitsForModel`).
  */
 export function chatTurnHolds(
   activity: ChatActivity,
   replaying: boolean,
 ): boolean {
-  return replaying || activity.busy || activity.pending > 0;
+  return (
+    replaying ||
+    activity.busy ||
+    activity.pending > 0 ||
+    activity.waitsForModel === true
+  );
 }
 
 /**
@@ -273,10 +287,16 @@ export function usePaneChats({
     return subscribeChatActivity((chatId) => retitle(chatId));
   }, [retitle]);
 
+  /**
+   * A pane turns into a chat. `accountId`, an account's id: the one a new
+   * tab's chat runs on (`newTabAccounts`), the local model maybe; without
+   * it, the one its terminal ran on (`startedChatAccount`).
+   */
   const startChat = useCallback(
-    (paneId: string, chat: PaneChat) =>
+    (paneId: string, chat: PaneChat, accountId?: string) =>
       patchPane(paneId, (pane) => ({
         ...pane,
+        accountId: startedChatAccount(pane.accountId, accountId),
         chat,
         title: paneChatTitle(chat, chatActivity(paneId), folderOf(chat.cwd)),
       })),
@@ -333,15 +353,16 @@ export function usePaneChats({
 
   /**
    * The input's lock (the user's pick of 26/11/2026): on, the chat keeps the
-   * account it runs on at the usage limit (`useChatLimitSwitch`). On the
-   * API credits it only turns off: none to keep there.
+   * account it runs on at the usage limit (`useChatLimitSwitch`). On a
+   * pseudo-account (the API credits, the local model) it only turns off:
+   * none to keep there.
    */
   const onKeepAccount = useCallback(
     (paneId: string, on: boolean) =>
       patchPane(paneId, (pane) => {
         if (!pane.chat || !!pane.chat.keepAccount === on) return pane;
         const account = paneAccountId(pane.accountId);
-        if (on && account === CREDITS_ACCOUNT_ID) return pane;
+        if (on && isPseudoAccount(account)) return pane;
         const chat = { ...pane.chat };
         if (on) chat.keepAccount = account;
         else delete chat.keepAccount;

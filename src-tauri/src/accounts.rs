@@ -175,12 +175,25 @@ pub struct AccountView {
     stale: bool,
 }
 
+/// The local model's pseudo-account (`local_model`), offered beside the
+/// accounts, never among them: the rotation, the usage and the limit switch
+/// never see it.
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAccountView {
+    id: String,
+    label: String,
+    color: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountsState {
     current: String,
     max: usize,
     accounts: Vec<AccountView>,
+    /// `None` while the local mode is unavailable (no valid `local-model.json`).
+    local: Option<LocalAccountView>,
 }
 
 // ─── Paths ──────────────────────────────────────────────────────────
@@ -215,13 +228,14 @@ fn usage_path(id: &str) -> PathBuf {
     arkadia_dir().join("usage").join(format!("{id}.json"))
 }
 
-/// A subscription account's id. Never the credits' pseudo-account: it has no
-/// login, no usage, no hello, and its server alone holds the API key.
+/// A subscription account's id. Never a pseudo-account, the credits' or the
+/// local model's: no login, no usage, no hello, no config dir of its own.
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 16
         && id.chars().all(|c| c.is_ascii_alphanumeric())
         && id != crate::credits::ACCOUNT
+        && id != crate::local_model::ACCOUNT
 }
 
 /// Config dir of a secondary account (`None` for the main one).
@@ -265,13 +279,19 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
 // ─── Registry ───────────────────────────────────────────────────────
 
 fn load_registry() -> Registry {
-    let mut reg: Registry = fs::read_to_string(registry_path())
+    let reg: Registry = fs::read_to_string(registry_path())
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or(Registry {
             current: MAIN_ID.into(),
             accounts: Vec::new(),
         });
+    checked_registry(reg)
+}
+
+/// The registry as read, made whole: valid ids only, the main account in,
+/// and a current account that exists.
+fn checked_registry(mut reg: Registry) -> Registry {
     reg.accounts.retain(|a| valid_id(&a.id));
     if !reg.accounts.iter().any(|a| a.id == MAIN_ID) {
         reg.accounts.insert(
@@ -284,7 +304,12 @@ fn load_registry() -> Registry {
             },
         );
     }
-    if !reg.accounts.iter().any(|a| a.id == reg.current) {
+    // The local model stays current: whether its mode still runs is read
+    // when the state is shown (`with_local`), a terminal on it goes to the
+    // main account (`prepare_launch`).
+    if reg.current != crate::local_model::ACCOUNT
+        && !reg.accounts.iter().any(|a| a.id == reg.current)
+    {
         reg.current = MAIN_ID.into();
     }
     reg
@@ -645,8 +670,8 @@ fn sync_account(id: &str) {
 
 /// Config dir to hand a new pane (`CLAUDE_CONFIG_DIR`), after refreshing its
 /// shared files. `None` = main account, launched without the variable: the
-/// main id, an invalid one (the credits' included), and a removed account
-/// (see [`keeps_own_dir`]).
+/// main id, an invalid one (the credits' and the local model's included: a
+/// terminal never runs on them), and a removed account (see [`keeps_own_dir`]).
 pub fn prepare_launch(account_id: Option<&str>) -> Option<PathBuf> {
     let id = account_id.unwrap_or(MAIN_ID);
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1164,12 +1189,33 @@ fn auto_label(id: &str, ident: Option<&Identity>) -> String {
     }
 }
 
+/// The current account as shown, and the local model's pseudo-account while
+/// its mode can run: unavailable, a current `local` shows as the main one.
+fn with_local(
+    current: String,
+    config: Result<crate::local_model::Config, String>,
+) -> (String, Option<LocalAccountView>) {
+    let local = config.ok().map(|config| LocalAccountView {
+        id: crate::local_model::ACCOUNT.into(),
+        label: config.account_label(),
+        color: crate::local_model::COLOR.into(),
+    });
+    let current = if current == crate::local_model::ACCOUNT && local.is_none() {
+        MAIN_ID.into()
+    } else {
+        current
+    };
+    (current, local)
+}
+
 #[tauri::command]
 pub fn accounts_state() -> AccountsState {
     let reg = {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         load_registry()
     };
+    // On the main thread: the config as last read, no disk access.
+    let (current, local) = with_local(reg.current, crate::local_model::known_config());
     let now = now_ms();
     let accounts = reg
         .accounts
@@ -1199,9 +1245,10 @@ pub fn accounts_state() -> AccountsState {
         })
         .collect();
     AccountsState {
-        current: reg.current,
+        current,
         max: MAX_ACCOUNTS,
         accounts,
+        local,
     }
 }
 
@@ -1342,11 +1389,18 @@ pub fn account_update(
     save_registry(&reg)
 }
 
+/// The account of new tabs. The local model only while its mode can run:
+/// its `Err` says why not.
 #[tauri::command]
 pub fn account_set_current(id: String) -> Result<(), String> {
+    let local = id == crate::local_model::ACCOUNT;
+    if local {
+        // On the main thread: the config as last read, no disk access.
+        crate::local_model::known_config()?;
+    }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut reg = load_registry();
-    if !reg.accounts.iter().any(|a| a.id == id) {
+    if !local && !reg.accounts.iter().any(|a| a.id == id) {
         return Err("compte inconnu".into());
     }
     reg.current = id;
@@ -1607,6 +1661,64 @@ mod tests {
         assert!(removed(&hello));
         assert!(!hello.get_args().any(|a| a.to_string_lossy().contains("sk-ant")));
         assert!(removed(&usage_command("token")));
+    }
+
+    #[test]
+    fn the_local_model_is_no_subscription_and_never_runs_a_terminal() {
+        let local = crate::local_model::ACCOUNT;
+        assert!(!valid_id(local));
+        assert!(secondary_dir(local).is_none());
+        // A terminal on it launches on the main account.
+        assert_eq!(prepare_launch(Some(local)), None);
+        // Never in the list, but it stays current; an unknown id does not.
+        let reg = |current: &str| {
+            checked_registry(
+                serde_json::from_value(json!({
+                    "current": current,
+                    "accounts": [
+                        { "id": "main", "color": "#a78bfa" },
+                        { "id": "local", "color": "#a3e635" },
+                    ],
+                }))
+                .unwrap(),
+            )
+        };
+        let kept = reg(local);
+        assert_eq!(kept.current, local);
+        assert!(kept.accounts.iter().all(|a| a.id != local));
+        assert_eq!(reg("gone").current, MAIN_ID);
+    }
+
+    #[test]
+    fn the_local_model_shows_beside_the_accounts_only_while_it_can_run() {
+        let local = crate::local_model::ACCOUNT;
+        let config: crate::local_model::Config = serde_json::from_value(json!({
+            "label": "Flash-Next",
+            "model": "qwen-local",
+            "python": "C:/Strata/python.exe",
+            "server": "C:/Strata/serve/server.py",
+            "cwd": "C:/Strata",
+            "config": "C:/Strata/run.json",
+        }))
+        .unwrap();
+        let (current, view) = with_local(local.into(), Ok(config.clone()));
+        assert_eq!(current, local);
+        assert_eq!(
+            view,
+            Some(LocalAccountView {
+                id: local.into(),
+                label: "Local (Flash-Next)".into(),
+                color: crate::local_model::COLOR.into(),
+            })
+        );
+        assert_eq!(with_local("1e37cada".into(), Ok(config)).0, "1e37cada");
+        // Unavailable: not offered, and a current local shows as the main one.
+        let missing = || Err("Mode local indisponible : pas de local-model.json".to_string());
+        assert_eq!(
+            with_local(local.into(), missing()),
+            (MAIN_ID.to_string(), None)
+        );
+        assert_eq!(with_local("1e37cada".into(), missing()).0, "1e37cada");
     }
 
     /// Sends one real message. Run it on an account with no window running

@@ -51,7 +51,8 @@ const MODE_ICONS: Record<string, typeof Zap> = {
  * One button, first in the input's bottom row (the user's pick of
  * 31/10/2026): the model's name, the effort small under it. It opens one
  * menu for the model (Claude Code's own list), the effort it takes (this
- * session only) and the mode (Maj+Tab in the input still cycles it).
+ * session only) and the mode (Maj+Tab in the input still cycles it). A
+ * chat on the local model offers that model alone (`only`).
  */
 export function ChatSessionMenu({
   mode,
@@ -60,6 +61,7 @@ export function ChatSessionMenu({
   onMode,
   onModel,
   onEffort,
+  only,
 }: {
   mode: string | null;
   model: string | null;
@@ -68,9 +70,14 @@ export function ChatSessionMenu({
   onModel: (model: string) => void;
   /** The session's effort, this session only. */
   onEffort?: (effort: EffortLevel) => void;
+  /** The one model its account runs (the local model): no other offered. */
+  only?: ModelChoice;
 }) {
   const [open, setOpen] = useState(false);
-  useEffect(() => rememberModels(sdk.models), [sdk.models]);
+  // A local session's list is no subscription's: never kept for the others.
+  useEffect(() => {
+    if (!only) rememberModels(sdk.models);
+  }, [sdk.models, only]);
   // A chat asleep since it opened has no list of its own: the last one
   // Claude Code gave.
   const known = useMemo(
@@ -80,8 +87,14 @@ export function ChatSessionMenu({
   const all = known.length > 0 ? known : FALLBACK;
   // The menu lists the latest of each family; the button still names an
   // older model the session runs.
-  const models = useMemo(() => latestModels(all), [all]);
-  const current = useMemo(() => sessionChoice(all, model), [all, model]);
+  const models = useMemo(
+    () => (only ? [only] : latestModels(all)),
+    [all, only],
+  );
+  const current = useMemo(
+    () => only ?? sessionChoice(all, model),
+    [all, model, only],
+  );
   // Never the hand-written list's: its rows know no effort.
   const efforts = effortChoices({ models: known, model, effort: sdk.effort });
   // Esc closes the menu, never Claude's turn (`chatLayers`).
@@ -125,7 +138,8 @@ export function ChatSessionMenu({
                 key={m.value}
                 type="button"
                 className={m === current ? "on" : undefined}
-                onClick={() => onModel(m.value)}
+                // Already the session's: nothing to switch to.
+                onClick={() => (only ? setOpen(false) : onModel(m.value))}
               >
                 {m.label}
                 {m === current && <Check className="ck" />}

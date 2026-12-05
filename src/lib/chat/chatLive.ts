@@ -2,12 +2,26 @@ import {
   chatCommand,
   chatEventsReady,
   SERVER_GONE,
+  setWaitsForModel,
   subscribeChat,
   subscribeServerExit,
 } from "@/lib/chat/chatEvents";
-import { messageDraft } from "@/lib/chat/chatAttachments";
-import { putBackInDraft } from "@/lib/chat/chatDrafts";
-import type { ChatEvent } from "@/lib/chat/chatProtocol";
+import { mergeDrafts, messageDraft } from "@/lib/chat/chatAttachments";
+import {
+  getDraft,
+  putBackInDraft,
+  setDraft,
+  type ChatDraft,
+} from "@/lib/chat/chatDrafts";
+import {
+  chatHolds,
+  heldForModel,
+  holdAnswer,
+  holdMessage,
+  releaseHeld,
+  stillHeld,
+} from "@/lib/chat/chatHeld";
+import type { ChatCommand, ChatEvent } from "@/lib/chat/chatProtocol";
 import { mayAutoResume, restartStart } from "@/lib/chat/chatRestart";
 import { withdrawnItem } from "@/lib/chat/chatSdkSettings";
 import { sleepAfter } from "@/lib/chat/chatSleep";
@@ -64,6 +78,26 @@ interface LiveChat {
   start: ChatStart | null;
   /** Its automatic resumes lately (`mayAutoResume`). */
   resumes: number[];
+  /** Its held messages refused last, as they went back (`putBackRefused`). */
+  refused: RefusedRun | null;
+  /**
+   * Its held messages Rust delivered, their `user_sent` not come yet, in
+   * the order sent (key → the draft they give back, null: kept « non
+   * envoyé »). An `error` of the chat answers the oldest, its end all
+   * (`releaseDelivered`).
+   */
+  delivered: Map<string, ChatDraft | null>;
+}
+
+/**
+ * Held messages refused one after the other, back in the input: theirs
+ * (`back`, in the order they were sent), what the input held before
+ * (`rest`), and the draft they made (`put`).
+ */
+interface RefusedRun {
+  back: ChatDraft;
+  rest: ChatDraft;
+  put: ChatDraft;
 }
 
 const NO_AGENTS: Record<string, ChatState> = {};
@@ -90,6 +124,11 @@ export function subscribeLiveSessions(
 
 function notify(chat: LiveChat, before?: ChatState, reset = false): void {
   for (const cb of chat.listeners) cb();
+  // A message held for the local model counts as a turn for every guard
+  // (`chatBusyReason`, `chatTurnHolds`), its pane shown or not; a chat
+  // dropped meanwhile says nothing more.
+  if (chats.get(chat.chatId) === chat)
+    setWaitsForModel(chat.chatId, chatHolds(chat.state));
   const sessionId = chat.state.sessionId;
   const changed = before && sessionId && sessionId !== before.sessionId;
   const cleared = reset && sessionId === null;
@@ -153,12 +192,19 @@ function flush(chat: LiveChat): void {
       !phoneWithdrawals.delete(`${chat.chatId}:${event.uuid}`)
         ? withdrawnItem(state.items, event.uuid)
         : null;
+    // A held message Rust delivered that its server refused (« Conversation
+    // fermée »), or that the chat's end left untaken: given back first.
+    if (event.type === "error" || event.type === "closed")
+      state = releaseDelivered(chat, state, event.type === "closed");
     state = reduceChat(state, event, now);
     if (isReset(event)) reset = true;
     if (back && !state.items.includes(back))
       putBackInDraft(chat.chatId, draftOf(back));
   }
   chat.replay = replay;
+  // Those their `user_sent` took (or a replay replaced) wait for nothing.
+  for (const key of chat.delivered.keys())
+    if (!stillHeld(state, key)) chat.delivered.delete(key);
   if (state === chat.state) return;
   const before = chat.state;
   chat.state = state;
@@ -201,6 +247,8 @@ function open(chatId: string, accountId: string | undefined): LiveChat {
     column: null,
     start: null,
     resumes: [],
+    refused: null,
+    delivered: new Map(),
   };
   const offEvents = subscribeChat(chatId, (event) => push(chat, event));
   const offExit = subscribeServerExit((account) => {
@@ -338,12 +386,147 @@ export function updateLiveChat(
   notify(chat);
 }
 
+/** Each held command's own entry (`held:<n>`). */
+let heldCount = 0;
+
+/**
+ * A held message refused, back in its chat's input. Rust refuses a chat's
+ * held messages in the order they were sent (its queue): each goes after
+ * those refused just before it, while the input still holds the draft they
+ * made, so it reads them in that order; else before what it holds
+ * (`putBackInDraft`).
+ */
+function putBackRefused(chat: LiveChat, back: ChatDraft): void {
+  const now = getDraft(chat.chatId);
+  const run = chat.refused?.put === now ? chat.refused : null;
+  const all = run ? mergeDrafts(run.back, back) : back;
+  const rest = run ? run.rest : now;
+  const put = mergeDrafts(all, rest);
+  setDraft(chat.chatId, put);
+  chat.refused = { back: all, rest, put };
+}
+
+/**
+ * Held messages Rust delivered whose `user_sent` never came: their chat
+ * server answered with an error (« Conversation fermée », a chat it no
+ * longer has; it answers in order, so the oldest still shown), or the chat
+ * ended (`all`). Each is given back as Rust's own refusal (`runHeld`).
+ */
+function releaseDelivered(
+  chat: LiveChat,
+  state: ChatState,
+  all: boolean,
+): ChatState {
+  for (const [key, back] of chat.delivered) {
+    chat.delivered.delete(key);
+    // Its `user_sent` took it already.
+    if (!stillHeld(state, key)) continue;
+    state = releaseHeld(state, key, back === null);
+    if (back) putBackRefused(chat, back);
+    if (!all) break;
+  }
+  return state;
+}
+
+/** As a chat server answers a command for a chat it no longer has. */
+const CHAT_ENDED = "Conversation fermée";
+
+/**
+ * A command Rust holds while the local model starts (`heldForModel`):
+ * `chat_command` answers once the model is up, minutes later, or refuses
+ * (Esc, the chat closed, a failed start). Meanwhile a message shows pending
+ * in the column, its `user_sent` taking its place, and an answer counts as
+ * held (`chatHolds`). Refused, the column says why and the message goes
+ * back to this page's input (`putBackRefused`), unless the phone sent it,
+ * or Arkadia on its own (`from`, a « continue » after a usage limit): out
+ * of reach of the input, or never typed there, it stays « non envoyé » in
+ * the column. Delivered, its server may still refuse it, or the chat end
+ * before taking it: given back the same way (`releaseDelivered`). Never
+ * held for a chat the page knows ended: the model would start for nothing,
+ * and the refusal come minutes later. Resolves either way.
+ */
+export function runHeld(
+  chatId: string,
+  accountId: string | undefined,
+  command: ChatCommand,
+  from: "desktop" | "phone" | "auto" = "desktop",
+): Promise<void> {
+  const key = String(++heldCount);
+  const message = command.type === "send" ? command : null;
+  // What goes back to the input on a refusal; null: kept in the column.
+  const back =
+    message && from === "desktop"
+      ? messageDraft(
+          message.text,
+          (message.images ?? []).map(
+            (img) => `data:${img.mediaType};base64,${img.data}`,
+          ),
+          message.pastes,
+        )
+      : null;
+  const ended = chats.get(chatId)?.state.closed != null;
+  updateLiveChat(chatId, (s) =>
+    message ? holdMessage(s, key, message, Date.now()) : holdAnswer(s, 1),
+  );
+  const refuse = (why: string) => {
+    // Gone meanwhile (its pane closed): its draft went with it (`dropDraft`).
+    const chat = chats.get(chatId);
+    updateLiveChat(chatId, (s) =>
+      reduceChat(
+        message ? releaseHeld(s, key, back === null) : holdAnswer(s, -1),
+        { type: "error", chatId, message: why },
+        Date.now(),
+      ),
+    );
+    if (back && chat) putBackRefused(chat, back);
+  };
+  if (ended) {
+    refuse(CHAT_ENDED);
+    return Promise.resolve();
+  }
+  return chatCommand(accountId, command, from).then(
+    () => {
+      const chat = chats.get(chatId);
+      if (!message || !chat) {
+        if (!message) updateLiveChat(chatId, (s) => holdAnswer(s, -1));
+        return;
+      }
+      // Its `user_sent` takes its entry's place, or the server refuses it.
+      chat.delivered.set(key, back);
+      // Ended while it waited: nothing will take it (its server's word on
+      // it may have come first).
+      if (chat.state.closed)
+        updateLiveChat(chatId, (s) => releaseDelivered(chat, s, true));
+    },
+    (e: unknown) => refuse(String(e)),
+  );
+}
+
+/**
+ * A command sent from outside the pane's input (a reminder, the phone,
+ * Arkadia's own « continue »): a local chat's message or answer goes
+ * through `runHeld`, not awaited (its model may take minutes, the phone
+ * gives up after 20 s); any other goes to its server at once.
+ */
+export function runOrHold(
+  chatId: string,
+  accountId: string | undefined,
+  command: ChatCommand,
+  from: "desktop" | "phone" | "auto",
+): Promise<void> {
+  if (!heldForModel(accountId, command))
+    return chatCommand(accountId, command, from);
+  void runHeld(chatId, accountId, command, from);
+  return Promise.resolve();
+}
+
 /** The pane closed, or left for the terminal: its chat is forgotten. */
 export function dropLiveChat(chatId: string): void {
   const chat = chats.get(chatId);
   if (!chat) return;
   chat.off();
   chats.delete(chatId);
+  setWaitsForModel(chatId, false);
 }
 
 export function rememberColumn(chatId: string, place: ColumnPlace): void {

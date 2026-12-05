@@ -52,9 +52,33 @@ const accountOf = new Map<string, string>();
 const liveServers = new Set<string>();
 /** Chats replaying their life after a reattach: their activity isn't current yet. */
 const replaying = new Set<string>();
+/**
+ * Chats whose message or answer waits for the local model (`chatHolds`),
+ * as the page holds it (`chatLive`): no event says it, and an `attached` or
+ * a `closed` resetting the activity leaves it alone.
+ */
+const waitingForModel = new Set<string>();
 
+/** The activity as the chat's events made it. */
+const heardActivity = (chatId: string): ChatActivity =>
+  activity.get(chatId) ?? IDLE_CHAT;
+
+/**
+ * The chat's activity, a message held for the local model included
+ * (`waitsForModel`): every guard that reads it (`chatBusyReason`,
+ * `chatTurnHolds`) waits for it as for a turn.
+ */
 export function chatActivity(chatId: string): ChatActivity {
-  return activity.get(chatId) ?? IDLE_CHAT;
+  const a = heardActivity(chatId);
+  return waitingForModel.has(chatId) ? { ...a, waitsForModel: true } : a;
+}
+
+/** `chatLive` says whether something of the chat waits for the local model. */
+export function setWaitsForModel(chatId: string, waits: boolean): void {
+  if (waitingForModel.has(chatId) === waits) return;
+  if (waits) waitingForModel.add(chatId);
+  else waitingForModel.delete(chatId);
+  notifySoon(chatId);
 }
 
 /** Between `attached` and `replayed`: the switch waits, the badge too. */
@@ -89,7 +113,7 @@ function notifySoon(chatId: string): void {
 }
 
 function setActivity(chatId: string, next: ChatActivity): void {
-  if (sameActivity(next, chatActivity(chatId))) return;
+  if (sameActivity(next, heardActivity(chatId))) return;
   activity.set(chatId, next);
   notifySoon(chatId);
 }
@@ -127,7 +151,7 @@ function dispatch(line: string): void {
   // for a chat it hasn't started again (`chatCommandFor`).
   if (event.type === "visual_check" && event.account)
     accountOf.set(chatId, event.account);
-  setActivity(chatId, nextActivity(chatActivity(chatId), event));
+  setActivity(chatId, nextActivity(heardActivity(chatId), event));
   if (event.type === "replayed" || event.type === "closed") {
     replaying.delete(chatId);
     notifySoon(chatId);
@@ -202,15 +226,21 @@ const FORCED_CLOSE_WAIT_MS = 10_000;
  * sidecar) and refuses every later message to it (measured on a subagent,
  * 12/11/2026). Left running, they keep their Claude Code alive for seconds:
  * the server says `closed` once the kit killed it (`closedDelayMs`).
+ *
+ * `held`: a local chat's message or answer waits for its model
+ * (`chatHolds`). Rust queues every other command of the chat behind it, for
+ * minutes; `interrupt` alone goes at once and drops it, so it goes first.
  */
 export async function stopAndCloseChat(
   accountId: string | undefined,
   chatId: string,
   queued: readonly string[],
+  held = false,
 ): Promise<void> {
   const a = chatActivity(chatId);
   const send = (command: ChatCommand) =>
     chatCommand(accountId, command).catch(() => {});
+  if (held) await send({ type: "interrupt", chatId });
   for (const uuid of queued)
     await send({ type: "cancel_queued", chatId, uuid });
   await Promise.all([

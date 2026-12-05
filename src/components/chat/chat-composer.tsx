@@ -36,6 +36,7 @@ import {
 } from "@/lib/chat/chatPastes";
 import { useSlashMenu, type ChatSlash } from "@/lib/chat/useSlashMenu";
 import { useChatLayers } from "@/lib/chat/useChatLayers";
+import { escapeStops } from "@/lib/chat/chatLayers";
 import type { ChatImage } from "@/lib/chat/useChatSession";
 import { hasQueued, itemPastes, type ChatItem } from "@/lib/chat/chatState";
 import { useSendAfterDictation } from "@/lib/chat/useSendAfterDictation";
@@ -109,10 +110,13 @@ const WAVE_DELAYS = [0, 180, 90, 320, 140, 260, 40, 210, 120, 300, 70, 240];
  * Sent mid-dictation, the draft goes once the dictated text is in. A message
  * that starts with `!` runs as a shell command (`onBash`), Esc stops it.
  * Asleep, the empty input says so: the first key wakes Claude (`ChatView`).
+ * A local chat's message held while its model starts (`holding`): Esc and
+ * the stop button drop it, back in the input, before anything else.
  */
 export function ChatComposer({
   items,
   working,
+  holding = false,
   mode,
   slash,
   draft,
@@ -137,6 +141,12 @@ export function ChatComposer({
   /** The conversation, for the copy of Claude's last code block. */
   items: ChatItem[];
   working: boolean;
+  /**
+   * A message or answer of this local chat waits for its model (`chatHolds`):
+   * `working` stays false until it goes, yet Esc and the stop button reach it
+   * (`onInterrupt`, which Rust never queues).
+   */
+  holding?: boolean;
   mode: string | null;
   /** The `/` menu's commands and the page's own (`useSlashMenu`). */
   slash: ChatSlash;
@@ -507,14 +517,17 @@ export function ChatComposer({
     }
     if (e.key === "Escape") {
       // A list, menu or sheet of the pane open: Esc is for it, never Claude.
-      if (layers?.closeTop()) e.preventDefault();
-      // The user's own `!` command first, as the terminal's bash mode.
-      else if (onStopBash) {
+      if (layers?.closeTop()) {
         e.preventDefault();
-        onStopBash();
-      } else if (working) {
-        e.preventDefault();
-        onInterrupt();
+        return;
+      }
+      // Else a message held for the local model, the user's own `!`
+      // command, Claude's turn (`escapeStops`).
+      const stops = escapeStops({ holding, bash: !!onStopBash, working });
+      if (stops.length > 0) e.preventDefault();
+      for (const stop of stops) {
+        if (stop === "interrupt") onInterrupt();
+        else onStopBash?.();
       }
       return;
     }
@@ -731,11 +744,18 @@ export function ChatComposer({
               <span className="spin" />
             )}
           </button>
-          {working && empty && voice.status === "idle" && !waiting ? (
+          {(working || holding) &&
+          empty &&
+          voice.status === "idle" &&
+          !waiting ? (
             <button
               type="button"
               className="chat-round stop"
-              title="Interrompre (Échap)"
+              title={
+                working
+                  ? "Interrompre (Échap)"
+                  : "Ne pas envoyer le message en attente (Échap)"
+              }
               onClick={onInterrupt}
             >
               <Square />

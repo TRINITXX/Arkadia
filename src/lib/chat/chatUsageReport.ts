@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { UsageWindow } from "@/lib/accounts";
 import type { ChatState, RateWindow } from "@/lib/chat/chatState";
-import { CREDITS_ACCOUNT_ID } from "@/lib/creditsAccount";
+import { isPseudoAccount } from "@/lib/pseudoAccounts";
 
 type Limits = ChatState["limits"];
 
@@ -30,8 +30,9 @@ export function reportChatUsage(
   before: Limits,
   after: Limits,
 ): void {
-  // The API credits have no subscription quota to report.
-  if (accountId === CREDITS_ACCOUNT_ID) return;
+  // A pseudo-account (the API credits, the local model) has no subscription
+  // quota to report: Rust would refuse it as « compte inconnu ».
+  if (isPseudoAccount(accountId)) return;
   const usage = usageOfLimits(after);
   if (!usage) return;
   if (JSON.stringify(usageOfLimits(before)) === JSON.stringify(usage)) return;

@@ -62,6 +62,7 @@ import { sleepScenarios } from "@/chat-preview-sleep";
 import { rememberPastes } from "@/lib/chat/chatPastes";
 import { createVisualProbe } from "@/lib/chat/chatVisualDom";
 import { AccountsPanel } from "@/components/AccountsPanel";
+import { AccountChip } from "@/components/AccountChip";
 import { publishAccountQuota } from "@/lib/accountQuota";
 import { modelBlockKey, type Account } from "@/lib/accounts";
 import {
@@ -70,6 +71,13 @@ import {
   PREVIEW_ACCOUNT_ID,
   setupCreditsPreview,
 } from "@/chat-preview-credits";
+import {
+  LOCAL_VARIANT,
+  onLocal,
+  PREVIEW_LOCAL,
+  setupLocalPreview,
+  useLocalHoldPreview,
+} from "@/chat-preview-local";
 
 /**
  * Dev-only page (`/chat-preview.html?s=<scenario>`): the chat view fed with
@@ -758,21 +766,27 @@ const name = params.get("s") ?? "tools";
 const PREVIEW_DICTATION =
   "Refais la vue lecture pour qu'elle garde la place du lecteur quand un message arrive.";
 const nowSeconds = Math.round(Date.now() / 1000);
-// `&credits=pill`: on the API credits, no quotas.
-const state = onCredits({
-  ...(SCENARIOS[name] ?? SCENARIOS.tools)(),
-  title: "Refonte de la vue lecture",
-  gitBranch: "master-lab",
-  // The status line's figures: the recorded resets are long past.
-  context: { percentage: 45.2 },
-  limits: {
-    fiveHour: { utilization: 0.37, resetsAt: nowSeconds + 135 * 60 + 30 },
-    sevenDay: { utilization: 0.12, resetsAt: nowSeconds + 4 * 86_400 },
-    models: [
-      { model: "Fable", utilization: 0.33, resetsAt: nowSeconds + 4 * 86_400 },
-    ],
-  },
-});
+// `&credits=pill`: on the API credits, no quotas; `&local=…`: on the local model.
+const state = onLocal(
+  onCredits({
+    ...(SCENARIOS[name] ?? SCENARIOS.tools)(),
+    title: "Refonte de la vue lecture",
+    gitBranch: "master-lab",
+    // The status line's figures: the recorded resets are long past.
+    context: { percentage: 45.2 },
+    limits: {
+      fiveHour: { utilization: 0.37, resetsAt: nowSeconds + 135 * 60 + 30 },
+      sevenDay: { utilization: 0.12, resetsAt: nowSeconds + 4 * 86_400 },
+      models: [
+        {
+          model: "Fable",
+          utilization: 0.33,
+          resetsAt: nowSeconds + 4 * 86_400,
+        },
+      ],
+    },
+  }),
+);
 
 /** The accounts of the user's screenshot of 12/11/2026 (`&accounts=1`). */
 const previewAccount = (
@@ -813,6 +827,17 @@ publishAccountQuota(PREVIEW_ACCOUNTS, {
 });
 // `&credits=…`: the API credits, and the limit's banner (`chat-preview-credits`).
 setupCreditsPreview();
+// `&local=…`: the local model's state (`chat-preview-local`).
+setupLocalPreview();
+/** « Comptes » and the chip: new tabs on the local model with `&local=…`. */
+const PREVIEW_ACCOUNTS_STATE = LOCAL_VARIANT
+  ? {
+      current: PREVIEW_LOCAL.id,
+      max: 5,
+      accounts: PREVIEW_ACCOUNTS,
+      local: PREVIEW_LOCAL,
+    }
+  : { current: "main", max: 5, accounts: PREVIEW_ACCOUNTS };
 
 function Preview() {
   const [chat, setChat] = useState<ChatState>(state);
@@ -838,6 +863,8 @@ function Preview() {
       : { ...EMPTY_DRAFT, text: params.get("draft") ?? "" },
   );
   const [keepAccount, setKeepAccount] = useState<string | undefined>();
+  // `&local=starting`: a message waits for the model, Esc gives it back.
+  const localHold = useLocalHoldPreview(setChat, setDraft);
   // `?s=visuals`: each page goes through the probe; its report answers the
   // call as the chat server would, and the next call follows.
   useEffect(() => {
@@ -916,7 +943,7 @@ function Preview() {
           }}
         >
           <AccountsPanel
-            state={{ current: "main", max: 5, accounts: PREVIEW_ACCOUNTS }}
+            state={PREVIEW_ACCOUNTS_STATE}
             onSelect={() => {}}
             onAdd={() => {}}
             onLogin={() => {}}
@@ -928,19 +955,30 @@ function Preview() {
           />
         </div>
       )}
+      {params.get("accounts") === "1" && LOCAL_VARIANT && (
+        <div style={{ position: "fixed", right: 16, top: 12, zIndex: 30 }}>
+          <AccountChip state={PREVIEW_ACCOUNTS_STATE} onSelect={() => {}} />
+        </div>
+      )}
       <ChatView
         key={mount}
         paneId="preview"
-        accountId={PREVIEW_ACCOUNT_ID}
+        accountId={LOCAL_VARIANT ? PREVIEW_LOCAL.id : PREVIEW_ACCOUNT_ID}
         state={chat}
         agents={{}}
         cwd={"C:\\Users\\TRINITX\\Desktop\\Claude Desktop\\Arkadia-lab"}
         isActive
         onActivate={() => {}}
         // Said in the console: a message sent (the input's, the sheet's) reads there.
-        onSend={(text) => console.info("[aperçu] envoi", JSON.stringify(text))}
+        onSend={
+          localHold?.onSend ??
+          ((text) => console.info("[aperçu] envoi", JSON.stringify(text)))
+        }
         // Said in the console: Esc's checks read it (`chatLayers`).
-        onInterrupt={() => console.info("[aperçu] interruption")}
+        onInterrupt={
+          localHold?.onInterrupt ??
+          (() => console.info("[aperçu] interruption"))
+        }
         // Said in the console: a panel's answer reads there.
         onAnswer={(_id, result) =>
           console.info("[aperçu] réponse", JSON.stringify(result))

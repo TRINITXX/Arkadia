@@ -218,17 +218,20 @@ describe("buildRemoteSnapshot", () => {
     const credits = tab("t2", "arkadia", ["Crédits", "pwsh"]);
     credits.panes["t2-p0"].chat = { cwd: "C:/a" };
     credits.panes["t2-p0"].accountId = "api";
+    const local = tab("t3", "arkadia", ["Local"]);
+    local.panes["t3-p0"].chat = { cwd: "C:/a" };
+    local.panes["t3-p0"].accountId = "local";
     const snap = buildRemoteSnapshot(
       input({
         projects: [project("arkadia")],
-        tabs: [t, credits],
+        tabs: [t, credits, local],
         activeProjectIds: new Set(["arkadia"]),
       }),
     );
-    // No lock on the credits unless kept, none on a terminal.
+    // No lock on the credits nor the local model unless kept, none on a terminal.
     expect(
       snap.active[0].tabs.flatMap((x) => x.panes.map((p) => p.keep)),
-    ).toEqual([true, false, undefined, undefined]);
+    ).toEqual([true, false, undefined, undefined, undefined]);
   });
 
   it("names a tab by its fixed name, not by its terminal's title", () => {

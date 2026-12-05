@@ -1,5 +1,7 @@
 import { useMemo } from "react";
 import { chatCommand, subscribeChat } from "@/lib/chat/chatEvents";
+import { heldForModel } from "@/lib/chat/chatHeld";
+import { runHeld } from "@/lib/chat/chatLive";
 import type { McpAction } from "@/lib/chat/chatSlash";
 import type {
   ContextDetail,
@@ -51,6 +53,12 @@ export function useChatSdkActions(
 ): ChatSdkActions {
   return useMemo(() => {
     const run = (command: Parameters<typeof chatCommand>[1]) => {
+      // An MCP request answered while the local model starts: held, its
+      // refusal said in the column (`runHeld`).
+      if (heldForModel(accountId, command)) {
+        void runHeld(chatId, accountId, command);
+        return;
+      }
       chatCommand(accountId, command).catch((e: unknown) => onError(String(e)));
     };
     const askDetail = () =>

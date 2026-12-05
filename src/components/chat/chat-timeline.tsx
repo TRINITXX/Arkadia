@@ -50,6 +50,7 @@ import {
   withToolImages,
   workImagePaths,
 } from "@/lib/chat/chatImages";
+import { isHeldEntry } from "@/lib/chat/chatHeld";
 import { peerLabel } from "@/lib/chat/chatPeer";
 import { latestPlan, type ChatItem, type Subagent } from "@/lib/chat/chatState";
 import { fullThoughts } from "@/lib/chat/chatThoughts";
@@ -97,6 +98,9 @@ interface ChatTimelineProps {
   /** × on a queued message: withdrawn before Claude takes it (its uuid),
    *  then gone from the column and back in the input (`chatLive`). */
   onRemoveQueued?: (uuid: string) => void;
+  /** × on a message held for the local model: Esc's `interrupt`, which drops
+   *  it, back in the input (`runHeld`). */
+  onDropHeld?: () => void;
   /** « Recharger » under plugins that failed to load. */
   onReloadPlugins?: () => void;
   /** Claude's visuals' pages and checks (`ChatState.visuals`). */
@@ -144,6 +148,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   bareReplyIds = NO_BARE,
   tailFirst = false,
   onRemoveQueued,
+  onDropHeld,
   onReloadPlugins,
   visuals = NO_VISUALS,
   onVisualHtml,
@@ -245,10 +250,13 @@ export const ChatTimeline = memo(function ChatTimeline({
             role="user"
             at={unit.item.at}
             text={unit.item.text}
-            className={`chat-user${unit.item.queued ? " queued" : ""}`}
+            className={`chat-user${unit.item.queued || unit.item.held ? " queued" : ""}`}
             onToast={onToast}
             onEdit={
-              onEditMessage && !unit.item.queued && !unit.item.dropped
+              onEditMessage &&
+              !unit.item.queued &&
+              !unit.item.dropped &&
+              !isHeldEntry(unit.item)
                 ? () => onEditMessage(unit.item)
                 : undefined
             }
@@ -261,12 +269,16 @@ export const ChatTimeline = memo(function ChatTimeline({
               onOpen={onOpen}
               onToast={onToast}
             />
-            {(unit.item.queued || unit.item.dropped) && (
-              <ChatQueuedMark
-                dropped={unit.item.dropped}
-                onSendNow={onSendNow}
-                onRemove={remover(unit.item)}
-              />
+            {unit.item.held ? (
+              <ChatQueuedMark held onRemove={onDropHeld} />
+            ) : (
+              (unit.item.queued || unit.item.dropped) && (
+                <ChatQueuedMark
+                  dropped={unit.item.dropped}
+                  onSendNow={onSendNow}
+                  onRemove={remover(unit.item)}
+                />
+              )
             )}
           </ChatMessageFrame>
         );

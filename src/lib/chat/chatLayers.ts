@@ -31,3 +31,27 @@ export function createChatLayers(): ChatLayers {
     },
   };
 }
+
+/** What an Esc stops once no layer took it, in this order. */
+export type EscapeStop = "interrupt" | "bash";
+
+/**
+ * The input's Esc with nothing open (`closeTop` false): the user's own `!`
+ * command first, as the terminal's bash mode, else Claude's turn. A local
+ * chat's message or answer held for its model (`holding`) before all: its
+ * interrupt drops it, and a `!` command's stop would wait behind it in
+ * Rust's queue.
+ */
+export function escapeStops({
+  holding,
+  bash,
+  working,
+}: {
+  holding: boolean;
+  bash: boolean;
+  working: boolean;
+}): EscapeStop[] {
+  if (holding) return bash ? ["interrupt", "bash"] : ["interrupt"];
+  if (bash) return ["bash"];
+  return working ? ["interrupt"] : [];
+}

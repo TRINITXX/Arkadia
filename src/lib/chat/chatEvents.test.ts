@@ -8,21 +8,43 @@ vi.mock("@tauri-apps/api/event", () => ({
     return Promise.resolve(() => {});
   },
 }));
-/** The commands sent to the chat servers (`chat_command`). */
+/** The commands sent to the chat servers (`chat_command`), as they go out. */
 const sent: { type: string; taskId?: string }[] = [];
+/**
+ * A local chat's message held while its model starts (`local_model.rs`):
+ * the chat's other commands wait behind it, `interrupt` and `close` go at
+ * once and drop it. Null: nothing held.
+ */
+let behind: (() => void)[] | null = null;
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (name: string, args?: { command?: { type: string } }) => {
-    if (name === "chat_command" && args?.command) sent.push(args.command);
+    const command = args?.command;
+    if (name !== "chat_command" || !command) return Promise.resolve();
+    const passes = command.type === "interrupt" || command.type === "close";
+    if (behind && !passes)
+      return new Promise<void>((resolve) =>
+        behind?.push(() => {
+          sent.push(command);
+          resolve();
+        }),
+      );
+    sent.push(command);
+    const waiting = passes ? (behind ?? []) : [];
+    if (passes) behind = null;
+    for (const go of waiting) go();
     return Promise.resolve();
   },
 }));
 
 const {
+  IDLE_CHAT,
   chatActivity,
   chatCommand,
   chatEventsReady,
   liveServerAccounts,
+  setWaitsForModel,
   stopAndCloseChat,
+  subscribeChatActivity,
 } = await import("@/lib/chat/chatEvents");
 
 describe("the chat servers running (chatEvents)", () => {
@@ -58,6 +80,47 @@ describe("a chat started again (chatEvents)", () => {
     // « Reprendre »: a new Chat, no `attached` before its events.
     await chatCommand(undefined, { type: "start", chatId, cwd: "C:/p" });
     expect(chatActivity(chatId).bangs).toEqual([]);
+  });
+});
+
+describe("a local chat's message held for its model (setWaitsForModel)", () => {
+  /** A chat server's line, relayed. */
+  const hear = (event: Record<string, unknown>) =>
+    relay?.({ payload: JSON.stringify(event) });
+
+  it("counts in the chat's activity, its watchers told, never as a turn", async () => {
+    await chatEventsReady();
+    const chatId = "waits";
+    const told: string[] = [];
+    const off = subscribeChatActivity((id) => told.push(id));
+    setWaitsForModel(chatId, true);
+    // Not busy: `stepChatNotify` would take its end for a turn's.
+    expect(chatActivity(chatId)).toEqual({ ...IDLE_CHAT, waitsForModel: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(told).toContain(chatId);
+    // Its events build on what they made, the wait never kept in it.
+    hear({ type: "user_sent", chatId, text: "x", images: 0 });
+    expect(chatActivity(chatId)).toMatchObject({
+      busy: true,
+      waitsForModel: true,
+    });
+    setWaitsForModel(chatId, false);
+    expect(chatActivity(chatId).busy).toBe(true);
+    expect(chatActivity(chatId).waitsForModel).toBeUndefined();
+    off();
+  });
+
+  it("outlives the chat's end: only the page lets it go", async () => {
+    await chatEventsReady();
+    const chatId = "waits-closed";
+    setWaitsForModel(chatId, true);
+    hear({ type: "user_sent", chatId, text: "x", images: 0 });
+    hear({ type: "closed", chatId });
+    // The end resets what its events made; the held message is the page's
+    // to give back (`chatLive.releaseDelivered`), which says when it went.
+    expect(chatActivity(chatId)).toEqual({ ...IDLE_CHAT, waitsForModel: true });
+    setWaitsForModel(chatId, false);
+    expect(chatActivity(chatId)).toEqual(IDLE_CHAT);
   });
 });
 
@@ -106,6 +169,50 @@ describe("a chat closed at work (stopAndCloseChat)", () => {
       await vi.advanceTimersByTimeAsync(600);
       expect(closed).toBe(true);
     } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops a local chat's held message first: the rest waits behind it", async () => {
+    vi.stubGlobal("window", globalThis);
+    vi.useFakeTimers();
+    try {
+      await chatEventsReady();
+      await chatCommand("local", {
+        type: "start",
+        chatId: "stuck",
+        cwd: "C:/p",
+      });
+      await chatCommand("local", {
+        type: "start",
+        chatId: "held",
+        cwd: "C:/p",
+      });
+      sent.length = 0;
+      // Without it, the queued message's withdrawal waits for the model,
+      // minutes, and nothing after it goes.
+      behind = [];
+      void stopAndCloseChat("local", "stuck", ["q1"]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sent).toEqual([]);
+      behind = [];
+      let closed = false;
+      void stopAndCloseChat("local", "held", ["q1"], true).then(() => {
+        closed = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent.map((c) => c.type)).toEqual([
+        "interrupt",
+        "cancel_queued",
+        "interrupt",
+        "close",
+      ]);
+      relay?.({ payload: JSON.stringify({ type: "closed", chatId: "held" }) });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(closed).toBe(true);
+    } finally {
+      behind = null;
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }

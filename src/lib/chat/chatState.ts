@@ -23,7 +23,12 @@ import {
   markCommandStarted,
   resetConversation,
 } from "@/lib/chat/chatCommands";
-import { resultNotice, type RetryInfo } from "@/lib/chat/chatErrors";
+import {
+  droppedWhileWaiting,
+  resultNotice,
+  type RetryInfo,
+} from "@/lib/chat/chatErrors";
+import { takeHeld } from "@/lib/chat/chatHeld";
 import { unwrapPastes } from "@/lib/chat/chatPastes";
 import { startTurn } from "@/lib/chat/chatTurn";
 import { peerMessages, type PeerMessage } from "@/lib/chat/chatPeer";
@@ -69,6 +74,9 @@ export type ChatItem = (
       /** Never taken: Claude Code cancelled it, or the chat ended first.
        *  Withdrawn by the user's × (`queued_removed`), it leaves the column. */
       dropped?: boolean;
+      /** Held by Rust while the local model starts (`chatHeld`): the page's
+       *  own entry, its `user_sent` takes its place. */
+      held?: boolean;
     }
   | {
       kind: "text";
@@ -314,6 +322,9 @@ export interface ChatState {
    * after the server stopped resumes at it, never on the turns rewound away.
    */
   rewind: { before: string; at: string } | null;
+  /** Answers held by Rust while the local model starts (`chatHeld`);
+   *  absent is none. */
+  heldAnswers?: number;
 }
 
 export const EMPTY_CHAT: ChatState = {
@@ -1123,10 +1134,18 @@ function takeQueued(state: ChatState, m: JsonObject, now: number): ChatState {
 
 /** The chat ended (closed, its server gone): what still waited was not sent. */
 function dropQueued(items: ChatItem[]): ChatItem[] {
-  if (!hasQueued(items)) return items;
+  const waits = (item: ChatItem) =>
+    ((item.kind === "user" || item.kind === "command") && item.queued) ||
+    (item.kind === "user" && item.held);
+  if (!items.some(waits)) return items;
   return items.map((item) =>
-    (item.kind === "user" || item.kind === "command") && item.queued
-      ? { ...item, queued: false, dropped: true }
+    (item.kind === "user" || item.kind === "command") && waits(item)
+      ? {
+          ...item,
+          queued: false,
+          ...(item.kind === "user" ? { held: false } : {}),
+          dropped: true,
+        }
       : item,
   );
 }
@@ -1402,6 +1421,9 @@ export function reduceChat(
     case "attached":
       return EMPTY_CHAT;
     case "user_sent": {
+      // Held while the local model started: its pending entry goes, the
+      // message itself takes its place below (never twice).
+      state = takeHeld(state, event.text, event.images);
       // Something else was written: the suggestion goes.
       if (state.suggestion) state = { ...state, suggestion: null };
       // Sent to a chat asleep: the server wakes it first (`awake`).
@@ -1609,6 +1631,19 @@ export function reduceChat(
     case "queued_removed":
       return reduceSdkEvent(state, event);
     case "error":
+      // A message dropped while the local model started: said plainly, and
+      // « Messages seuls » keeps it as the answer to the user's Esc.
+      if (droppedWhileWaiting(event.message))
+        return addServerNotice(
+          state,
+          {
+            type: "notice",
+            chatId: event.chatId ?? "",
+            text: event.message,
+            tone: "info",
+          },
+          now,
+        );
       return {
         ...state,
         items: [

@@ -158,6 +158,21 @@ export function stoppedByUser(m: JsonObject, interrupted: boolean): boolean {
 }
 
 /**
+ * How Rust's `CANCELLED` (`src-tauri/src/local_model.rs`) starts: its test
+ * `a_dropped_message_says_what_the_page_reads` holds it to these words.
+ */
+const DROPPED_PREFIX = "Message non envoyé";
+
+/**
+ * `chat_command`'s refusal of a message that waited for the local model and
+ * was dropped: the user's Esc, or the pane closed meanwhile. The user's own
+ * doing, not an error.
+ */
+export function droppedWhileWaiting(message: string): boolean {
+  return message.startsWith(DROPPED_PREFIX);
+}
+
+/**
  * The notice a finished turn adds, or null: a turn that went well, or one
  * whose end needs no word. Only a user's interrupt says « Tour interrompu ».
  */

@@ -1,6 +1,7 @@
 import serifItalic from "@/components/chat/fonts/instrument-serif-italic.woff2?url";
 import serifRegular from "@/components/chat/fonts/instrument-serif-regular.woff2?url";
 import { CHAT_TOKENS as T } from "@/lib/chat/chatTheme";
+import { LOCAL_COLOR, LOCAL_INK } from "@/lib/pseudoAccounts";
 
 /**
  * The chat view's look ("Colonne calme", mockup A of 30/10/2026): a centred
@@ -739,6 +740,21 @@ export const CHAT_CSS = `
 /* A chat on the API credits: their pill where the quota rings were (the user's pick A of 13/11/2026). */
 .chat-status > .chat-credits-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 999px; border: 1px solid rgba(52,211,153,.35); background: rgba(52,211,153,.08); color: #6ee7b7; }
 .chat-credits-pill b { color: #d1fae5; font-weight: 600; }
+/* A chat on the local model (the user's pick C « citron étiquette » of 05/12/2026): its two-part tag where the quota rings were, its spinners in its colour, a note above the input while the model is slow or failed. */
+.chat-status > .chat-local-badge { display: inline-flex; align-items: center; gap: 0; height: 20px; padding: 0; border-radius: 4px; overflow: hidden; border: 1px solid rgba(163,230,53,.55); white-space: nowrap; }
+.chat-local-badge .tag, .chat-local-go .tag { display: inline-flex; align-items: center; height: 100%; padding: 0 6px; background: ${LOCAL_COLOR}; color: ${LOCAL_INK}; font-size: 9.5px; font-style: normal; font-weight: 700; letter-spacing: .06em; }
+.chat-local-badge > span { padding: 0 7px; color: #d9f99d; }
+/* The limit banner's « Continuer avec Flash-Next », in place of the credits: a plain button with the tag. */
+.chat-local-go { gap: 8px; }
+.chat-local-go:hover { border-color: rgba(163,230,53,.55); }
+.chat-local-go .tag { height: 16px; border-radius: 3px; }
+.chat-local-go b { color: #d9f99d; font-weight: 600; }
+.chat-root.local .chat-live .spin { border-top-color: ${LOCAL_COLOR}; }
+.chat-local-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; padding: 8px 10px 8px 14px; border: 1px solid rgba(163,230,53,.3); border-radius: 14px; background: #1b1d21; font-size: 13px; color: #e4e4e7; }
+.chat-local-note > .lucide { width: 15px; height: 15px; color: ${LOCAL_COLOR}; flex-shrink: 0; }
+.chat-local-note > span { flex: 1; min-width: 200px; }
+.chat-local-note.error { border-color: rgba(248,113,113,.3); color: #fca5a5; }
+.chat-local-note.error > .lucide { color: #f87171; }
 /* The question sheet (the user's pick A of 31/10/2026): its progress on top, the options as a list with Claude's reco inside its own, the mic left of a field that shows only a caret, then the send. As tall as its question needs: it scrolls only in a pane too short for it, never under 160px (the user's ask of 02/11/2026). */
 .chat-sheet-q { display: flex; flex-direction: column; max-height: max(160px, calc(100cqh - 140px)); margin-bottom: 8px; border: 1px solid #5a3a2c; border-radius: 16px; background: #1d2024; box-shadow: 0 2px 6px rgba(0,0,0,.3); overflow: hidden; }
 .chat-sheet-q .hd { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 8px; border-bottom: 1px solid #2b2e33; flex-shrink: 0; }
@@ -847,6 +863,7 @@ export const CHAT_CSS = `
   .chat-tools-row .chat-chip:has(> .lucide) .lbl { display: none; }
   .chat-tools-row .chat-chip:has(> .lucide) { padding: 3px 7px; }
   .chat-edit-confirm > span { min-width: 0; flex-basis: 100%; }
+  .chat-local-note > span { min-width: 0; flex-basis: 100%; }
   .chat-limit-banner > span { min-width: 0; flex-basis: 100%; order: 2; }
   /* The × stays top right, on the icon's line; the credits under the text. */
   .chat-limit-close { order: 1; margin-left: auto; }

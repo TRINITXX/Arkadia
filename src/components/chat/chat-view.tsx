@@ -36,8 +36,12 @@ import {
   type KeepLock,
 } from "@/components/chat/chat-composer";
 import { useAccountLabel } from "@/lib/accountQuota";
-import { paneAccountId } from "@/lib/accounts";
-import { CREDITS_ACCOUNT_ID } from "@/lib/creditsAccount";
+import {
+  isPseudoAccount,
+  LOCAL_MODEL,
+  pseudoAccountKind,
+} from "@/lib/pseudoAccounts";
+import type { ModelChoice } from "@/lib/chat/chatSdkSettings";
 import {
   keepChoiceIn,
   lastChoiceIn,
@@ -60,6 +64,7 @@ import {
 import { useAnyOverlayOpen } from "@/lib/overlays";
 import { CHAT_CSS } from "@/components/chat/chat-css";
 import { ChatLiveLine } from "@/components/chat/chat-live-line";
+import { ChatLocalLine } from "@/components/chat/chat-local-line";
 import { ChatMinimap } from "@/components/chat/chat-minimap";
 import { useScrollbarGutter } from "@/lib/chat/useScrollbarGutter";
 import { warmHiddenVoice } from "@/lib/useHiddenVoice";
@@ -97,6 +102,7 @@ import { createChatLayers } from "@/lib/chat/chatLayers";
 import { ChatLayersContext, useLayer } from "@/lib/chat/useChatLayers";
 import { liveStep, timedCall } from "@/lib/chat/chatSteps";
 import { useChatSearch } from "@/lib/chat/useChatSearch";
+import { chatHolds } from "@/lib/chat/chatHeld";
 import type { PermissionMode, PermissionResult } from "@/lib/chat/chatProtocol";
 import {
   latestPlan,
@@ -185,6 +191,15 @@ const NO_AGENTS: Subagent[] = [];
 
 /** A foreground call Ctrl+B can send to the background, as the terminal hints. */
 const BACKGROUNDABLE = new Set(["Bash", "PowerShell", "Agent", "Task"]);
+
+/** A local chat's one model in the session's menu: no Claude model there. */
+const LOCAL_CHOICE: ModelChoice = {
+  value: LOCAL_MODEL.id,
+  model: LOCAL_MODEL.id,
+  label: LOCAL_MODEL.name,
+  efforts: [],
+  fast: false,
+};
 
 /**
  * The chat pane's face ("Colonne calme"): column, live line, input card,
@@ -315,6 +330,11 @@ function ChatViewBody({
   const stopBash = useMemo(
     () => (bashId && onStopBash ? () => onStopBash(bashId) : undefined),
     [bashId, onStopBash],
+  );
+  // A local chat's message or answer waiting for its model to start.
+  const holding = useMemo(
+    () => chatHolds({ items: state.items, heldAnswers: state.heldAnswers }),
+    [state.items, state.heldAnswers],
   );
 
   // The question sheets fold as the reader scrolls up and unfold at the end
@@ -741,12 +761,14 @@ function ChatViewBody({
     [onDraft, foldSheet, paneId],
   );
 
-  // The lock beside the microphone: on the credits, only to free the
-  // account it goes back to (none to keep there otherwise).
-  const onCreditsNow = paneAccountId(accountId) === CREDITS_ACCOUNT_ID;
-  const keptLabel = useAccountLabel(onCreditsNow ? keepAccount : accountId);
+  // The lock beside the microphone: on a pseudo-account (the credits, the
+  // local model), only to free the account it goes back to (none to keep
+  // there otherwise).
+  const onPseudoNow = isPseudoAccount(accountId);
+  const local = pseudoAccountKind(accountId) === "local";
+  const keptLabel = useAccountLabel(onPseudoNow ? keepAccount : accountId);
   const keepLock: KeepLock | null =
-    onKeepAccount && (!onCreditsNow || keepAccount)
+    onKeepAccount && (!onPseudoNow || keepAccount)
       ? {
           on: !!keepAccount,
           account: keptLabel ?? "ce compte",
@@ -765,6 +787,7 @@ function ChatViewBody({
         onMode={onMode}
         onModel={onModel}
         onEffort={sdkActions?.setEffort}
+        only={local ? LOCAL_CHOICE : undefined}
       />
       <ChatStatusBar
         state={state}
@@ -853,6 +876,7 @@ function ChatViewBody({
         paneKey={memoryKey}
         items={state.items}
         working={state.working}
+        holding={holding}
         mode={state.mode}
         slash={{
           commands: state.commands,
@@ -940,7 +964,8 @@ function ChatViewBody({
 
   const view = (
     <div
-      className="chat-root"
+      // A local chat's spinners take the local model's colour.
+      className={`chat-root${local ? " local" : ""}`}
       ref={rootRef}
       onMouseDown={onActivate}
       onWheel={onRootWheel}
@@ -1009,6 +1034,7 @@ function ChatViewBody({
             bareReplyIds={sheetReply}
             tailFirst={tailFirst}
             onRemoveQueued={state.closed ? undefined : sdkActions?.removeQueued}
+            onDropHeld={onInterrupt}
             onReloadPlugins={sdkActions?.reloadPlugins}
             visuals={state.visuals}
             onVisualHtml={sdkActions?.visualHtml}
@@ -1062,6 +1088,8 @@ function ChatViewBody({
             retry={state.retry}
             hook={hook}
           />
+          {/* The local model loading, slow or failed (`ChatLocalLine`). */}
+          {local && <ChatLocalLine holding={holding} />}
           {!state.closed && !request && edit.pending && (
             <ChatEditConfirm
               later={edit.pending.later}

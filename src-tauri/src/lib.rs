@@ -21,6 +21,7 @@ mod external_action;
 mod fonts;
 pub mod gate;
 pub mod lab;
+mod local_model;
 mod media;
 mod messages_only;
 mod mic_wake;
@@ -234,6 +235,8 @@ pub fn run() {
                 // The API credits' balance, read from the Console every 30 min
                 // once signed in there (`credits`).
                 credits::spawn_poller(app_handle.clone());
+                // The local model's state goes to the page (`local_model`).
+                local_model::init(app_handle.clone());
                 // Background-task count per pane, for the sidebar badge.
                 {
                     let panes_app = app_handle.clone();
@@ -335,6 +338,8 @@ pub fn run() {
             durable_file::durable_file_write,
             credits::credits_refresh,
             credits::credits_console_login,
+            local_model::local_model_state,
+            local_model::local_model_stop,
             artifact_view::artifact_view_show,
             artifact_view::artifact_view_place,
             artifact_view::artifact_view_reload,
@@ -450,6 +455,8 @@ pub fn run() {
                 }
                 // Chrome's sound back, should Arkadia quit mid-dictation.
                 dictation_mute::restore_on_exit();
+                // The local model's server Arkadia started goes with it.
+                local_model::on_exit();
                 popup::log_line("[run] exiting");
             }
             tauri::RunEvent::WindowEvent {

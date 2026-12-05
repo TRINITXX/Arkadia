@@ -12,11 +12,14 @@ import {
  * with the real components. `banner` and `exhausted` (with `?s=limit`): the
  * limit's banner above the input; `panel` and `off` (with `&accounts=1`,
  * the menu opened by a click): the credits' card in « Comptes »; `pill`:
- * a chat on the credits, its status bar.
+ * a chat on the credits, its status bar. `banner` with `&offer=local`: the
+ * banner offers the local model in their place, as while its mode can run.
  */
 export const CREDITS_VARIANT = new URLSearchParams(window.location.search).get(
   "credits",
 );
+const OFFER_LOCAL =
+  new URLSearchParams(window.location.search).get("offer") === "local";
 
 /** The pane's account: the credits' for `pill`. */
 export const PREVIEW_ACCOUNT_ID =
@@ -153,10 +156,19 @@ export function setupCreditsPreview(): void {
     setLimitNotice("preview", {
       text: `Limite atteinte sur 3 Équipe · aucun autre compte libre, reprise ici à ${at}`,
       // Said in the console: no chat server to move it.
-      onCredits: async () => {
-        console.info("[aperçu] continuer sur les crédits");
-        return false;
-      },
+      ...(OFFER_LOCAL
+        ? {
+            onLocal: async () => {
+              console.info("[aperçu] continuer avec Flash-Next");
+              return false;
+            },
+          }
+        : {
+            onCredits: async () => {
+              console.info("[aperçu] continuer sur les crédits");
+              return false;
+            },
+          }),
     });
   }
 }

@@ -166,19 +166,27 @@ enum Launch {
     /// sessions are the others', and the key, which Claude Code then takes
     /// over the claude.ai sign-in.
     Credits(String),
+    /// The local model (`local_model::ACCOUNT`): the main config dir too,
+    /// and the server on this PC instead of Anthropic's.
+    Local(Box<crate::local_model::Config>),
 }
 
 /// The credits' server alone gets the key; a subscription account never
-/// does, a key on disk or not. Read here, at the server's start only.
+/// does, a key on disk or not. Read here, at the server's start only, as
+/// the local model's config.
 fn launch_for(
     account: &str,
     key: impl FnOnce() -> Option<String>,
     config_dir: impl FnOnce() -> Option<PathBuf>,
+    local: impl FnOnce() -> Result<crate::local_model::Config, String>,
 ) -> Result<Launch, String> {
     if account == crate::credits::ACCOUNT {
         return key()
             .map(Launch::Credits)
             .ok_or_else(|| "clé API des crédits absente ou invalide".to_string());
+    }
+    if account == crate::local_model::ACCOUNT {
+        return local().map(|config| Launch::Local(Box::new(config)));
     }
     Ok(Launch::Subscription(config_dir()))
 }
@@ -210,6 +218,12 @@ fn server_command(account: &str, launch: &Launch) -> Command {
                 .env(crate::credits::OPUS_ALIAS_VAR, crate::credits::MODEL)
                 .env(crate::credits::FABLE_ALIAS_VAR, crate::credits::MODEL);
         }
+        Launch::Local(config) => {
+            cmd.env_remove("CLAUDE_CONFIG_DIR");
+            // The local server never gets the credits' key.
+            crate::credits::scrub(&mut cmd);
+            cmd.envs(crate::local_model::claude_env(config));
+        }
     }
     cmd
 }
@@ -218,9 +232,12 @@ fn server_command(account: &str, launch: &Launch) -> Command {
 fn spawn_server(app: &AppHandle, account_id: Option<&str>) -> Result<Server, String> {
     keep_claude_current();
     let account = account_key(account_id);
-    let launch = launch_for(&account, crate::credits::api_key, || {
-        crate::accounts::prepare_launch(account_id)
-    })?;
+    let launch = launch_for(
+        &account,
+        crate::credits::api_key,
+        || crate::accounts::prepare_launch(account_id),
+        crate::local_model::config,
+    )?;
     let mut cmd = server_command(&account, &launch);
     #[cfg(windows)]
     {
@@ -241,11 +258,25 @@ fn spawn_server(app: &AppHandle, account_id: Option<&str>) -> Result<Server, Str
         // The phones showing a chat get its events too; a line addressed to
         // one phone (its replay, its own reads) never reaches the page.
         let hub = out_app.state::<Arc<RemoteHub>>().inner().clone();
+        // The local chat server says whether its chats are at work: that
+        // word, never its other lines, holds the model's server up.
+        let local = out_account == crate::local_model::ACCOUNT;
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
+            if let Some(busy) = local
+                .then(|| crate::local_model::busy_report(&line))
+                .flatten()
+            {
+                crate::local_model::chats_busy(busy);
+                continue;
+            }
             if hub.chat_line(&line) {
                 let _ = out_app.emit("chat-event", line);
             }
+        }
+        // Before the page hears of it: the chats it starts again count anew.
+        if local {
+            crate::local_model::server_gone();
         }
         let exit = json!({ "type": "server_exit", "account": out_account }).to_string();
         hub.chat_server_exit(&exit);
@@ -273,7 +304,10 @@ impl ChatServers {
             json!({ "type": "close", "chatId": chat_id, "ended": true })
         );
         let servers = self.clone();
+        let chat_id = chat_id.to_string();
         std::thread::spawn(move || {
+            // The last local chat takes the local model's server along.
+            crate::local_model::chat_closed(&chat_id);
             for server in servers.0.lock().values_mut() {
                 let _ = server.stdin.write_all(line.as_bytes());
                 let _ = server.stdin.flush();
@@ -294,14 +328,31 @@ fn starts_server(command: &Value) -> bool {
 }
 
 /// Sends one command to the chat server of `account_id`, started on first
-/// use and again if it ended.
+/// use and again if it ended. A local chat's message first waits for the
+/// local model (`local_model::before_command`).
 // Off the main thread: it may start a process and sync an account's files.
-#[tauri::command(async)]
-pub fn chat_command(
+// A real `async fn`: the wait for the model must not hold a thread.
+#[tauri::command]
+pub async fn chat_command(
     account_id: Option<String>,
     command: Value,
     servers: State<'_, ChatServers>,
     app: AppHandle,
+) -> Result<(), String> {
+    // Held until the command is written: the chat's next message waits.
+    let _turn = if account_key(account_id.as_deref()) == crate::local_model::ACCOUNT {
+        crate::local_model::before_command(&command).await?
+    } else {
+        None
+    };
+    send_command(account_id, command, &servers, &app)
+}
+
+fn send_command(
+    account_id: Option<String>,
+    command: Value,
+    servers: &ChatServers,
+    app: &AppHandle,
 ) -> Result<(), String> {
     let starts = starts_server(&command);
     let mut line = serde_json::to_string(&with_chat_env(command)).map_err(|e| e.to_string())?;
@@ -315,7 +366,7 @@ pub fn chat_command(
         if !starts {
             return Err(SERVER_GONE.into());
         }
-        map.insert(key.clone(), spawn_server(&app, account_id.as_deref())?);
+        map.insert(key.clone(), spawn_server(app, account_id.as_deref())?);
     }
     let server = map.get_mut(&key).ok_or("chat : serveur absent")?;
     server
@@ -354,18 +405,33 @@ mod tests {
             .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
     }
 
+    /// The local model's config, as `local-model.json` gives it.
+    fn local_config() -> Result<crate::local_model::Config, String> {
+        serde_json::from_value(json!({
+            "model": "qwen-local",
+            "port": 8086,
+            "python": "C:/Strata/python.exe",
+            "server": "C:/Strata/serve/server.py",
+            "cwd": "C:/Strata",
+            "config": "C:/Strata/run.json"
+        }))
+        .map_err(|e| e.to_string())
+    }
+
     #[test]
     fn only_the_credits_server_gets_the_api_key() {
         let key = || Some("sk-ant-test".to_string());
         let dir = || Some(PathBuf::from("C:/acc"));
         for account in ["main", "1e37cada"] {
-            let launch = launch_for(account, key, dir).unwrap();
+            let launch = launch_for(account, key, dir, local_config).unwrap();
             let cmd = server_command(account, &launch);
             // Removed, even when Arkadia itself inherited one.
             assert_eq!(env_of(&cmd, crate::credits::KEY_VAR), Some(None), "{account}");
             assert_eq!(env_of(&cmd, "CLAUDE_CONFIG_DIR"), Some(Some("C:/acc".into())));
+            // Anthropic's servers, not the local one.
+            assert_eq!(env_of(&cmd, "ANTHROPIC_BASE_URL"), None, "{account}");
         }
-        let launch = launch_for(crate::credits::ACCOUNT, key, dir).unwrap();
+        let launch = launch_for(crate::credits::ACCOUNT, key, dir, local_config).unwrap();
         let cmd = server_command(crate::credits::ACCOUNT, &launch);
         assert_eq!(env_of(&cmd, crate::credits::KEY_VAR), Some(Some("sk-ant-test".into())));
         // The main config dir: its sessions are every account's.
@@ -377,7 +443,42 @@ mod tests {
         // Never on its command line.
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("sk-ant")));
         // No key on disk: the credits' server does not start.
-        assert!(launch_for(crate::credits::ACCOUNT, || None, dir).is_err());
+        assert!(launch_for(crate::credits::ACCOUNT, || None, dir, local_config).is_err());
+    }
+
+    #[test]
+    fn the_local_server_talks_to_this_pc_on_the_main_config_dir() {
+        let key = || Some("sk-ant-test".to_string());
+        let dir = || Some(PathBuf::from("C:/acc"));
+        let account = crate::local_model::ACCOUNT;
+        let launch = launch_for(account, key, dir, local_config).unwrap();
+        let cmd = server_command(account, &launch);
+        // The main config dir: its skills, memories and sessions.
+        assert_eq!(env_of(&cmd, "CLAUDE_CONFIG_DIR"), Some(None));
+        // Never the credits' key, even when Arkadia itself inherited one.
+        assert_eq!(env_of(&cmd, crate::credits::KEY_VAR), Some(None));
+        // No `/v1`: Claude Code adds it.
+        assert_eq!(
+            env_of(&cmd, "ANTHROPIC_BASE_URL"),
+            Some(Some("http://127.0.0.1:8086".into()))
+        );
+        assert!(matches!(env_of(&cmd, "ANTHROPIC_AUTH_TOKEN"), Some(Some(t)) if !t.is_empty()));
+        // The local model for every role an agent may ask for.
+        for var in [
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_SMALL_FAST_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            crate::credits::OPUS_ALIAS_VAR,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            crate::credits::FABLE_ALIAS_VAR,
+            "CLAUDE_CODE_SUBAGENT_MODEL",
+        ] {
+            assert_eq!(env_of(&cmd, var), Some(Some("qwen-local".into())), "{var}");
+        }
+        assert_eq!(env_of(&cmd, "ARKADIA_CHAT_ACCOUNT"), Some(Some("local".into())));
+        // No usable `local-model.json`: no local server.
+        let missing = || Err("Mode local indisponible : pas de local-model.json".to_string());
+        assert!(launch_for(account, key, dir, missing).is_err());
     }
 
     #[test]

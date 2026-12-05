@@ -10,12 +10,14 @@ import {
   attachLiveChat,
   liveChatAgents,
   liveChatState,
+  runHeld,
   startLiveChat,
   subscribeLiveChat,
   updateLiveChat,
 } from "@/lib/chat/chatLive";
 import type { PermissionMode, PermissionResult } from "@/lib/chat/chatProtocol";
 import { isCommandSent } from "@/lib/chat/chatCommands";
+import { heldForModel } from "@/lib/chat/chatHeld";
 import { pastesIn } from "@/lib/chat/chatPastes";
 import { reduceChat, type ChatState } from "@/lib/chat/chatState";
 import { sendNowPlan, stopTurnPlan } from "@/lib/chat/chatTasks";
@@ -95,15 +97,19 @@ export function useChatSession(
 
   const run = useCallback(
     (command: Parameters<typeof chatCommand>[1]) =>
-      chatCommand(accountId, command).catch((e: unknown) =>
-        setState((s) =>
-          reduceChat(
-            s,
-            { type: "error", chatId, message: String(e) },
-            Date.now(),
+      // A local chat's message or answer, while its model starts: shown
+      // pending, given back on a refusal (`runHeld`).
+      heldForModel(accountId, command)
+        ? runHeld(chatId, accountId, command)
+        : chatCommand(accountId, command).catch((e: unknown) =>
+            setState((s) =>
+              reduceChat(
+                s,
+                { type: "error", chatId, message: String(e) },
+                Date.now(),
+              ),
+            ),
           ),
-        ),
-      ),
     [accountId, chatId, setState],
   );
 

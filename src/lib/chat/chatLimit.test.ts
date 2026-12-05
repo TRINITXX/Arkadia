@@ -303,6 +303,18 @@ describe("a chat kept on its account (its input's lock)", () => {
     ).toEqual({ kind: "switch", accountId: "main", model: "opus" });
   });
 
+  it("goes back from the local model as from the credits, never waits for it", () => {
+    const all = { main: NOW + 60 * 60_000, b: NOW + 30 * 60_000 };
+    expect(chatLimitStep(accounts, all, "local", Infinity, NOW)).toEqual(
+      chatLimitStep(accounts, all, "api", Infinity, NOW),
+    );
+    expect(chatLimitStep(accounts, all, "local", Infinity, NOW)).toMatchObject({
+      kind: "wait",
+      here: false,
+      credits: false,
+    });
+  });
+
   it("goes back from the credits to its account only", () => {
     expect(
       chatLimitStep(accounts, blocked, "api", Infinity, NOW, null, "main"),

@@ -12,12 +12,8 @@ import {
   stateFromTitle,
   type AgentStateValue,
 } from "@/lib/agentState";
-import {
-  paneAccountId,
-  type AccountMark,
-  type AccountsState,
-} from "@/lib/accounts";
-import { CREDITS_ACCOUNT_ID } from "@/lib/creditsAccount";
+import type { AccountMark, AccountsState } from "@/lib/accounts";
+import { isPseudoAccount } from "@/lib/pseudoAccounts";
 import { collectPaneIds } from "@/lib/paneTree";
 import { paneTabTitle } from "@/lib/paneTitle";
 import type {
@@ -181,9 +177,8 @@ function remoteButtons(buttons: ToolbarButton[]): RemoteButton[] {
 function keepLock(pane: PaneState): boolean | undefined {
   if (!pane.chat) return undefined;
   if (pane.chat.keepAccount) return true;
-  return paneAccountId(pane.accountId) === CREDITS_ACCOUNT_ID
-    ? undefined
-    : false;
+  // A pseudo-account (the API credits, the local model) has none to keep.
+  return isPseudoAccount(pane.accountId) ? undefined : false;
 }
 
 function remoteTab(
