@@ -20,9 +20,9 @@ const facts = (extra: Partial<CompactFacts> = {}): CompactFacts => ({
 });
 
 describe("when the chat server compacts a session itself (chat-server/autoCompact.ts)", () => {
-  it("compacts at a turn's end past 500 k, never while something runs", () => {
+  it("compacts at a turn's end past 250 k, never while something runs", () => {
     expect(turnCompactDue(facts())).toBe(true);
-    expect(turnCompactDue(facts({ tokens: 499_000 }))).toBe(false);
+    expect(turnCompactDue(facts({ tokens: 249_000 }))).toBe(false);
     expect(turnCompactDue(facts({ busy: true }))).toBe(false);
   });
 
@@ -35,10 +35,10 @@ describe("when the chat server compacts a session itself (chat-server/autoCompac
     expect(answeredTurn({ subtype: "error_during_execution", num_turns: 2 })).toBe(false);
   });
 
-  it("compacts a chat left alone past 400 k at 54 min of its 1 h cache", () => {
-    expect(idleCompactDue(facts({ tokens: 400_000 }), 53 * MIN)).toBe(false);
-    expect(idleCompactDue(facts({ tokens: 400_000 }), 54 * MIN)).toBe(true);
-    expect(idleCompactDue(facts({ tokens: 399_000 }), 54 * MIN)).toBe(false);
+  it("compacts a chat left alone past 250 k at 54 min of its 1 h cache", () => {
+    expect(idleCompactDue(facts({ tokens: 250_000 }), 53 * MIN)).toBe(false);
+    expect(idleCompactDue(facts({ tokens: 250_000 }), 54 * MIN)).toBe(true);
+    expect(idleCompactDue(facts({ tokens: 249_000 }), 54 * MIN)).toBe(false);
     expect(idleCompactDue(facts({ busy: true }), 54 * MIN)).toBe(false);
   });
 

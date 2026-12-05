@@ -7,8 +7,8 @@
 // outputs (a fraction of the context), and `transcript.ts` reads the rest
 // of the old transcript on demand. Pure: the chat server reads the file and calls Opus.
 
-/** Below this, a cold session is resumed as it is (Alexis, 03/11/2026). */
-export const HANDOFF_MIN_TOKENS = 300_000;
+/** Below this, a cold session is resumed as it is (Alexis, 03/11/2026; 300 k until 06/12/2026). */
+export const HANDOFF_MIN_TOKENS = 250_000;
 const MINUTE = 60_000;
 /** The prompt cache's two lives: what a session's last write asked for. */
 const TTL_1H = 60 * MINUTE;

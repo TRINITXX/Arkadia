@@ -5,14 +5,14 @@
 // nothing in a chat; and a chat puts its Claude Code to sleep (30 min)
 // before Claude Code's own idle compaction (~54 min) could start. Pure.
 
-/** Past this at a turn's end, the conversation is compacted: the `cache-compact` mod's threshold. */
-export const TURN_COMPACT_MIN_TOKENS = 500_000;
+/** Past this at a turn's end, the conversation is compacted: the `cache-compact` mod's threshold (500 k until 06/12/2026, lowered by Alexis to save tokens). */
+export const TURN_COMPACT_MIN_TOKENS = 250_000;
 
 /** A turn's end waits this long: a message queued then starts the next turn instead. */
 export const TURN_COMPACT_SETTLE_MS = 3_000;
 
 /** Past this, a chat left alone is compacted before its cache expires (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`). */
-export const IDLE_COMPACT_MIN_TOKENS = 400_000;
+export const IDLE_COMPACT_MIN_TOKENS = 250_000;
 
 /** When in its cache's life: 90 %, as Claude Code's own (54 min of 1 h). */
 const IDLE_COMPACT_AT = 0.9;

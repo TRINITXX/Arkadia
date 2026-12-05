@@ -62,9 +62,9 @@ describe("when a session's next message goes to a handoff (chat-server/handoff.t
     expect(handoffDue(facts, T0 + 61 * MIN)).toBe(true);
   });
 
-  it("leaves a session under 300 k alone", () => {
+  it("leaves a session under 250 k alone", () => {
     expect(
-      handoffDue(coldFacts([request(0, 299_000)]), T0 + 5 * 60 * MIN),
+      handoffDue(coldFacts([request(0, 249_000)]), T0 + 5 * 60 * MIN),
     ).toBe(false);
   });
 
