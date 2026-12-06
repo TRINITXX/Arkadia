@@ -20,9 +20,9 @@ const facts = (extra: Partial<CompactFacts> = {}): CompactFacts => ({
 });
 
 describe("when the chat server compacts a session itself (chat-server/autoCompact.ts)", () => {
-  it("compacts at a turn's end past 500 k, never while something runs", () => {
+  it("compacts at a turn's end past 400 k, never while something runs", () => {
     expect(turnCompactDue(facts())).toBe(true);
-    expect(turnCompactDue(facts({ tokens: 499_000 }))).toBe(false);
+    expect(turnCompactDue(facts({ tokens: 399_000 }))).toBe(false);
     expect(turnCompactDue(facts({ busy: true }))).toBe(false);
   });
 
