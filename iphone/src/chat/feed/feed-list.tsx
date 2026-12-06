@@ -12,6 +12,7 @@ import { runningBash } from "@/lib/chat/chatBash";
 import { peerLabel } from "@/lib/chat/chatPeer";
 import type { ChatItem, ChatState } from "@/lib/chat/chatState";
 import type { FeedRow } from "@/lib/chat/phoneFeed";
+import { visualVersions } from "@/lib/chat/visualVersions";
 import { ArtifactCard } from "~/chat/feed/artifact-card";
 import type {
   AgentSheetRender,
@@ -112,6 +113,55 @@ export function FeedList({
   });
   const canEdit = onEdit !== undefined;
   const edit = useCallback((item: UserItem) => editRef.current?.(item), []);
+  // A replaced visual's pill scrolls to the new card. The list is inverted
+  // (newest first): the card's top is its far edge, `viewPosition` 1 puts that
+  // edge at the top of the screen.
+  const listRef = useRef<FlatList<FeedRow>>(null);
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  });
+  /** The pending retry of a reveal, and how many were made (one at most). */
+  const revealRetry = useRef<{
+    timer?: ReturnType<typeof setTimeout>;
+    tries: number;
+  }>({ tries: 0 });
+  useEffect(() => () => clearTimeout(revealRetry.current.timer), []);
+  const reveal = useCallback((toolUseId: string) => {
+    revealRetry.current.tries = 0;
+    const index = rowsRef.current.findIndex(
+      (r) => r.unit.kind === "visual" && r.unit.item.id === toolUseId,
+    );
+    if (index >= 0)
+      listRef.current?.scrollToIndex({
+        index,
+        viewPosition: 1,
+        animated: true,
+      });
+  }, []);
+  // The row isn't measured yet: jump near it, then ask again.
+  const revealFailed = useCallback(
+    (info: { index: number; averageItemLength: number }) => {
+      const retry = revealRetry.current;
+      if (retry.tries >= 1 || info.index >= rowsRef.current.length) return;
+      retry.tries += 1;
+      listRef.current?.scrollToOffset({
+        offset: info.index * info.averageItemLength,
+        animated: false,
+      });
+      clearTimeout(retry.timer);
+      retry.timer = setTimeout(() => {
+        // The rows may have changed meanwhile: an index past them throws.
+        if (info.index < rowsRef.current.length)
+          listRef.current?.scrollToIndex({
+            index: info.index,
+            viewPosition: 1,
+            animated: true,
+          });
+      }, 120);
+    },
+    [],
+  );
   const env = useMemo<FeedEnv>(
     () => ({
       chatId,
@@ -120,15 +170,21 @@ export function FeedList({
       onChoose: choose,
       acts,
       open,
+      reveal,
       edit: canEdit ? edit : undefined,
     }),
-    [chatId, cwd, actions, choose, acts, open, canEdit, edit],
+    [chatId, cwd, actions, choose, acts, open, reveal, canEdit, edit],
   );
+  // Each visual call's version, once for the whole conversation.
+  const versions = useMemo(() => visualVersions(state.items), [state.items]);
 
   const closed = state.closed !== null;
   // Held behind a running `!` command, a queued message goes when it ends:
   // stopping Claude's turn wouldn't send it.
-  const bashBusy = useMemo(() => runningBash(state.items) !== null, [state.items]);
+  const bashBusy = useMemo(
+    () => runningBash(state.items) !== null,
+    [state.items],
+  );
   const pendingIds = useMemo(
     () => new Set(state.requests.map((r) => r.toolUseId)),
     [state.requests],
@@ -138,6 +194,8 @@ export function FeedList({
       const { unit } = row;
       const queued =
         (unit.kind === "user" || unit.kind === "command") && !!unit.item.queued;
+      const versionOf =
+        unit.kind === "visual" ? versions.get(unit.item.id) : undefined;
       return (
         <FeedRowView
           row={row}
@@ -150,16 +208,32 @@ export function FeedList({
             pendingIds.has(unit.item.id)
           }
           label={
-            unit.kind === "peer" ? peerLabel(unit.item, state.subagents) : undefined
+            unit.kind === "peer"
+              ? peerLabel(unit.item, state.subagents)
+              : undefined
           }
-          visual={unit.kind === "visual" ? state.visuals[unit.item.id] : undefined}
+          visual={
+            unit.kind === "visual" ? state.visuals[unit.item.id] : undefined
+          }
+          version={versionOf?.version}
+          replacedBy={versionOf?.replacedBy}
           state={state}
           // The user's rows only: the others don't redraw when it flips.
           editBlocked={unit.kind === "user" && editBlocked}
         />
       );
     },
-    [env, acts, closed, bashBusy, pendingIds, bareIds, state, editBlocked],
+    [
+      env,
+      acts,
+      closed,
+      bashBusy,
+      pendingIds,
+      bareIds,
+      versions,
+      state,
+      editBlocked,
+    ],
   );
 
   const found = sheet ? rows.find((r) => r.key === sheet.key) : undefined;
@@ -179,6 +253,7 @@ export function FeedList({
     <LinkCardsContext.Provider value={LINK_CARDS}>
       <ImageViewerHost items={state.items}>
         <FlatList
+          ref={listRef}
           inverted
           data={rows}
           keyExtractor={rowKey}
@@ -190,6 +265,7 @@ export function FeedList({
           ListFooterComponent={top ?? undefined}
           contentContainerStyle={styles.list}
           maintainVisibleContentPosition={FOLLOW}
+          onScrollToIndexFailed={revealFailed}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           indicatorStyle="white"

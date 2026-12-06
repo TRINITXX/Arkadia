@@ -45,6 +45,10 @@ export interface FeedRowProps {
   label?: string;
   /** A visual's page and check (`ChatState.visuals`): its row's own part. */
   visual?: VisualEntry;
+  /** A visual's place among its versions (`visualVersions`). */
+  version?: number;
+  /** The call that replaced a visual: its card folds and points there. */
+  replacedBy?: string;
   /** The user's message: its pencil can't act now (dim). */
   editBlocked: boolean;
   /** The chat, for a visual's card; not compared: a visual re-renders for
@@ -61,6 +65,8 @@ const same = (a: FeedRowProps, b: FeedRowProps) =>
   a.bare === b.bare &&
   a.label === b.label &&
   a.visual === b.visual &&
+  a.version === b.version &&
+  a.replacedBy === b.replacedBy &&
   a.editBlocked === b.editBlocked;
 
 /**
@@ -78,6 +84,8 @@ export const FeedRowView = memo(function FeedRowView({
   bare,
   label,
   state,
+  version,
+  replacedBy,
   editBlocked,
 }: FeedRowProps) {
   const { unit } = row;
@@ -260,6 +268,9 @@ export const FeedRowView = memo(function FeedRowView({
           state={state}
           actions={env.actions}
           onChoose={env.onChoose}
+          version={version}
+          replacedBy={replacedBy}
+          onReveal={env.reveal}
         />
       );
     case "plan":

@@ -38,6 +38,8 @@ export interface FeedEnv {
   /** The chat's own feed: its marks and stops act; a subagent's only reads. */
   acts: boolean;
   open: (sheet: FeedSheetRef) => void;
+  /** Scrolls the feed to a visual's card by its call (a replaced one's pill). */
+  reveal: (toolUseId: string) => void;
   /** The pencil on the user's messages; absent: none. */
   edit?: (item: Extract<ChatItem, { kind: "user" }>) => void;
 }
