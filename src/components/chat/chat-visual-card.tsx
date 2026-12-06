@@ -33,6 +33,10 @@ interface ChatVisualCardProps {
   onNeedHtml?: (toolUseId: string) => void;
   onChoose?: (text: string, images?: ChoiceImage[]) => void;
   onOpenInBrowser?: (html: string, title: string) => void;
+  /** Its place among the versions of one visual (`visualVersions`). */
+  version?: number;
+  /** The call that replaced it: it folds, its chip points there. */
+  replacedBy?: string;
 }
 
 /** A frame mounts this close to the column's view: a long chat's stay out. */
@@ -41,12 +45,17 @@ const NEAR_PX = 800;
 /** Visuals the user folded (by call): a card mounted again stays folded. */
 const folded = new Set<string>();
 
+/** Visuals folded once for their replacement: the user's unfold then stays. */
+const foldedForUpdate = new Set<string>();
+
 /**
  * Claude's visual (`show_visual`) where it was called: a band (title,
  * « Agrandir », « Ouvrir dans le navigateur », « Replier ») over the page,
  * « Replier » again at its foot (the user's ask of 01/11/2026). It shows
  * once Arkadia checked it; one found broken stays folded (Claude sends a
- * fixed one), « Voir quand même » opens it.
+ * fixed one), « Voir quand même » opens it. A replaced one (`updates`) folds
+ * when its replacement comes and says so in a chip that scrolls to it; the
+ * replacement wears its version.
  */
 export function ChatVisualCard({
   tool,
@@ -54,6 +63,8 @@ export function ChatVisualCard({
   onNeedHtml,
   onChoose,
   onOpenInBrowser,
+  version = 1,
+  replacedBy,
 }: ChatVisualCardProps) {
   const { title, wide } = visualInput(tool);
   const phase = visualPhase(tool);
@@ -65,7 +76,11 @@ export function ChatVisualCard({
   /** « Agrandir »: the chat pane the view covers, while open. */
   const [zoom, setZoom] = useState<HTMLElement | null>(null);
   const [near, setNear] = useState(false);
-  const [fold, setFold] = useState(() => folded.has(tool.id));
+  const [fold, setFold] = useState(
+    () =>
+      folded.has(tool.id) ||
+      (replacedBy !== undefined && !foldedForUpdate.has(tool.id)),
+  );
   const cardRef = useRef<HTMLDivElement>(null);
   // An image clicked in the page: big over the Lab, ←/→ through the page's
   // others (the user's ask of 27/11/2026). None outside a chat column.
@@ -93,6 +108,20 @@ export function ChatVisualCard({
       requestAnimationFrame(() =>
         cardRef.current?.scrollIntoView({ block: "nearest" }),
       );
+  };
+  // Replaced while open: folds then, once (the user can unfold it again).
+  useEffect(() => {
+    if (replacedBy === undefined || foldedForUpdate.has(tool.id)) return;
+    foldedForUpdate.add(tool.id);
+    folded.add(tool.id);
+    setFold(true);
+  }, [replacedBy, tool.id]);
+  const goToReplacement = () => {
+    if (replacedBy === undefined) return;
+    const column = cardRef.current?.closest(".chat-scroll") ?? document;
+    column
+      .querySelector(`[data-visual-id="${CSS.escape(replacedBy)}"]`)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
   const foldButton = (fromFoot: boolean) => (
     <button
@@ -151,14 +180,29 @@ export function ChatVisualCard({
   const link = (url: string) => void openUrl(url).catch(() => {});
   return (
     <div
-      className={`chat-visual${wide ? " wide" : ""}`}
+      className={`chat-visual${wide ? " wide" : ""}${replacedBy ? " replaced" : ""}`}
       ref={cardRef}
       data-mark="visual"
       data-preview={title}
+      data-visual-id={tool.id}
+      data-replaced-by={replacedBy}
     >
       <div className="chat-visual-head">
         <Shapes />
         <span className="t">{title}</span>
+        {replacedBy ? (
+          <button
+            type="button"
+            className="chat-visual-ver"
+            onClick={goToReplacement}
+          >
+            version {version} · remplacée plus bas ↓
+          </button>
+        ) : (
+          version >= 2 && (
+            <span className="chat-visual-ver new">version {version}</span>
+          )
+        )}
         {!ready && <span className="spin" />}
         {ready && (
           <span className="tail">

@@ -57,6 +57,7 @@ import { fullThoughts } from "@/lib/chat/chatThoughts";
 import { placeWork } from "@/lib/chat/chatWorkPlaces";
 import type { ChoiceImage, VisualEntry } from "@/lib/chat/chatVisual";
 import { turnDoneLine } from "@/lib/chat/chatSteps";
+import { visualVersions } from "@/lib/chat/visualVersions";
 import { copiedCodeMessage } from "@/lib/codeCopy";
 import type { ImageRef } from "@/lib/imageGallery";
 import { imagePathKey } from "@/lib/imagePaths";
@@ -190,6 +191,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, [whole]);
   const drawn = whole ? units : units.slice(-TAIL_ROWS);
   const gallery = useMemo(() => chatGallery(items, cwd), [items, cwd]);
+  const versions = useMemo(() => visualVersions(items), [items]);
   // The images Claude's tools look at or make, on the line of the reply
   // they go behind, in view without opening its wrench (the user's ask of
   // 07/11/2026).
@@ -494,6 +496,8 @@ export const ChatTimeline = memo(function ChatTimeline({
             onNeedHtml={onVisualHtml}
             onChoose={onChoose}
             onOpenInBrowser={onOpenVisual}
+            version={versions.get(unit.item.id)?.version}
+            replacedBy={versions.get(unit.item.id)?.replacedBy}
           />
         );
       case "plan": {

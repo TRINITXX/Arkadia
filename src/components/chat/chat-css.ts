@@ -121,6 +121,11 @@ export const CHAT_CSS = `
 .chat-visual-head { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 6px 5px 12px; font-size: 12.5px; color: #d4d4d8; background: var(--chat-card); border-bottom: 1px solid #26292e; min-width: 0; }
 .chat-visual-head > .lucide { width: 15px; height: 15px; flex-shrink: 0; color: var(--chat-accent); }
 .chat-visual-head .t { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chat-visual.replaced .chat-visual-head .t { color: var(--chat-mute); }
+.chat-visual-ver { flex-shrink: 0; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--chat-line); background: transparent; color: var(--chat-mute); font: inherit; font-size: 11.5px; white-space: nowrap; }
+button.chat-visual-ver { cursor: pointer; }
+button.chat-visual-ver:hover { color: var(--chat-ink); }
+.chat-visual-ver.new { border-color: var(--chat-accent); color: var(--chat-accent); }
 .chat-visual-head .tail { margin-left: auto; display: flex; gap: 2px; flex-shrink: 0; }
 .chat-visual-head .spin { width: 13px; height: 13px; margin-left: auto; margin-right: 6px; border-radius: 50%; border: 2px solid #464a51; border-top-color: var(--chat-accent); animation: chat-spin .8s linear infinite; flex-shrink: 0; }
 .chat-visual-btn { display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 9px; border-radius: 8px; border: 0; background: transparent; color: var(--chat-dim); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }

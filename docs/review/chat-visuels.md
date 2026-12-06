@@ -1,6 +1,6 @@
 # Relecture : visuels du chat (`show_visual`)
 
-Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `chat-server/visual.ts`, `visualHtml.ts` · `src/lib/chat/chatVisual*.ts`, `visualKit.ts`, `visual-frame.html`, `useVisualProbe.ts`, `glideScroll.ts` · `src/components/chat/chat-visual-*.tsx` · `src-tauri/src/visual_frame.rs`, `src-tauri/examples/frame_ipc_probe.*`.
+Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `chat-server/visual.ts`, `visualHtml.ts` · `src/lib/chat/chatVisual*.ts`, `visualKit.ts`, `visualVersions.ts`, `visual-frame.html`, `useVisualProbe.ts`, `glideScroll.ts` · `src/components/chat/chat-visual-*.tsx` · `src-tauri/src/visual_frame.rs`, `src-tauri/examples/frame_ipc_probe.*`.
 
 ## Ce qu'est un bug ici
 
@@ -11,3 +11,4 @@ Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `chat-server
 - **Dictée depuis un visuel** (`dictate`, `frameDictationOk`, `useFieldDictation`) : le micro ne s'ouvre que sur un clic ou une touche de l'utilisateur dans ce cadre focalisé, sans geste du Lab depuis. Bug = une page qui ouvre le micro seule, ou un texte dicté envoyé à un autre cadre. Seul choix pris sans clic : celui retenu pendant la dictée du cadre, redemandé une fois (`againRef`).
 - **État du kit hors du cadre** (`visualStates.ts`, `keep`/`restore`) : choix, onglet, remarques et images survivent au cadre (projet quitté, carte loin), par appel d'outil. Le kit n'envoie rien avant la réponse de `restore`, et ce qu'il applique ne repart pas : sinon la carte et sa copie agrandie se renvoient l'état sans fin. Bug = un état nouveau du kit absent de `snap`/`apply`. Une carte choisie recliquée se décoche (15/11/2026).
 - **Images collées hors de la saisie** (`pastedImages.ts`) : remarque d'un visuel, « Autre réponse », fiche ❓, chacune avec son « [Image #n] » ; × retire les deux, une étiquette effacée revient à l'envoi. La réponse à AskUserQuestion n'a que du texte : ses images vont en fichiers (`answerImages.ts`, 30 jours), leur chemin dans l'étiquette.
+- **Mise à jour d'un visuel** (`updates` de `show_visual`, `visualVersions.ts`) : l'appel remplace le dernier appel de ce titre non remplacé ; un appel écarté ne remplace rien. Bug = l'ancienne carte restée dépliée à l'arrivée de la nouvelle, une pastille « version » sur une version 1, « remplacée plus bas » qui ne mène pas à la nouvelle carte, une ancienne qu'on ne peut plus déplier.
