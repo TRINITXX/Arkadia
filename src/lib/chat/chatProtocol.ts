@@ -263,8 +263,6 @@ export interface SessionChoice {
   open?: boolean;
   /** Its transcript's size, in bytes (« 12,4 Mo » in /resume). */
   size?: number;
-  /** Run by an automation without a screen (`claude -p`): not in the welcome. */
-  auto?: boolean;
 }
 
 /** A message the user wrote in the conversation, for `/rewind`. */

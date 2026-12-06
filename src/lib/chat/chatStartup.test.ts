@@ -55,20 +55,13 @@ describe("an empty chat column", () => {
     ]);
   });
 
-  it("leaves out an automation's sessions, the desktop's list not cut", () => {
+  it("lists them all on the desktop, which scrolls", () => {
     const now = Date.parse("2026-12-06T12:00:00");
     const sessions = Array.from({ length: 8 }, (_, i) => ({
       sessionId: `s${i}`,
       title: `Session ${i}`,
       lastModified: now - i * 3_600_000,
-      auto: i % 2 === 0 || undefined,
     }));
-    expect(welcomeRows(sessions, "", now, Infinity).map((r) => r.id)).toEqual([
-      "s1",
-      "s3",
-      "s5",
-      "s7",
-    ]);
-    expect(welcomeRows(sessions, "Session 4", now, Infinity)).toEqual([]);
+    expect(welcomeRows(sessions, "", now, Infinity)).toHaveLength(8);
   });
 });

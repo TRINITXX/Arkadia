@@ -1,4 +1,4 @@
-// What the welcome's list of the folder's sessions reads in a transcript
+// What the lists of the folder's sessions (/resume, the welcome) read in a transcript
 // beyond what `listSessions` gives: who started it, and its first prompt
 // in full (the SDK's `firstPrompt` stops at 200 characters).
 
@@ -17,6 +17,13 @@ const HEADLESS = "sdk-cli";
 const PROBE_BYTES = 16 * 1024;
 /** The first prompt is among a transcript's first lines, never past these. */
 const PROMPT_LINES = 400;
+/**
+ * The folder's sessions are read this many at a time, newest first (100 ms
+ * for 300, measured on 06/12/2026), at most this many times: a folder's
+ * automations may fill a page.
+ */
+const PAGE = 300;
+const PAGES = 5;
 
 /** The first and the last entry point a piece of transcript names. */
 export function entrypoints(text: string): { first?: string; last?: string } {
@@ -106,10 +113,27 @@ export async function firstPrompt(
 }
 
 /**
- * The list sent, newest first: the user's own sessions up to `limit`, and
- * an automation's only among the `limit` latest (what /resume always showed).
+ * The folder's `want` latest sessions the user started, an automation's
+ * (`automated`) left out: read page after page until there are enough, the
+ * folder ends, or `PAGES` were read. A session listed twice (it moved
+ * between two pages) counts once.
  */
-export function keptSessions<T extends { auto?: boolean }>(sessions: T[], limit: number): T[] {
-  let own = 0;
-  return sessions.filter((s, i) => (s.auto ? i < limit : ++own <= limit));
+export async function ownSessions<T extends { sessionId: string }>(
+  page: (offset: number, limit: number) => Promise<T[]>,
+  automated: (session: T) => Promise<boolean>,
+  want: number,
+): Promise<T[]> {
+  const own: T[] = [];
+  const seen = new Set<string>();
+  for (let n = 0; n < PAGES && own.length < want; n++) {
+    const listed = await page(n * PAGE, PAGE);
+    const batch = listed.filter((s) => !seen.has(s.sessionId));
+    const auto = await Promise.all(batch.map(automated));
+    batch.forEach((s, i) => {
+      seen.add(s.sessionId);
+      if (!auto[i]) own.push(s);
+    });
+    if (listed.length < PAGE) break;
+  }
+  return own.slice(0, want);
 }

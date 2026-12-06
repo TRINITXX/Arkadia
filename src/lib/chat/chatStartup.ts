@@ -7,10 +7,8 @@ export const WELCOME_SESSIONS = 5;
 
 /**
  * A new chat's welcome, on the desktop and the iPhone: the folder's latest
- * sessions as /resume lists them (one open elsewhere can't be taken), at
- * most `limit`, `query` finding an older one. Never an automation's (`claude
- * -p`): only what the user, or one of Arkadia's reminders, started (the
- * user's ask of 06/12/2026).
+ * sessions as /resume lists them (one open elsewhere can't be taken, an
+ * automation's never sent), at most `limit`, `query` finding an older one.
  */
 export function welcomeRows(
   sessions: SessionChoice[],
@@ -18,12 +16,7 @@ export function welcomeRows(
   now: number,
   limit = WELCOME_SESSIONS,
 ): PickerRow[] {
-  return sessionRows(
-    sessions.filter((s) => !s.auto),
-    query,
-    null,
-    now,
-  ).slice(0, limit);
+  return sessionRows(sessions, query, null, now).slice(0, limit);
 }
 
 /**

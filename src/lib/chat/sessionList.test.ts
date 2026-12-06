@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   firstPrompt,
   headless,
-  keptSessions,
+  ownSessions,
   ranHeadless,
 } from "@chat-server/sessionList";
 
@@ -90,20 +90,44 @@ describe("firstPrompt", () => {
   });
 });
 
-describe("keptSessions", () => {
-  it("keeps the user's latest sessions, an automation's only among the very latest", () => {
-    const sessions = [
-      { id: "a1", auto: true },
-      { id: "u1" },
-      { id: "a2", auto: true },
-      { id: "u2" },
-      { id: "a3", auto: true },
-      { id: "u3" },
-    ];
-    expect(keptSessions(sessions, 2).map((s) => s.id)).toEqual([
-      "a1",
-      "u1",
-      "u2",
-    ]);
+describe("ownSessions", () => {
+  /** A folder of `count` sessions, newest first, every `autoEvery`-th an automation's. */
+  const folder = (count: number, autoEvery: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      sessionId: `s${i}`,
+      auto: i % autoEvery !== 0,
+    }));
+  const lister = (sessions: { sessionId: string; auto: boolean }[]) => {
+    const pages: number[] = [];
+    return {
+      pages,
+      page: async (offset: number, limit: number) => {
+        pages.push(offset);
+        return sessions.slice(offset, offset + limit);
+      },
+    };
+  };
+  const automated = async (s: { auto: boolean }) => s.auto;
+
+  it("reads past pages of automations until the user's own are found", async () => {
+    // One of the user's own in 10: 60 of them span 600 sessions.
+    const { page, pages } = lister(folder(2000, 10));
+    const own = await ownSessions(page, automated, 60);
+    expect(own).toHaveLength(60);
+    expect(own.every((s) => !s.auto)).toBe(true);
+    expect(own[59].sessionId).toBe("s590");
+    expect(pages).toEqual([0, 300]);
+  });
+
+  it("stops at the folder's end, and after its last page read", async () => {
+    const short = lister(folder(141, 5));
+    expect(await ownSessions(short.page, automated, 60)).toHaveLength(29);
+    expect(short.pages).toEqual([0]);
+    // Automations alone: 5 pages read, never the whole folder.
+    const busy = lister(
+      folder(5000, 100_000).map((s) => ({ ...s, auto: true })),
+    );
+    expect(await ownSessions(busy.page, automated, 60)).toEqual([]);
+    expect(busy.pages).toHaveLength(5);
   });
 });

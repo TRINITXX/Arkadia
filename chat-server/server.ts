@@ -96,7 +96,7 @@ import {
   type ModelUse,
 } from "./pseudoAccount.ts";
 import { unwrapPastedContent } from "./pastedContent.ts";
-import { firstPrompt, keptSessions, ranHeadless } from "./sessionList.ts";
+import { firstPrompt, ownSessions, ranHeadless } from "./sessionList.ts";
 import { needsReread, outputFiles, readConsoleTail } from "./taskOutput.ts";
 import { sessionTitle, TITLE_LOOKS_MS } from "./title.ts";
 import { storedVisual, visualServer, VISUAL_RULE, type PreparedVisual } from "./visual.ts";
@@ -578,8 +578,6 @@ export type ServerEvent =
         open?: boolean;
         /** Its transcript's size, in bytes. */
         size?: number;
-        /** Run by an automation without a screen (`claude -p`, `sessionList.ts`). */
-        auto?: boolean;
       }[];
       error?: string;
     }
@@ -2699,39 +2697,40 @@ class Chat {
   }
 
   /**
-   * /resume: the folder's sessions; one open in another chat can't be taken.
-   * Those an automation ran are marked: the welcome leaves them out.
+   * /resume and the welcome: the folder's sessions; one open in another chat
+   * can't be taken. Never an automation's (`claude -p`): only what the user,
+   * or one of Arkadia's reminders, started (the user's ask of 06/12/2026).
    */
   async sessions(): Promise<Extract<ServerEvent, { type: "sessions" }>["sessions"]> {
     const open = new Set(
       [...chats.values()].filter((c) => c !== this).map((c) => c.sessionId),
     );
-    // Read past the latest: a folder's automations can fill them all.
-    const list = await listSessions({ dir: this.cwd, limit: SESSIONS_SCAN });
-    const rows = await Promise.all(
-      list.map(async (s) => {
+    const list = await ownSessions(
+      (offset, limit) => listSessions({ dir: this.cwd, offset, limit }),
+      async (s) => {
         // A worktree's session lives under its own folder.
         const file = transcriptFile(s.cwd ?? this.cwd, s.sessionId, this.start.env);
+        if (file && (await ranHeadless(file))) return true;
         if (file) this.sessionFiles.set(s.sessionId, file);
-        return {
-          sessionId: s.sessionId,
-          title: s.customTitle ?? s.summary,
-          lastModified: s.lastModified,
-          gitBranch: s.gitBranch,
-          open: open.has(s.sessionId) || undefined,
-          size: s.fileSize,
-          auto: (file !== null && (await ranHeadless(file))) || undefined,
-        };
-      }),
+        return false;
+      },
+      SESSIONS_LIMIT,
     );
-    return keptSessions(rows, SESSIONS_LIMIT);
+    return list.map((s) => ({
+      sessionId: s.sessionId,
+      title: s.customTitle ?? s.summary,
+      lastModified: s.lastModified,
+      gitBranch: s.gitBranch,
+      open: open.has(s.sessionId) || undefined,
+      size: s.fileSize,
+    }));
   }
 
   /** A session of the last list's: the first message the user wrote in it, whole. */
   async sessionPrompt(sessionId: string): Promise<string | null> {
     // A session's id, never a path to read.
     if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
-    const file =this.sessionFiles.get(sessionId) ?? transcriptFile(this.cwd, sessionId, this.start.env);
+    const file = this.sessionFiles.get(sessionId) ?? transcriptFile(this.cwd, sessionId, this.start.env);
     return file ? firstPrompt(file, promptText) : null;
   }
 
@@ -2973,10 +2972,8 @@ async function history(cmd: Extract<Command, { type: "history" }>) {
   );
 }
 
-/** How many of the folder's sessions /resume lists, and the welcome of the user's own. */
+/** How many of the folder's sessions /resume and the welcome list. */
 const SESSIONS_LIMIT = 60;
-/** How many of the folder's latest sessions are read for them (100 ms for 300, measured 06/12/2026). */
-const SESSIONS_SCAN = 300;
 
 /** A past visual's page with its images in, if one was kept (`visual.ts`). */
 async function visualHtml(cmd: Extract<Command, { type: "visual_html" }>): Promise<void> {

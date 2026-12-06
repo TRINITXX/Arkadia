@@ -10,7 +10,7 @@ import type { SlashActions } from "@/lib/chat/useSlashActions";
 
 /**
  * The folder's latest sessions, as /resume lists them (and with its guards:
- * one open in another pane can't be taken), an automation's left out. A
+ * one open in another pane can't be taken), never an automation's. A
  * click resumes it in this chat. Its search, top right, finds an older one
  * at each letter typed (the user's ask of 01/11/2026). The list scrolls, a
  * row hovered shows its first prompt whole (asked on 06/12/2026).
@@ -45,9 +45,9 @@ export function ChatWelcome({
     };
   }, [actions]);
 
-  // None of the user's own (a folder never used, or its automations'
-  // alone): the welcome stays empty.
-  if (!loaded || loaded.sessions.every((s) => s.auto)) return null;
+  // None (a folder never used, or its automations' alone): the welcome
+  // stays empty.
+  if (!loaded || loaded.sessions.length === 0) return null;
   const rows = welcomeRows(loaded.sessions, query, loaded.at, Infinity);
   const resume = (row: PickerRow) => {
     if (row.disabled || resuming) return;

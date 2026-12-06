@@ -731,14 +731,6 @@ const PREVIEW_SLASH: SlashActions = {
       gitBranch: "master",
       size: 31_200_000,
     },
-    // An automation's run (`claude -p`): the welcome leaves it out.
-    {
-      sessionId: "auto1",
-      title: "Passage automatique des packs : lis le passage du jour",
-      lastModified: ago(30),
-      size: 210_000,
-      auto: true,
-    },
     // More than the welcome's room: its list scrolls.
     ...Array.from({ length: 10 }, (_, i) => ({
       sessionId: `old${i}`,
