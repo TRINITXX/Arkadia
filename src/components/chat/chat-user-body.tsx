@@ -95,7 +95,7 @@ export function ChatUserBody({
   return (
     <>
       {view.text && (
-        <div className="reading-md" data-chat-prose="">
+        <div className="reading-md" data-chat-prose="" data-chat-id={item.id}>
           <LinkCardsContext.Provider value={cards}>
             <MarkdownContent
               text={shown}

@@ -20,6 +20,7 @@ import type { ImageRef } from "@/lib/imageGallery";
  * a code block, in the sheet's questions) and of its videos.
  */
 export function ChatReplyText({
+  id,
   text,
   bare,
   cwd,
@@ -27,6 +28,8 @@ export function ChatReplyText({
   onOpen,
   onToast,
 }: {
+  /** The item's id, as `data-chat-id`: where the sessions overlay jumps to. */
+  id?: string;
   text: string;
   bare: boolean;
   cwd: string | null;
@@ -51,6 +54,7 @@ export function ChatReplyText({
         <div
           className="reading-md"
           data-chat-prose=""
+          data-chat-id={id}
           data-hourglass={endsWithHourglass(shown) ? "" : undefined}
         >
           <MarkdownContent

@@ -3,10 +3,13 @@ import {
   baseName,
   filterByMeta,
   formatWhen,
-  groupByProject,
+  formatWhenWithTime,
   groupByRecency,
   mergeSearchResults,
   nextSidebarSessionCount,
+  projectBuckets,
+  projectKeyOf,
+  searchSections,
   toggleSidebarSessionProject,
   recentSessionsByProject,
   resolveProjectTarget,
@@ -178,6 +181,73 @@ describe("formatWhen", () => {
   });
 });
 
+describe("formatWhenWithTime", () => {
+  it("shows the time alone for today", () => {
+    expect(formatWhenWithTime(new Date(2026, 6, 28, 9, 5).getTime(), NOW)).toBe(
+      "09:05",
+    );
+  });
+
+  it("says 'hier' for yesterday, even a few minutes before midnight", () => {
+    expect(
+      formatWhenWithTime(new Date(2026, 6, 27, 23, 58).getTime(), NOW),
+    ).toBe("hier 23:58");
+  });
+
+  it("adds day and month for an earlier date this year", () => {
+    expect(
+      formatWhenWithTime(new Date(2026, 6, 5, 14, 32).getTime(), NOW),
+    ).toBe("5 juil. 14:32");
+  });
+
+  it("adds the year for another year", () => {
+    expect(
+      formatWhenWithTime(new Date(2025, 11, 5, 14, 32).getTime(), NOW),
+    ).toBe("5 déc. 2025 14:32");
+  });
+});
+
+describe("searchSections", () => {
+  const all = [
+    s("new-msg", "Autre sujet", "C:\\p\\Kalor", NOW),
+    s("title", "Réglage de l'écran", "C:\\p\\Arkadia", NOW - DAY),
+    s("old-msg", "Migration", "C:\\p\\Kalor", NOW - 3 * DAY),
+    s("nothing", "Rien", "C:\\p\\Kalor", NOW - 4 * DAY),
+    s("old-title", "Ecran de veille", "C:\\p\\Arkadia", NOW - 5 * DAY),
+  ];
+  const hit = (id: string) => ({ id, excerpt: "x", count: 2, messages: 1 });
+
+  it("puts title matches first, accents ignored, and message-only ones after", () => {
+    const { titles, messages } = searchSections(all, "ECRAN", [
+      hit("old-msg"),
+      hit("new-msg"),
+    ]);
+    expect(titles.map((x) => x.id)).toEqual(["title", "old-title"]);
+    expect(messages.map((x) => x.id)).toEqual(["new-msg", "old-msg"]);
+  });
+
+  it("orders each section newest first whatever the input order", () => {
+    const { titles } = searchSections([...all].reverse(), "ecran", []);
+    expect(titles.map((x) => x.id)).toEqual(["title", "old-title"]);
+  });
+
+  it("carries the hit in both sections, and leaves it off when there is none", () => {
+    const { titles, messages } = searchSections(all, "ecran", [
+      hit("title"),
+      hit("old-msg"),
+    ]);
+    expect(titles[0].hit?.id).toBe("title");
+    expect(titles[1].hit).toBeUndefined();
+    expect(messages[0].hit?.id).toBe("old-msg");
+  });
+
+  it("drops a session that matched neither the title nor the messages", () => {
+    const { titles, messages } = searchSections(all, "ecran", []);
+    expect([...titles, ...messages].map((x) => x.id)).not.toContain("nothing");
+    expect(messages).toEqual([]);
+  });
+});
+
 describe("resolveProjectTarget", () => {
   const projects = [
     p("ark", "Arkadia", "C:\\Users\\T\\Desktop\\Claude Desktop\\Arkadia"),
@@ -234,92 +304,70 @@ describe("resolveProjectTarget", () => {
   });
 });
 
-describe("groupByProject", () => {
+describe("projectBuckets", () => {
   const ark: Project = {
     ...p("ark", "Arkadia", "C:\\Users\\T\\Desktop\\Claude Desktop\\Arkadia"),
     color: "#38bdf8",
   };
   const vtc = p("vtc", "VTC-Planner", "C:\\Users\\T\\Desktop\\VTC-Planner");
-  const projects = [ark, vtc];
 
-  it("pulls subfolders and worktrees under their parent project", () => {
-    const groups = groupByProject(
+  it("counts a subfolder under its parent project and orders by freshest session", () => {
+    const buckets = projectBuckets(
       [
-        s("a", "root", "C:\\Users\\T\\Desktop\\Claude Desktop\\Arkadia", NOW),
-        s(
-          "b",
-          "rust side",
-          "C:\\Users\\T\\Desktop\\Claude Desktop\\Arkadia\\src-tauri",
-          NOW - 1000,
-        ),
-        s(
-          "c",
-          "worktree",
-          "C:\\Users\\T\\Desktop\\VTC-Planner\\.claude-worktrees\\dynamic-riding-marble",
-          NOW - 2000,
-        ),
+        s("a", "t", vtc.path, NOW - DAY),
+        s("b", "t", `${ark.path}\\src-tauri`, NOW - 5 * DAY),
+        s("c", "t", ark.path, NOW - 6 * DAY),
+        s("d", "t", ark.path, NOW),
       ],
-      projects,
+      [ark, vtc],
     );
-    expect(groups.map((g) => [g.key, g.sessions.map((x) => x.id)])).toEqual([
-      ["ark", ["a", "b"]],
-      ["vtc", ["c"]],
+    expect(buckets).toEqual([
+      {
+        key: "ark",
+        name: "Arkadia",
+        color: "#38bdf8",
+        path: ark.path,
+        count: 3,
+        mtime: NOW,
+      },
+      {
+        key: "vtc",
+        name: "VTC-Planner",
+        color: "#fff",
+        path: vtc.path,
+        count: 1,
+        mtime: NOW - DAY,
+      },
     ]);
   });
 
-  it("takes the name and colour from the sidepanel project", () => {
-    const [group] = groupByProject(
-      [s("a", "t", "C:\\Users\\T\\Desktop\\Claude Desktop\\Arkadia", NOW)],
-      projects,
-    );
-    expect(group.name).toBe("Arkadia");
-    expect(group.color).toBe("#38bdf8");
-    expect(group.path).toBe(ark.path);
-  });
-
-  it("gives a folder with no project its own colourless section", () => {
-    const [group] = groupByProject(
-      [s("a", "t", "C:\\Users\\T\\Desktop\\Qwitt", NOW)],
-      projects,
-    );
-    expect(group.name).toBe("Qwitt");
-    expect(group.color).toBeNull();
-    expect(group.path).toBe("C:\\Users\\T\\Desktop\\Qwitt");
-  });
-
-  it("folds one folder's sessions together whatever the path's casing", () => {
-    const groups = groupByProject(
+  it("gives a folder with no project a colourless bucket, whatever its casing", () => {
+    const buckets = projectBuckets(
       [
         s("a", "t", "C:\\Users\\T\\Desktop\\Qwitt", NOW),
         s("b", "t", "c:\\users\\t\\desktop\\qwitt", NOW - 1000),
-        s("c", "t", "C:\\Users\\T\\Desktop\\Autre", NOW - 2000),
       ],
-      projects,
+      [ark],
     );
-    expect(groups.map((g) => g.sessions.length)).toEqual([2, 1]);
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0]).toMatchObject({
+      name: "Qwitt",
+      color: null,
+      path: "C:\\Users\\T\\Desktop\\Qwitt",
+      count: 2,
+    });
   });
 
-  it("orders sections, and sessions inside them, newest first", () => {
-    // Input order deliberately scrambled: the search merge floats title
-    // matches above older content matches, and grouping must not inherit that.
-    const groups = groupByProject(
-      [
-        s("old-ark", "t", ark.path, NOW - 5 * DAY),
-        s("fresh-vtc", "t", vtc.path, NOW),
-        s("fresh-ark", "t", ark.path, NOW - 1000),
-      ],
-      projects,
+  it("gives projectKeyOf the key of the bucket a session is counted in", () => {
+    const sessions = [
+      s("a", "t", `${ark.path}\\src-tauri`, NOW),
+      s("b", "t", "C:\\Users\\T\\Desktop\\Qwitt", NOW),
+    ];
+    const keys = projectBuckets(sessions, [ark]).map((b) => b.key);
+    expect(sessions.map((x) => projectKeyOf([ark], x.cwd))).toEqual(
+      expect.arrayContaining(keys),
     );
-    expect(groups.map((g) => g.key)).toEqual(["vtc", "ark"]);
-    expect(groups[1].sessions.map((x) => x.id)).toEqual([
-      "fresh-ark",
-      "old-ark",
-    ]);
-    expect(groups[1].mtime).toBe(NOW - 1000);
-  });
-
-  it("returns nothing for an empty list", () => {
-    expect(groupByProject([], projects)).toEqual([]);
+    expect(projectKeyOf([ark], sessions[0].cwd)).toBe("ark");
   });
 });
 

@@ -1037,7 +1037,7 @@ fn hello_pause_ms(misses: u32) -> i64 {
 /// opens the next 5-hour window. Hooks are off (the Stop hook would ring
 /// "Claude finished"), and so are tools, MCP servers and the transcript.
 fn send_hello(id: &str) -> bool {
-    let Some(bin) = crate::ai_search::claude_binary() else {
+    let Some(bin) = crate::claude_cli::claude_binary() else {
         return false;
     };
     let cwd = arkadia_dir().join("quota-ping");

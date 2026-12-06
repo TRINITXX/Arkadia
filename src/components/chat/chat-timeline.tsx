@@ -313,6 +313,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           return (
             <ChatStepReply
               key={unit.item.id}
+              id={unit.item.id}
               text={unit.item.text}
               bare={bareReplyIds.includes(unit.item.id)}
               past={!places.current.has(unit.item.id)}
@@ -335,6 +336,7 @@ export const ChatTimeline = memo(function ChatTimeline({
             peeks={peeks(unit.item.id)}
           >
             <ChatReplyText
+              id={unit.item.id}
               text={unit.item.text}
               bare={bareReplyIds.includes(unit.item.id)}
               cwd={cwd}

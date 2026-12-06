@@ -12,6 +12,7 @@ const NO_IMAGES: ImageRef[] = [];
  * exchange runs, dim after.
  */
 export function ChatStepReply({
+  id,
   text,
   bare,
   past,
@@ -20,6 +21,7 @@ export function ChatStepReply({
   onOpen,
   onToast,
 }: {
+  id?: string;
   text: string;
   bare: boolean;
   /** Said before the exchange under way: before the user's last message taken. */
@@ -33,6 +35,7 @@ export function ChatStepReply({
   return (
     <div className={`chat-unit chat-step-reply${past ? " past" : ""}`}>
       <ChatReplyText
+        id={id}
         text={text}
         bare={bare}
         cwd={cwd}

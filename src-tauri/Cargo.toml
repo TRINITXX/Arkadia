@@ -26,6 +26,7 @@ uuid = { version = "1", features = ["v4"] }
 parking_lot = "0.12"
 termwiz = "0.23"
 unicode-width = "0.2"
+unicode-normalization = "0.1"
 font-kit = "0.14"
 notify = "6"
 tokio = { version = "1", features = ["fs", "sync", "rt", "rt-multi-thread", "macros", "time", "net"] }

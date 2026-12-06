@@ -14,20 +14,24 @@
 //! * the first genuine user prompt, as a title fallback for the sessions that
 //!   predate `ai-title`.
 //!
-//! Sessions with neither a title nor a prompt (hook/daemon runs) and sessions
-//! whose folder no longer exists (deleted worktrees — `--resume` couldn't find
-//! them anyway) are dropped from the listing.
+//! Sessions with neither a title nor a prompt (hook/daemon runs), automations
+//! (`claude -p`, never resumed), sessions started in the system's temp folder
+//! and sessions whose folder no longer exists (deleted worktrees — `--resume`
+//! couldn't find them anyway) are dropped from the listing.
+//!
+//! The content search itself lives in `session_search` (a prose index kept on
+//! disk); this module only folds the query and lists what may be searched.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 use crate::conversation::{clean_text, is_injected_user_turn};
 
@@ -39,10 +43,10 @@ const HEAD_SCAN: u64 = 256 * 1024;
 const TAIL_SCAN: u64 = 64 * 1024;
 /// Longest title we surface (chars) — the row truncates visually anyway.
 const TITLE_CAP: usize = 140;
-/// Characters of context kept on each side of a search hit.
-const EXCERPT_PAD: usize = 90;
-/// Shortest query that triggers the (expensive) content search.
+/// Shortest query that triggers the content search.
 const MIN_QUERY: usize = 2;
+/// The entry point `claude -p` runs report in their transcripts.
+const HEADLESS: &[u8] = b"sdk-cli";
 
 /// One session as the overlay lists it.
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -62,16 +66,26 @@ pub struct SessionEntry {
     pub mtime: u64,
 }
 
-/// A content-search hit: which session, the text around the match, and how
-/// often the terms occur in its prose.
+/// A content-search hit: which session, the text around the first match, and
+/// where in the conversation the matching messages sit.
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct SessionMatch {
     pub id: String,
+    /// The text around the first term, in the first matching message (the
+    /// phone shows it).
     pub excerpt: String,
-    /// Total term occurrences across the session's prose — the row's "12×"
-    /// badge. Counted the same way the reader counts what it highlights, so
-    /// the two numbers never contradict each other.
+    /// Total term occurrences across the session's prose (the phone's "12×"
+    /// badge), accents and case ignored.
     pub count: usize,
+    /// Messages holding every term.
+    pub messages: usize,
+    /// The first three of them.
+    pub passages: Vec<crate::session_search::Passage>,
+    /// Ordinal (0-based, among the session's prose messages) of each matching
+    /// message, at most `MAX_AT` of them.
+    pub at: Vec<usize>,
+    /// The session's prose messages in total.
+    pub prose: usize,
 }
 
 /// What we parsed out of one transcript (cached against its size+mtime).
@@ -267,18 +281,92 @@ fn truncate_chars(s: &str, cap: usize) -> String {
     format!("{}…", head.trim_end())
 }
 
+/// First and last `"entrypoint":"…"` a piece of transcript names: the program
+/// that wrote each line (`cli`, `sdk-ts`, `sdk-cli`…). A fragment cut mid-value
+/// has no closing quote and is ignored.
+fn entrypoints(buf: &[u8]) -> (Option<&[u8]>, Option<&[u8]>) {
+    const KEY: &[u8] = b"\"entrypoint\":\"";
+    let (mut first, mut last) = (None, None);
+    let mut from = 0;
+    while let Some(at) = buf[from..].windows(KEY.len()).position(|w| w == KEY) {
+        let start = from + at + KEY.len();
+        let Some(len) = buf[start..].iter().position(|&b| b == b'"') else {
+            break;
+        };
+        let value = &buf[start..start + len];
+        first.get_or_insert(value);
+        last = Some(value);
+        from = start + len;
+    }
+    (first, last)
+}
+
+/// Started by an automation (`claude -p`) and never resumed since: it opens as
+/// `sdk-cli` and its end names no other entry point (same rule as
+/// `headless()` in `chat-server/sessionList.ts`). `tail` is `None` when `head`
+/// already holds the whole file.
+fn is_automation(head: &[u8], tail: Option<&[u8]>) -> bool {
+    let (first, head_last) = entrypoints(head);
+    if first != Some(HEADLESS) {
+        return false;
+    }
+    let last = tail.and_then(|t| entrypoints(t).1).or(head_last);
+    last == Some(HEADLESS)
+}
+
+/// `/` separators, lowercase, no trailing slash: Windows paths compare as one.
+fn norm_path(p: &str) -> String {
+    p.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+/// The system's temp folder, as spelled by `temp_dir()` and, when it differs
+/// (8.3 short names), by its canonical form.
+fn temp_roots() -> &'static [String] {
+    static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
+    ROOTS.get_or_init(|| {
+        let tmp = std::env::temp_dir();
+        let mut roots = vec![norm_path(&tmp.to_string_lossy())];
+        if let Ok(canon) = tmp.canonicalize() {
+            let canon = norm_path(&canon.to_string_lossy());
+            let canon = canon.strip_prefix("//?/").unwrap_or(&canon).to_string();
+            if !roots.contains(&canon) {
+                roots.push(canon);
+            }
+        }
+        roots
+    })
+}
+
+/// True for a folder in (or being) the system's temp folder: scratch runs
+/// nobody wants to resume.
+fn in_temp_dir(cwd: &str) -> bool {
+    let cwd = norm_path(cwd);
+    temp_roots().iter().any(|root| {
+        cwd == *root
+            || cwd
+                .strip_prefix(root.as_str())
+                .is_some_and(|r| r.starts_with('/'))
+    })
+}
+
 fn parse_transcript(path: &Path, len: u64) -> Option<Parsed> {
     let head = read_span(path, 0, HEAD_SCAN.min(len) as usize)?;
     let (cwd, prompt) = head_cwd_and_prompt(&head);
     let cwd = cwd?;
-    // The tail holds the freshest ai-title; on a file smaller than the head
-    // scan we already hold everything, so no second read.
-    let title = if len > HEAD_SCAN {
+    // The tail holds the freshest ai-title and the latest entry point; on a
+    // file smaller than the head scan we already hold everything, so no
+    // second read.
+    let tail = if len > HEAD_SCAN {
         read_span(path, len.saturating_sub(TAIL_SCAN), TAIL_SCAN as usize)
-            .and_then(|tail| last_ai_title(&tail, true))
-            .or_else(|| last_ai_title(&head, false))
     } else {
-        last_ai_title(&head, false)
+        None
+    };
+    if is_automation(&head, tail.as_deref()) || in_temp_dir(&cwd) {
+        return None;
+    }
+    let title = match &tail {
+        Some(tail) => last_ai_title(tail, true).or_else(|| last_ai_title(&head, false)),
+        None => last_ai_title(&head, false),
     };
     match title {
         Some(title) => Some(Parsed {
@@ -295,28 +383,27 @@ fn parse_transcript(path: &Path, len: u64) -> Option<Parsed> {
     }
 }
 
-/// True for the directory the AI search runs its headless calls from.
-///
-/// Those calls write transcripts like any other session, and they contain the
-/// query along with the passages that were read. Listing them would mean every
-/// search plants a session matching itself, ready to surface — and outrank the
-/// real answer — the next time the same words are typed. Measured: it happened
-/// on the very first run.
+/// The folder the retired AI search ran its headless calls from. Its old
+/// transcripts hold queries and passages of other conversations, so they stay
+/// out of the list and of the search.
 fn is_ai_workspace(cwd: &str) -> bool {
-    let Some(ws) = crate::ai_search::workspace_dir() else {
+    let Some(ws) = dirs::data_local_dir().map(|d| d.join("Arkadia").join("ai-search")) else {
         return false;
     };
-    let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
-    norm(Path::new(cwd)) == norm(&ws)
+    norm_path(cwd) == norm_path(&ws.to_string_lossy())
 }
 
 /// Rebuilds the listing, reusing cached parses for untouched transcripts and
 /// dropping cache entries whose file is gone.
-fn scan(index: &SessionIndex) -> Vec<SessionEntry> {
-    let Some(root) = projects_root() else {
-        return Vec::new();
-    };
-    let paths = transcript_paths(&root);
+pub(crate) fn scan(index: &SessionIndex) -> Vec<SessionEntry> {
+    match projects_root() {
+        Some(root) => scan_root(&root, index),
+        None => Vec::new(),
+    }
+}
+
+fn scan_root(root: &Path, index: &SessionIndex) -> Vec<SessionEntry> {
+    let paths = transcript_paths(root);
     let mut cache = match index.0.lock() {
         Ok(c) => c,
         Err(e) => e.into_inner(),
@@ -365,204 +452,96 @@ pub fn list_claude_sessions(index: State<'_, SessionIndex>) -> Vec<SessionEntry>
 
 // ─── Content search ─────────────────────────────────────────────────────────
 
-/// ASCII-case-insensitive substring test — `needle` must already be lowercase.
-/// Used as the cheap per-line pre-filter before the JSON parse; a case-varying
-/// accented letter (É/é) can slip through it, which only costs a missed hit on
-/// a line whose prose match would have needed full Unicode folding.
-fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return false;
-    }
-    hay.windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
-}
-
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.len() >= needle.len() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// The text around the first occurrence of `needle` in `text`, padded on both
-/// sides and elided with `…`. Char-based, so it never splits a UTF-8 sequence.
-fn excerpt_around(text: &str, needle: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    let byte_at = lower.find(needle)?;
-    // Byte offset → char offset (`to_lowercase` can change byte lengths, so map
-    // through the lowercased string and clamp against the original).
-    let char_at = lower[..byte_at].chars().count();
+/// One character, lowercased and stripped of its accent: decomposed (NFD),
+/// the combining marks dropped, what is left lowercased. When that is not
+/// exactly one character (a Hangul syllable decomposes into three jamo), the
+/// character is only lowercased, and left as it is if even that is not a single
+/// character. One char in, one char out: a position in the folded text is the
+/// same position in the original.
+fn fold_char(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    let mut base = String::new();
+    decompose_canonical(c, |d| {
+        if !is_combining_mark(d) {
+            base.extend(d.to_lowercase());
+        }
+    });
+    let mut chars = base.chars();
+    if let (Some(one), None) = (chars.next(), chars.next()) {
+        return one;
+    }
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(one), None) => one,
+        _ => c,
+    }
+}
+
+/// Lowercase and accent-free, character for character (same char count as
+/// `s`), so "ecran" finds "Écran". The page folds by the very same rule
+/// (`searchTerms.ts::foldChar`: NFD, combining marks dropped, lowercased) for
+/// what it highlights; change one, change both.
+pub fn fold(s: &str) -> String {
+    s.chars().map(fold_char).collect()
+}
+
+/// The text around char `char_at`, `pad` chars on each side (`needle_len` chars
+/// kept after it), elided with `…` and with its whitespace collapsed.
+/// Char-based, so it never splits a UTF-8 sequence.
+fn excerpt_at(text: &str, char_at: usize, needle_len: usize, pad: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
-    // Lowercasing can change a string's char count (ẞ, İ…), so the offset is
-    // only approximate against the original — clamp both ends rather than
-    // risk an inverted range.
-    let start = char_at.saturating_sub(EXCERPT_PAD).min(chars.len());
-    let end = (char_at + needle.chars().count() + EXCERPT_PAD)
-        .min(chars.len())
-        .max(start);
+    let start = char_at.saturating_sub(pad).min(chars.len());
+    let end = (char_at + needle_len + pad).min(chars.len()).max(start);
     let mut out = String::new();
     if start > 0 {
         out.push('…');
     }
-    out.extend(&chars[start.min(chars.len())..end]);
+    out.extend(&chars[start..end]);
     if end < chars.len() {
         out.push('…');
     }
-    Some(out.split_whitespace().collect::<Vec<_>>().join(" "))
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Prose of a user/assistant line: what the user typed and what Claude wrote,
-/// never tool inputs/outputs (those match on nearly every session and drown the
-/// real hits).
-fn prose_of(v: &Value) -> Option<String> {
-    let typ = v.get("type").and_then(Value::as_str)?;
-    if typ != "user" && typ != "assistant" {
-        return None;
-    }
-    if typ == "user" && is_injected_user_turn(v) {
-        return None;
-    }
-    let content = v.get("message")?.get("content")?;
-    let raw = match content {
-        Value::String(s) => s.clone(),
-        Value::Array(arr) => arr
-            .iter()
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
-    let cleaned = clean_text(&raw);
-    (!cleaned.is_empty()).then_some(cleaned)
+/// The start of a text, for a hovered message that holds none of the terms.
+pub(crate) fn excerpt_head(text: &str, pad: usize) -> String {
+    excerpt_at(text, 0, 0, pad)
 }
 
-/// The query split into the terms a message must ALL contain, lowercased and
-/// deduplicated. Empty when the query is too short to be worth a scan.
+/// The text around the first occurrence of `needle` (already folded) in
+/// `folded`, which must be `fold(text)`: the match is found in the folded text
+/// and the original is cut at the same char rank.
+pub(crate) fn excerpt_around(text: &str, folded: &str, needle: &str, pad: usize) -> Option<String> {
+    let byte_at = folded.find(needle)?;
+    let char_at = folded[..byte_at].chars().count();
+    Some(excerpt_at(text, char_at, needle.chars().count(), pad))
+}
+
+/// The query split into the terms a message must ALL contain, folded and
+/// deduplicated. Empty when the query is too short to be worth a search.
 pub fn query_terms(query: &str) -> Vec<String> {
-    let q = query.trim().to_lowercase();
+    let q = fold(query.trim());
     if q.chars().count() < MIN_QUERY {
         return Vec::new();
     }
     let mut terms: Vec<String> = Vec::new();
     for t in q.split_whitespace() {
-        let t = t.to_string();
-        if !terms.contains(&t) {
-            terms.push(t);
+        if !terms.iter().any(|x| x == t) {
+            terms.push(t.to_string());
         }
     }
     terms
 }
 
-/// Bounds a scan to messages written inside a window — what the AI stage's
-/// "hier soir" becomes. Each message is judged on its own `timestamp`, never on
-/// the file's mtime: a session reopened this morning still answers for what it
-/// said last night.
-#[derive(Clone, Copy, Default)]
-pub struct TimeWindow {
-    pub after: Option<DateTime<Utc>>,
-    pub before: Option<DateTime<Utc>>,
-}
-
-impl TimeWindow {
-    pub fn parse(after: Option<&str>, before: Option<&str>) -> Self {
-        Self {
-            after: after.and_then(parse_stamp),
-            before: before.and_then(parse_stamp),
-        }
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.after.is_none() && self.before.is_none()
-    }
-
-    /// A line's `timestamp` against the window. An unstamped line is kept when
-    /// the window is open and dropped otherwise — we cannot vouch for it.
-    fn admits(&self, v: &Value) -> bool {
-        if self.is_open() {
-            return true;
-        }
-        self.admits_stamp(v.get("timestamp").and_then(Value::as_str).and_then(parse_stamp))
-    }
-
-    fn admits_stamp(&self, stamp: Option<DateTime<Utc>>) -> bool {
-        if self.is_open() {
-            return true;
-        }
-        let Some(ts) = stamp else { return false };
-        self.after.is_none_or(|a| ts >= a) && self.before.is_none_or(|b| ts <= b)
-    }
-}
-
-/// RFC3339, with or without a zone — a bare local-looking stamp from the model
-/// is read as UTC, which is the frame the transcripts themselves use.
-fn parse_stamp(s: &str) -> Option<DateTime<Utc>> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    for fmt in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt) {
-            return Some(naive.and_utc());
-        }
-        if let Ok(date) = chrono::NaiveDate::parse_from_str(s, fmt) {
-            return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
-        }
-    }
-    None
-}
-
-/// Non-overlapping occurrences of every term in an already-lowercased text.
-fn count_terms(hay_lower: &str, terms: &[String]) -> usize {
-    terms.iter().map(|t| hay_lower.matches(t.as_str()).count()).sum()
-}
-
-/// What one transcript yields for a query.
-struct ProseHit {
-    excerpt: String,
-    count: usize,
-}
-
-/// Scans a transcript's prose, streamed line by line so a 90 MB file never
-/// lands in memory at once.
-///
-/// A session surfaces when a SINGLE message holds every term — scattering them
-/// across an hours-long conversation is not a match. The count, though, tallies
-/// every term occurrence in the prose: it drives the row badge and the reader's
-/// highlight, which paint each term wherever it appears.
-fn prose_scan(path: &Path, terms: &[String], window: &TimeWindow) -> Option<ProseHit> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut line: Vec<u8> = Vec::with_capacity(8 * 1024);
-    let bytes: Vec<&[u8]> = terms.iter().map(|t| t.as_bytes()).collect();
-    let mut excerpt: Option<String> = None;
-    let mut count = 0usize;
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        // Cheap reject before the JSON parse: a line holding none of the terms
-        // can neither match nor add to the count.
-        if !bytes.iter().any(|b| contains_ci(&line, b)) {
-            continue;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        if !window.admits(&v) {
-            continue;
-        }
-        let Some(text) = prose_of(&v) else { continue };
-        let lower = text.to_lowercase();
-        count += count_terms(&lower, terms);
-        if excerpt.is_none() && terms.iter().all(|t| lower.contains(t.as_str())) {
-            excerpt = excerpt_around(&text, &terms[0]);
-        }
-    }
-    excerpt.map(|excerpt| ProseHit { excerpt, count })
-}
-
-/// Sessions whose conversation (prose only) contains `query`, with the matching
-/// excerpt. Runs over the same listing the overlay shows, so a session hidden
-/// from the list is never surfaced by search either.
+/// Sessions with a message holding every word of `query`, newest first. Runs
+/// over the same listing the overlay shows, so a session hidden from the list
+/// is never surfaced by search either (nor by the phone, which asks here too).
 #[tauri::command(async)]
 pub fn search_claude_sessions(query: String, index: State<'_, SessionIndex>) -> Vec<SessionMatch> {
     search(&index, &query)
@@ -575,237 +554,7 @@ fn search(index: &SessionIndex, query: &str) -> Vec<SessionMatch> {
         return Vec::new();
     }
     let entries = scan(index);
-    scan_entries(&entries, &terms, &TimeWindow::default())
-        .into_iter()
-        .map(|(e, hit)| SessionMatch {
-            id: e.id.clone(),
-            excerpt: hit.excerpt,
-            count: hit.count,
-        })
-        .collect()
-}
-
-// ─── AI stage: candidate gathering ──────────────────────────────────────────
-
-/// Sessions handed to the reader, and how many chunks each carries.
-const MAX_AI_SESSIONS: usize = 40;
-/// Messages kept per session — enough to answer, bounded so one chatty session
-/// cannot eat the whole budget.
-const MAX_CHUNKS: usize = 12;
-/// Longest single message handed over, in chars.
-const CHUNK_CAP: usize = 800;
-
-/// One session offered to the reader: what it is, and the passages to read.
-#[derive(Serialize, Clone, PartialEq, Debug)]
-pub struct AiCandidate {
-    pub id: String,
-    pub title: String,
-    pub cwd: String,
-    pub mtime: u64,
-    /// Term occurrences in the session's prose — also the row badge.
-    pub count: usize,
-    /// Matching messages, each with its immediate neighbours for context,
-    /// in conversation order.
-    pub chunks: Vec<String>,
-}
-
-/// What `gather_ai_candidates` returns.
-#[derive(Serialize, Clone, PartialEq, Debug)]
-pub struct AiCandidates {
-    pub kept: Vec<AiCandidate>,
-    /// Sessions that matched in total. The UI renders "lu 40 sur 1370" from
-    /// this: asking the model to report its own perimeter proved unreliable,
-    /// so the number never passes through it.
-    pub total: usize,
-}
-
-/// A prose message, as gathered for the reader.
-struct Msg {
-    stamp: Option<DateTime<Utc>>,
-    role: &'static str,
-    text: String,
-}
-
-/// Every prose message of a transcript, in order. Unlike `prose_scan` this
-/// keeps the messages themselves — the reader needs the words, not a verdict.
-fn prose_messages(path: &Path) -> Vec<Msg> {
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut line: Vec<u8> = Vec::with_capacity(8 * 1024);
-    let mut out = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        let Some(text) = prose_of(&v) else { continue };
-        let role = match v.get("type").and_then(Value::as_str) {
-            Some("user") => "utilisateur",
-            _ => "claude",
-        };
-        out.push(Msg {
-            stamp: v.get("timestamp").and_then(Value::as_str).and_then(parse_stamp),
-            role,
-            text,
-        });
-    }
-    out
-}
-
-/// The passages of one session worth reading, or `None` when nothing matches.
-///
-/// The AI stage matches on ANY term, not all of them: its terms are synonyms of
-/// one idea (`identifiant`, `credentials`, `token`) and no message ever holds
-/// them together. Breadth is deliberate here — the ranking below is what keeps
-/// the noise out, not the matching rule.
-fn ai_chunks(path: &Path, terms: &[String], window: &TimeWindow) -> Option<(usize, usize, Vec<String>)> {
-    let msgs = prose_messages(path);
-    if msgs.is_empty() {
-        return None;
-    }
-    let mut hits = Vec::new();
-    let mut count = 0usize;
-    for (i, m) in msgs.iter().enumerate() {
-        if !window.admits_stamp(m.stamp) {
-            continue;
-        }
-        let lower = m.text.to_lowercase();
-        let n = count_terms(&lower, terms);
-        if n == 0 {
-            continue;
-        }
-        count += n;
-        hits.push(i);
-    }
-    if hits.is_empty() {
-        return None;
-    }
-    // Matching messages plus their immediate neighbours: "les voilà : admin@x"
-    // is unreadable without the question that preceded it.
-    let mut keep: Vec<usize> = hits
-        .iter()
-        .flat_map(|&i| [i.saturating_sub(1), i, i + 1])
-        .filter(|&j| j < msgs.len())
-        .collect();
-    keep.sort_unstable();
-    keep.dedup();
-    let chunks = keep
-        .into_iter()
-        .take(MAX_CHUNKS)
-        .map(|j| {
-            let m = &msgs[j];
-            let when = m
-                .stamp
-                .map(|t| t.format("%d/%m %H:%M").to_string())
-                .unwrap_or_else(|| "?".into());
-            format!("[{when} {}] {}", m.role, truncate_chars(&m.text, CHUNK_CAP))
-        })
-        .collect();
-    Some((count, msgs.len(), chunks))
-}
-
-/// Candidates for the reader, ranked and capped.
-///
-/// Ranking is `occurrences / sqrt(messages)`. Plain recency handed the reader
-/// the app's own freshly written transcripts; plain density handed it two-line
-/// stubs scoring 100%; raw occurrence count handed it whichever session was
-/// simply the longest. The square root damps length without erasing it.
-pub fn gather_ai_candidates(
-    index: &SessionIndex,
-    terms: &[String],
-    window: &TimeWindow,
-) -> AiCandidates {
-    if terms.is_empty() {
-        return AiCandidates {
-            kept: Vec::new(),
-            total: 0,
-        };
-    }
-    let entries = scan(index);
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).max(1))
-        .unwrap_or(3)
-        .min(8);
-    let chunk = entries.len().div_ceil(threads).max(1);
-    let out: Mutex<Vec<(f64, AiCandidate)>> = Mutex::new(Vec::new());
-    std::thread::scope(|s| {
-        for part in entries.chunks(chunk) {
-            let out = &out;
-            s.spawn(move || {
-                let mut local = Vec::new();
-                for e in part {
-                    let Some((count, msgs, chunks)) = ai_chunks(Path::new(&e.path), terms, window)
-                    else {
-                        continue;
-                    };
-                    let score = count as f64 / (msgs.max(1) as f64).sqrt();
-                    local.push((
-                        score,
-                        AiCandidate {
-                            id: e.id.clone(),
-                            title: e.title.clone(),
-                            cwd: e.cwd.clone(),
-                            mtime: e.mtime,
-                            count,
-                            chunks,
-                        },
-                    ));
-                }
-                if let Ok(mut o) = out.lock() {
-                    o.append(&mut local);
-                }
-            });
-        }
-    });
-    let mut ranked = out.into_inner().unwrap_or_default();
-    let total = ranked.len();
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-    AiCandidates {
-        kept: ranked
-            .into_iter()
-            .take(MAX_AI_SESSIONS)
-            .map(|(_, c)| c)
-            .collect(),
-        total,
-    }
-}
-
-/// Runs `prose_scan` over `entries` in parallel, keeping the ones that matched.
-/// Shared by the plain content search and the AI stage's candidate gathering.
-fn scan_entries<'a>(
-    entries: &'a [SessionEntry],
-    terms: &[String],
-    window: &TimeWindow,
-) -> Vec<(&'a SessionEntry, ProseHit)> {
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).max(1))
-        .unwrap_or(3)
-        .min(8);
-    let chunk = entries.len().div_ceil(threads).max(1);
-    let out: Mutex<Vec<(&SessionEntry, ProseHit)>> = Mutex::new(Vec::new());
-    std::thread::scope(|s| {
-        for part in entries.chunks(chunk) {
-            let out = &out;
-            s.spawn(move || {
-                let mut local = Vec::new();
-                for e in part {
-                    if let Some(hit) = prose_scan(Path::new(&e.path), terms, window) {
-                        local.push((e, hit));
-                    }
-                }
-                if let Ok(mut o) = out.lock() {
-                    o.append(&mut local);
-                }
-            });
-        }
-    });
-    out.into_inner().unwrap_or_default()
+    crate::session_search::search_entries(&entries, &terms)
 }
 
 #[cfg(test)]
@@ -828,11 +577,23 @@ mod tests {
         p
     }
 
-    fn user_line(text: &str) -> String {
+    /// A folder that exists and is not in the temp folder.
+    fn work_dir() -> &'static str {
+        env!("CARGO_MANIFEST_DIR")
+    }
+
+    fn user_line_in(cwd: &str, entrypoint: Option<&str>, text: &str) -> String {
+        let entry = entrypoint
+            .map(|e| format!(r#""entrypoint":"{e}","#))
+            .unwrap_or_default();
         format!(
-            r#"{{"type":"user","cwd":"{}","message":{{"role":"user","content":"{text}"}}}}"#,
-            std::env::temp_dir().to_string_lossy().replace('\\', "\\\\")
+            r#"{{"type":"user",{entry}"cwd":"{}","message":{{"role":"user","content":"{text}"}}}}"#,
+            cwd.replace('\\', "\\\\")
         )
+    }
+
+    fn user_line(text: &str) -> String {
+        user_line_in(work_dir(), None, text)
     }
 
     #[test]
@@ -901,155 +662,160 @@ mod tests {
         assert!(parse_transcript(&p, len).is_none());
     }
 
-    #[test]
-    fn search_matches_prose_and_ignores_tool_payloads() {
-        let dir = tmp_dir();
-        let tool = write(
-            &dir,
-            "tool.jsonl",
-            &[r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"git worktree list"}}]}}"#],
-        );
-        let prose = write(
-            &dir,
-            "prose.jsonl",
-            &[r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"le WORKTREE n'apparaît pas dans la liste"}]}}"#],
-        );
-        assert!(hit_of(&tool, "worktree").is_none());
-        let hit = hit_of(&prose, "worktree").unwrap();
-        assert!(hit.excerpt.contains("WORKTREE"), "excerpt was {}", hit.excerpt);
+    fn parse(p: &Path) -> Option<Parsed> {
+        parse_transcript(p, std::fs::metadata(p).unwrap().len())
     }
 
     #[test]
-    fn search_skips_injected_user_turns() {
+    fn an_automation_is_dropped_until_it_is_resumed() {
         let dir = tmp_dir();
-        let p = write(
+        let opened = user_line_in(work_dir(), Some("sdk-cli"), "résume les mails");
+        let resumed = user_line_in(work_dir(), Some("cli"), "et maintenant ?");
+        let headless_only = write(
             &dir,
-            "m.jsonl",
-            &[
-                r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"skill mentionnant worktree"}}"#,
-            ],
+            "a.jsonl",
+            &[&opened, &user_line_in(work_dir(), Some("sdk-cli"), "suite")],
         );
-        assert!(hit_of(&p, "worktree").is_none());
-    }
-
-    /// `prose_scan` for a whole-query string, over an open window.
-    fn hit_of(path: &Path, query: &str) -> Option<ProseHit> {
-        prose_scan(path, &query_terms(query), &TimeWindow::default())
-    }
-
-    fn assistant_line(text: &str, stamp: Option<&str>) -> String {
-        let ts = stamp.map(|s| format!(r#""timestamp":"{s}","#)).unwrap_or_default();
-        format!(
-            r#"{{"type":"assistant",{ts}"message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}]}}}}"#
-        )
-    }
-
-    #[test]
-    fn every_term_must_land_in_one_message() {
-        let dir = tmp_dir();
-        let together = write(
-            &dir,
-            "together.jsonl",
-            &[&assistant_line("les identifiants supabase sont dans .env", None)],
-        );
-        let scattered = write(
-            &dir,
-            "scattered.jsonl",
-            &[
-                &assistant_line("passe-moi les identifiants", None),
-                &assistant_line("le bug vient de supabase", None),
-            ],
-        );
-        assert!(hit_of(&together, "identifiants supabase").is_some());
         assert!(
-            hit_of(&scattered, "identifiants supabase").is_none(),
-            "terms spread across two messages must not match"
+            parse(&headless_only).is_none(),
+            "`claude -p` run never resumed"
         );
-        // Either term alone still finds the scattered session.
-        assert!(hit_of(&scattered, "supabase").is_some());
-    }
 
-    #[test]
-    fn counts_every_term_occurrence_in_the_prose() {
-        let dir = tmp_dir();
-        let p = write(
+        let taken_over = write(&dir, "b.jsonl", &[&opened, &resumed]);
+        assert_eq!(parse(&taken_over).unwrap().title, "résume les mails");
+
+        let chat = write(
             &dir,
             "c.jsonl",
-            &[
-                &assistant_line("identifiants supabase créés", None),
-                // No "supabase" here, so this message is not a match on its own,
-                // but its occurrences still feed the badge.
-                &assistant_line("les identifiants ont expiré, identifiants perdus", None),
-            ],
+            &[&user_line_in(work_dir(), Some("sdk-ts"), "salut")],
         );
-        let hit = hit_of(&p, "identifiants supabase").unwrap();
-        // 3 × "identifiants" + 1 × "supabase"
-        assert_eq!(hit.count, 4);
+        assert!(parse(&chat).is_some());
+
+        // Past the head scan the end is read from the tail, and a tail that
+        // names no entry point falls back on the head's last.
+        let filler = user_line(&"x".repeat(400));
+        let pad = || {
+            let mut lines: Vec<String> = Vec::new();
+            while lines.iter().map(|l| l.len() + 1).sum::<usize>()
+                < (HEAD_SCAN as usize) + (TAIL_SCAN as usize) + 4096
+            {
+                lines.push(filler.clone());
+            }
+            lines
+        };
+        let mut big = vec![opened.clone()];
+        big.extend(pad());
+        let refs = |v: &Vec<String>, last: Option<&str>| -> Vec<String> {
+            let mut v = v.clone();
+            if let Some(l) = last {
+                v.push(l.to_string());
+            }
+            v
+        };
+        let as_refs = |v: &Vec<String>| {
+            write(
+                &dir,
+                &format!("{}.jsonl", uuid::Uuid::new_v4()),
+                &v.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        };
+        assert!(
+            parse(&as_refs(&refs(&big, None))).is_none(),
+            "no entry point in the tail"
+        );
+        assert!(
+            parse(&as_refs(&refs(&big, Some(&resumed)))).is_some(),
+            "resumed in the tail"
+        );
     }
 
     #[test]
-    fn the_window_judges_each_message_not_the_file() {
+    fn a_session_started_in_the_temp_folder_is_dropped() {
+        let tmp = std::env::temp_dir();
+        let tmp = tmp
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_string();
+        assert!(in_temp_dir(&tmp));
+        assert!(in_temp_dir(&format!("{tmp}\\scratch\\deep")));
+        assert!(in_temp_dir(&format!(
+            "{}/Scratch",
+            tmp.replace('\\', "/").to_uppercase()
+        )));
+        assert!(!in_temp_dir(&format!("{tmp}-not-the-same")));
+        assert!(!in_temp_dir(work_dir()));
+
         let dir = tmp_dir();
-        let p = write(
-            &dir,
-            "w.jsonl",
-            &[
-                &assistant_line("les identifiants admin", Some("2026-07-30T21:58:00.000Z")),
-                &assistant_line("identifiants du matin", Some("2026-07-31T09:12:00.000Z")),
-            ],
+        let scratch = dir.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let root = dir.join("projects").join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        write(
+            &root,
+            "scratch.jsonl",
+            &[&user_line_in(&scratch.to_string_lossy(), None, "essai")],
         );
-        let evening = TimeWindow::parse(Some("2026-07-30T18:00:00"), Some("2026-07-31T06:00:00"));
-        let terms = query_terms("identifiants");
-        let hit = prose_scan(&p, &terms, &evening).unwrap();
-        assert_eq!(hit.count, 1, "only the evening message counts");
-        assert!(hit.excerpt.contains("admin"));
-
-        // An unstamped message cannot be vouched for, so a bounded window drops it.
-        let undated = write(&dir, "u.jsonl", &[&assistant_line("identifiants", None)]);
-        assert!(prose_scan(&undated, &terms, &evening).is_none());
-        assert!(prose_scan(&undated, &terms, &TimeWindow::default()).is_some());
+        write(&root, "real.jsonl", &[&user_line("vrai travail")]);
+        write(
+            &root,
+            "auto.jsonl",
+            &[&user_line_in(work_dir(), Some("sdk-cli"), "automatisation")],
+        );
+        let index = SessionIndex::default();
+        let listed = scan_root(&dir.join("projects"), &index);
+        let titles: Vec<&str> = listed.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["vrai travail"]);
+        // The rejections are cached with the rest: same listing, nothing re-read.
+        assert_eq!(scan_root(&dir.join("projects"), &index), listed);
     }
 
     #[test]
-    fn query_terms_dedupes_and_rejects_a_too_short_query() {
-        assert_eq!(query_terms("  Worktree   WORKTREE  merge "), ["worktree", "merge"]);
+    fn the_retired_ai_workspace_stays_out() {
+        let ws = dirs::data_local_dir()
+            .unwrap()
+            .join("Arkadia")
+            .join("ai-search");
+        assert!(is_ai_workspace(&ws.to_string_lossy()));
+        assert!(!is_ai_workspace(work_dir()));
+    }
+
+    #[test]
+    fn folding_ignores_case_and_accents_and_keeps_the_length() {
+        assert_eq!(
+            fold("Écran ÀÂÄáãå ÇçÑñ ÔöÒõ ÛüÙ ÿÝ ÎïÌí Ëè"),
+            "ecran aaaaaa ccnn ooooo uuuu yy iiii ee"
+                .replace("ooooo", "oooo")
+                .replace("uuuu", "uuu")
+        );
+        assert_eq!(fold("PLEIN ÉCRAN"), fold("plein écran"));
+        assert_eq!(fold("Straße œuvre"), "straße œuvre");
+        // Every accent goes, not just the French and Spanish ones, as on the page.
+        assert_eq!(fold("Dvořák"), "dvorak");
+        assert_eq!(fold("Ōsaka"), "osaka");
+        assert_eq!(fold("Écran"), "ecran");
+        assert_eq!(fold("œuvre"), "œuvre");
+        // `İ` is `I` plus a dot mark: it folds to `i`, as on the page.
+        assert_eq!(fold("İ"), "i");
+        // A Hangul syllable decomposes to three jamo: kept as it is.
+        assert_eq!(fold("한"), "한");
+        let odd = "İstanbul ÉCRAN 日本 Dvořák 한";
+        assert_eq!(fold(odd).chars().count(), odd.chars().count());
+    }
+
+    #[test]
+    fn query_terms_fold_dedupe_and_reject_a_too_short_query() {
+        assert_eq!(
+            query_terms("  Worktree   WORKTREE  merge "),
+            ["worktree", "merge"]
+        );
+        assert_eq!(query_terms("Plein ÉCRAN"), ["plein", "ecran"]);
         assert!(query_terms("a").is_empty());
         assert!(query_terms("   ").is_empty());
     }
 
-    /// The AI search writes a transcript per call, holding the query and the
-    /// passages it read. Listing those would let each search plant a session
-    /// that matches itself and outranks the real answer next time — observed on
-    /// the first run, before the exclusion existed.
-    /// `cargo test --lib -- --ignored --nocapture ai_workspace_stays_out`.
-    #[test]
-    #[ignore]
-    fn ai_workspace_stays_out() {
-        let ws = crate::ai_search::workspace_dir().expect("workspace");
-        let on_disk = std::fs::read_dir(&ws)
-            .map(|_| ())
-            .and_then(|_| {
-                let root = projects_root().unwrap();
-                Ok(transcript_paths(&root)
-                    .into_iter()
-                    .filter(|p| {
-                        std::fs::read_to_string(p)
-                            .map(|s| s.contains(&ws.to_string_lossy().replace('\\', "\\\\")))
-                            .unwrap_or(false)
-                    })
-                    .count())
-            })
-            .unwrap_or(0);
-        let listed = scan(&SessionIndex::default());
-        let leaked = listed.iter().filter(|s| is_ai_workspace(&s.cwd)).count();
-        println!("{on_disk} transcripts ecrits par la recherche IA · {leaked} listes");
-        assert!(on_disk > 0, "run real_plan_call first, or there is nothing to prove");
-        assert_eq!(leaked, 0, "the AI search's own transcripts reached the list");
-    }
-
     /// Manual diagnostic against the real `~/.claude/projects` (machine-
     /// dependent, hence ignored): reports coverage and timing of a full scan.
-    /// Run with `cargo test --lib -- --ignored --nocapture scan_real_home`.
+    /// Run with `cargo test --release --lib -- --ignored --nocapture scan_real_home`.
     #[test]
     #[ignore]
     fn scan_real_home() {
@@ -1063,6 +829,10 @@ mod tests {
         let root = projects_root().unwrap();
         let total = transcript_paths(&root).len();
         let titled = first.iter().filter(|s| !s.from_prompt).count();
+        let hidden = first
+            .iter()
+            .filter(|s| is_ai_workspace(&s.cwd) || in_temp_dir(&s.cwd))
+            .count();
         println!(
             "{} transcripts on disk → {} listed ({titled} with an ai-title, {} from a prompt)",
             total,
@@ -1074,23 +844,39 @@ mod tests {
             println!("  {} · {} · {}", s.title, folder_of(&s.cwd), s.id);
         }
         assert_eq!(first.len(), second.len(), "cache changed the listing");
+        assert_eq!(
+            hidden, 0,
+            "an automation scratch or AI session reached the list"
+        );
     }
 
-    /// Manual diagnostic: prose search across the real transcripts, cold cache.
+    /// Manual diagnostic: the search over the real transcripts, through the
+    /// same index the app loads (read from disk if there, never written back).
     /// `cargo test --release --lib -- --ignored --nocapture search_real_home`.
     #[test]
     #[ignore]
     fn search_real_home() {
         let index = SessionIndex::default();
-        for needle in ["worktree", "supabase"] {
+        for needle in ["sentry", "plein écran"] {
             let t = std::time::Instant::now();
             let hits = search(&index, needle);
-            println!("{:?} → {} sessions in {:?}", needle, hits.len(), t.elapsed());
+            println!(
+                "{:?} → {} sessions in {:?}",
+                needle,
+                hits.len(),
+                t.elapsed()
+            );
             if let Some(h) = hits.first() {
-                println!("   e.g. {}", h.excerpt);
+                println!(
+                    "   {} messages of {} · e.g. {}",
+                    h.messages, h.prose, h.excerpt
+                );
             }
         }
-        assert!(search(&index, "a").is_empty(), "1-char query must not scan");
+        assert!(
+            search(&index, "a").is_empty(),
+            "1-char query must not search"
+        );
     }
 
     fn folder_of(p: &str) -> String {
@@ -1101,12 +887,19 @@ mod tests {
     }
 
     #[test]
-    fn excerpt_elides_around_the_match() {
-        let text = format!("{} cible {}", "a".repeat(200), "b".repeat(200));
-        let x = excerpt_around(&text, "cible").unwrap();
+    fn excerpt_elides_around_the_match_and_finds_it_through_accents() {
+        let text = format!("{} Cible {}", "a".repeat(200), "b".repeat(200));
+        let x = excerpt_around(&text, &fold(&text), "cible", 90).unwrap();
         assert!(x.starts_with('…') && x.ends_with('…'));
-        assert!(x.contains("cible"));
+        assert!(x.contains("Cible"));
         assert!(x.chars().count() < text.chars().count());
+
+        let accented = "il faut passer en plein ÉCRAN pour le voir";
+        assert_eq!(
+            excerpt_around(accented, &fold(accented), "ecran", 8).unwrap(),
+            "…n plein ÉCRAN pour le…"
+        );
+        assert!(excerpt_around(accented, &fold(accented), "absent", 8).is_none());
     }
 
     #[test]

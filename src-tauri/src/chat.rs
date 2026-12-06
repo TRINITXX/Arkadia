@@ -50,7 +50,7 @@ fn keep_claude_current() {
 }
 
 fn run_claude_update() {
-    let Some(bin) = crate::ai_search::claude_binary() else {
+    let Some(bin) = crate::claude_cli::claude_binary() else {
         log_line("claude update: claude binary not found");
         return;
     };

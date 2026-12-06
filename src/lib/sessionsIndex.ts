@@ -26,12 +26,33 @@ export interface ClaudeSession {
   mtime: number;
 }
 
+/** One message found by the content search, as the card and the preview show it. */
+export interface SessionPassage {
+  role: "user" | "assistant";
+  /** Text around the first term. */
+  text: string;
+  /** Position among the session's prose messages (0-based). */
+  at: number;
+  /** Id of the chat element `reduceChat` builds for this text (`data-chat-id`). */
+  key: string;
+}
+
 /** A content-search hit, as `search_claude_sessions` returns it. */
 export interface SessionMatch {
   id: string;
   excerpt: string;
   /** Term occurrences in the session's prose — the row's "12×" badge. */
   count: number;
+  // The fields below are optional: the phone may talk to an older PC that
+  // only knows `excerpt` and `count`.
+  /** Messages that contain every term. */
+  messages?: number;
+  /** The first few of those messages. */
+  passages?: SessionPassage[];
+  /** Position of every found message among the prose, for the card's ruler. */
+  at?: number[];
+  /** Prose messages in the whole session — the ruler's full length. */
+  prose?: number;
 }
 
 /** A session as the list renders it: the entry plus why it is being shown. */
@@ -40,25 +61,23 @@ export interface ListedSession extends ClaudeSession {
   excerpt?: string;
   /** Occurrences behind the badge; absent when the session matched on title. */
   count?: number;
+  /** The content-search hit, whichever section the session lands in. */
+  hit?: SessionMatch;
+}
+
+/** One project of the left column: how many sessions it holds, how fresh. */
+export interface ProjectBucket {
+  key: string;
+  name: string;
+  color: string | null;
+  path: string;
+  count: number;
+  /** Newest session of the project — drives the order. */
+  mtime: number;
 }
 
 export interface SessionGroup {
   label: string;
-  sessions: ListedSession[];
-}
-
-/** One project section of the list, in the "by project" layout. */
-export interface ProjectGroup {
-  /** Stable key: the sidepanel project id, or the normalised cwd when there is none. */
-  key: string;
-  name: string;
-  /** Sidepanel colour; null for a folder that has no project (rendered grey). */
-  color: string | null;
-  /** Folder behind the section — the project's path, or the sessions' cwd. */
-  path: string;
-  /** Newest session in the section: shown on the header and drives the order. */
-  mtime: number;
-  /** Sessions of this project, newest first. */
   sessions: ListedSession[];
 }
 
@@ -115,6 +134,34 @@ export function mergeSearchResults(
   return out;
 }
 
+/**
+ * The two sections of a search: sessions whose title or folder holds every
+ * term, then the others that only the message scan found. Each list runs from
+ * the newest to the oldest, and a session keeps its `hit` wherever it lands
+ * (a title match can have passages too).
+ */
+export function searchSections(
+  sessions: ClaudeSession[],
+  query: string,
+  matches: SessionMatch[],
+): { titles: ListedSession[]; messages: ListedSession[] } {
+  const hits = new Map(matches.map((m) => [m.id, m]));
+  const inTitle = new Set(filterByMeta(sessions, query).map((s) => s.id));
+  const titles: ListedSession[] = [];
+  const messages: ListedSession[] = [];
+  for (const s of sessions) {
+    const hit = hits.get(s.id);
+    const listed: ListedSession = hit ? { ...s, hit } : { ...s };
+    if (inTitle.has(s.id)) titles.push(listed);
+    else if (hit) messages.push(listed);
+  }
+  const newestFirst = (a: ListedSession, b: ListedSession) => b.mtime - a.mtime;
+  return {
+    titles: titles.sort(newestFirst),
+    messages: messages.sort(newestFirst),
+  };
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Midnight of `ts`'s day, local time. */
@@ -158,45 +205,57 @@ export function groupByRecency(
 }
 
 /**
- * Sections the list by project rather than by date: every session is attached
- * to the sidepanel project owning its folder (see `resolveProjectTarget`, so a
- * subfolder or a worktree lands under its parent project), and a folder with no
- * project at all becomes a section of its own.
- *
- * Sections are ordered by their freshest session, and so are the sessions
- * inside each one — the input's order is not relied upon, since the search
- * merge deliberately floats title matches to the top.
+ * The project a session is listed under: the sidepanel project owning its
+ * folder (a subfolder or a worktree counts), else its own folder, colourless.
+ * One rule for the grouping, the left column and its filter, so a click on a
+ * project always selects exactly the sessions it counted.
  */
-export function groupByProject(
-  sessions: ListedSession[],
+function bucketOf(
   projects: Project[],
-): ProjectGroup[] {
-  const byId = new Map(projects.map((p) => [p.id, p]));
-  const groups = new Map<string, ProjectGroup>();
+  cwd: string,
+): { key: string; project: Project | undefined } {
+  const target = resolveProjectTarget(projects, cwd);
+  const project =
+    target.kind === "existing"
+      ? projects.find((p) => p.id === target.projectId)
+      : undefined;
+  return { key: project ? project.id : norm(cwd), project };
+}
+
+/** The key `projectBuckets` gives a session run in `cwd`, to filter by project. */
+export function projectKeyOf(projects: Project[], cwd: string): string {
+  return bucketOf(projects, cwd).key;
+}
+
+/**
+ * The projects of the left column, freshest first. Each session is attached to the
+ * sidepanel project owning its folder (a subfolder or a worktree lands under its
+ * parent); a folder with no project is a bucket of its own. Only the count and
+ * the newest date are kept.
+ */
+export function projectBuckets(
+  sessions: ClaudeSession[],
+  projects: Project[],
+): ProjectBucket[] {
+  const buckets = new Map<string, ProjectBucket>();
   for (const s of sessions) {
-    const target = resolveProjectTarget(projects, s.cwd);
-    const project =
-      target.kind === "existing" ? byId.get(target.projectId) : undefined;
-    const key = project ? project.id : norm(s.cwd);
-    const group = groups.get(key);
-    if (group) {
-      group.sessions.push(s);
-      if (s.mtime > group.mtime) group.mtime = s.mtime;
+    const { key, project } = bucketOf(projects, s.cwd);
+    const bucket = buckets.get(key);
+    if (bucket) {
+      bucket.count += 1;
+      if (s.mtime > bucket.mtime) bucket.mtime = s.mtime;
       continue;
     }
-    groups.set(key, {
+    buckets.set(key, {
       key,
       name: project ? project.name : baseName(s.cwd),
       color: project ? project.color : null,
       path: project ? project.path : s.cwd,
+      count: 1,
       mtime: s.mtime,
-      sessions: [s],
     });
   }
-  const out = [...groups.values()];
-  for (const g of out) g.sessions.sort((a, b) => b.mtime - a.mtime);
-  out.sort((a, b) => b.mtime - a.mtime);
-  return out;
+  return [...buckets.values()].sort((a, b) => b.mtime - a.mtime);
 }
 
 /**
@@ -260,6 +319,25 @@ export function formatWhen(mtime: number, now: number): string {
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
   const date = `${d.getDate()} ${MONTHS[d.getMonth()]}`;
   return sameYear ? date : `${date} ${d.getFullYear()}`;
+}
+
+/**
+ * `formatWhen` with the time always there: "22:44", "hier 22:44",
+ * "5 déc. 14:32", "5 déc. 2025 14:32".
+ */
+export function formatWhenWithTime(mtime: number, now: number): string {
+  const d = new Date(mtime);
+  const time = `${`${d.getHours()}`.padStart(2, "0")}:${`${d.getMinutes()}`.padStart(2, "0")}`;
+  const today = startOfDay(now);
+  const day = startOfDay(mtime);
+  if (day >= today) return time;
+  // Calendar yesterday, not 24 h before: a clock change must not shift it.
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day >= yesterday.getTime()) return `hier ${time}`;
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  const date = `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return `${sameYear ? date : `${date} ${d.getFullYear()}`} ${time}`;
 }
 
 /** What reopening a session must do about the sidepanel project. */

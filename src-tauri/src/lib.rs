@@ -1,6 +1,5 @@
 mod accounts;
 mod agent_registry;
-mod ai_search;
 pub mod artifact_inbox;
 mod artifact_snip;
 mod artifact_view;
@@ -8,6 +7,7 @@ mod chat;
 mod chrome_profile;
 pub mod chrome_tab_groups;
 mod chrome_view;
+mod claude_cli;
 mod claude_watcher;
 mod conversation;
 mod credits;
@@ -33,6 +33,8 @@ mod popup;
 mod reminders;
 mod remote;
 mod screenshots;
+mod session_preview;
+mod session_search;
 mod sessions;
 mod terminal;
 pub mod terminal_state;
@@ -182,7 +184,6 @@ pub fn run() {
         .manage(terminal::ScrollbackConfig::default())
         .manage(conversation::ConvCacheMap::default())
         .manage(sessions::SessionIndex::default())
-        .manage(ai_search::AiSearchState::default())
         .manage(artifact_view::ArtifactView::default())
         .manage(chrome_view::ChromeView::default())
         .manage(artifact_snip::ArtifactSnip::default())
@@ -407,11 +408,10 @@ pub fn run() {
             messages_only::messages_only_set,
             sessions::list_claude_sessions,
             sessions::search_claude_sessions,
-            ai_search::ai_search_plan,
-            ai_search::ai_search_candidates,
-            ai_search::ai_search_answer,
-            ai_search::ai_search_forget,
-            ai_search::search_terms,
+            session_preview::session_preview,
+            session_search::warm_session_index,
+            session_search::release_session_index,
+            session_search::session_passage,
             photos::list_recent_files,
             photos::photo_thumbnail,
             popup::popup_request_state,
@@ -1044,7 +1044,6 @@ mod tests {
             "accounts_state",
             "agent_state_for_pane",
             "agent_state_for_project",
-            "ai_search_forget",
             "artifact_open_in_browser",
             "close_terminal",
             "dictation_mute_set",
@@ -1075,7 +1074,6 @@ mod tests {
             "scroll_reply_to_top",
             "scroll_terminal",
             "search_terminal",
-            "search_terms",
             "send_input",
             "send_mouse_event",
             "set_pane_projects",

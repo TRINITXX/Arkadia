@@ -12,6 +12,8 @@
  * `BlockRow` draws remains as the coarse fallback.
  */
 
+import { foldText } from "@/lib/searchTerms";
+
 /**
  * Registry names — also the `::highlight()` selectors in the view's CSS. The
  * registry is the page's: a view whose search must not touch another's
@@ -82,7 +84,7 @@ export function collectOccurrences(rows: Row[], terms: string[]): Occurrence[] {
     while (node) {
       const text = node.nodeValue ?? "";
       if (text.trim()) {
-        const hay = text.toLowerCase();
+        const hay = foldText(text);
         let i = 0;
         while (i < text.length) {
           const hit = ordered.find((t) => hay.startsWith(t, i));
