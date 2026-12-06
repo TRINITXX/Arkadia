@@ -23,6 +23,8 @@ export type RewindMode = "conversation" | "both" | "code";
  */
 export interface SlashActions {
   sessions: () => Promise<SessionChoice[]>;
+  /** A listed session's first prompt, whole (the welcome's hover). */
+  firstPrompt: (sessionId: string) => Promise<string | null>;
   rewindPoints: () => Promise<RewindPoint[]>;
   /**
    * Async: the panes are looked at again at the moment of the choice.
@@ -41,7 +43,10 @@ export interface SlashActions {
   sent?: () => Promise<void>;
 }
 
-type ListAnswer = Extract<ChatEvent, { type: "sessions" | "rewind_points" }>;
+type ListAnswer = Extract<
+  ChatEvent,
+  { type: "sessions" | "rewind_points" | "session_prompt" }
+>;
 
 /** A list the server answers on the chat's events, matched by request id. */
 const LIST_TIMEOUT_MS = 15_000;
@@ -73,7 +78,10 @@ export function slashActions(
   liveSessions: (exceptPaneId: string) => Promise<Set<string>> = NONE,
   from: "desktop" | "phone" = "desktop",
 ): SlashActions {
-  function ask(type: ListAnswer["type"]): Promise<ListAnswer> {
+  function ask(
+    type: ListAnswer["type"],
+    extra?: { sessionId: string },
+  ): Promise<ListAnswer> {
     return new Promise((resolve, reject) => {
       const requestId = `${type}:${Date.now()}:${Math.random()}`;
       const done = () => {
@@ -85,18 +93,25 @@ export function slashActions(
         reject(new Error("Le chat ne répond pas"));
       }, LIST_TIMEOUT_MS);
       const off = subscribeChat(chatId, (event) => {
-        if (event.type !== "sessions" && event.type !== "rewind_points") return;
+        if (
+          event.type !== "sessions" &&
+          event.type !== "rewind_points" &&
+          event.type !== "session_prompt"
+        )
+          return;
         if (event.requestId !== requestId) return;
         done();
         if (event.error) reject(new Error(event.error));
         else resolve(event);
       });
-      chatCommand(accountId, { type, chatId, requestId }, from).catch(
-        (e: unknown) => {
-          done();
-          reject(e instanceof Error ? e : new Error(String(e)));
-        },
-      );
+      const command: Parameters<typeof chatCommand>[1] =
+        type === "session_prompt"
+          ? { type, chatId, requestId, sessionId: extra?.sessionId ?? "" }
+          : { type, chatId, requestId };
+      chatCommand(accountId, command, from).catch((e: unknown) => {
+        done();
+        reject(e instanceof Error ? e : new Error(String(e)));
+      });
     });
   }
   // Only Claude at rest: a relaunch ends its Claude Code, and with it a
@@ -131,6 +146,10 @@ export function slashActions(
     rewindPoints: () =>
       ask("rewind_points").then((e) =>
         e.type === "rewind_points" ? e.points : [],
+      ),
+    firstPrompt: (sessionId) =>
+      ask("session_prompt", { sessionId }).then((e) =>
+        e.type === "session_prompt" ? e.text : null,
       ),
     // The panel's list may date: a session may have opened elsewhere since.
     resume: async (sessionId, options) => {

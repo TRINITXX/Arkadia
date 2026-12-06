@@ -731,7 +731,27 @@ const PREVIEW_SLASH: SlashActions = {
       gitBranch: "master",
       size: 31_200_000,
     },
+    // An automation's run (`claude -p`): the welcome leaves it out.
+    {
+      sessionId: "auto1",
+      title: "Passage automatique des packs : lis le passage du jour",
+      lastModified: ago(30),
+      size: 210_000,
+      auto: true,
+    },
+    // More than the welcome's room: its list scrolls.
+    ...Array.from({ length: 10 }, (_, i) => ({
+      sessionId: `old${i}`,
+      title: `Ancienne conversation ${i + 1}`,
+      lastModified: ago(60 * 24 * (15 + i)),
+      gitBranch: "master",
+      size: 420_000,
+    })),
   ],
+  firstPrompt: async (sessionId) =>
+    sessionId === "s2"
+      ? "Je ne veux plus que dans le menu qui montre les conversations, je voie les conversations qui se lancent automatiquement.\n\nAussi, je voudrais pouvoir faire défiler ce menu : je ne vois que les 5 dernières conversations et ça ne me suffit pas. Et quand je survole un titre, montre-moi le premier message que j'ai envoyé, en entier."
+      : `Premier message de la conversation ${sessionId}.`,
   rewindPoints: async () =>
     [
       ["Lis note.txt, puis crée resume.txt avec une phrase qui le résume.", 42],

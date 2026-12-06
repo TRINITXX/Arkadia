@@ -59,7 +59,7 @@ const NEEDS_MODEL: [&str; 4] = ["send", "answer", "elicit_answer", "artifact_rep
 /// for the model: a (re)start, the user's stop and close (they drop it), a
 /// wake (on the local model `wakeFromInput` prepares no handoff), and what
 /// only reads the chat. Any other waits for its turn in the chat's queue.
-const PASSES: [&str; 18] = [
+const PASSES: [&str; 19] = [
     "start",
     "interrupt",
     "close",
@@ -70,6 +70,7 @@ const PASSES: [&str; 18] = [
     "older",
     "sessions",
     "rewind_points",
+    "session_prompt",
     "task_output",
     "context_detail",
     "mcp_status",

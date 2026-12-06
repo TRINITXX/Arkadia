@@ -107,6 +107,14 @@ export type ChatEvent =
       points: RewindPoint[];
       error?: string;
     }
+  /** A session's first prompt, whole (null: none found). */
+  | {
+      type: "session_prompt";
+      chatId: string;
+      requestId: string;
+      text: string | null;
+      error?: string;
+    }
   /** The plan's `/usage` windows, at boot and after each turn. */
   | { type: "usage"; chatId: string; rateLimits: JsonObject | null }
   | {
@@ -255,6 +263,8 @@ export interface SessionChoice {
   open?: boolean;
   /** Its transcript's size, in bytes (« 12,4 Mo » in /resume). */
   size?: number;
+  /** Run by an automation without a screen (`claude -p`): not in the welcome. */
+  auto?: boolean;
 }
 
 /** A message the user wrote in the conversation, for `/rewind`. */
@@ -379,6 +389,13 @@ export type ChatCommand =
     }
   | { type: "sessions"; chatId: string; requestId: string }
   | { type: "rewind_points"; chatId: string; requestId: string }
+  /** A session of the welcome hovered: its first prompt, whole. */
+  | {
+      type: "session_prompt";
+      chatId: string;
+      requestId: string;
+      sessionId: string;
+    }
   /**
    * The chat's Claude Code again, on another session (`resume`, /resume) or
    * on its own cut just before a message of the user (`rewind`, /rewind),

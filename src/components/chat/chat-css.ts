@@ -177,6 +177,8 @@ export const CHAT_CSS = `
 .chat-paste-chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; margin: 0 1px; border-radius: 6px; background: #2c2f36; border: 1px solid #3d414a; color: #d4d4d8; font-size: 12.5px; line-height: 1.7; vertical-align: 1px; cursor: default; white-space: nowrap; }
 .chat-paste-chip .lucide { width: 13px; height: 13px; color: #e2865f; }
 .chat-paste-pop { position: fixed; z-index: 50; width: min(460px, calc(100vw - 16px)); max-height: 280px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #31353b transparent; background: #202327; border: 1px solid #31353b; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.45); padding: 9px 11px; font: 12.5px/1.5 "Segoe UI", system-ui, sans-serif; color: #e4e4e7; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A welcome row's first prompt, whole: the pasted text's bubble, wider (usePromptPeek). */
+.chat-paste-pop.chat-prompt-pop { width: min(620px, calc(100vw - 16px)); max-height: 340px; font-size: 13px; }
 .chat-tools-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #2b2e33; color: var(--chat-dim); font-size: 12.5px; }
 .chat-tools-row > .chat-chip, .chat-tools-row > .chat-anchor, .chat-anchor > .chat-chip { min-width: 0; }
 .chat-tools-row .chat-chip .lucide { flex-shrink: 0; }
@@ -703,6 +705,7 @@ export const CHAT_CSS = `
 .chat-welcome .hd .search input { width: 150px; min-width: 0; border: 0; outline: none; background: transparent; color: var(--chat-ink); font: inherit; font-size: 12.5px; }
 .chat-welcome .hd .search input::placeholder { color: var(--chat-mute); }
 .chat-welcome .none { padding: 7px 10px; font-size: 13px; color: var(--chat-mute); }
+.chat-welcome .list { display: flex; flex-direction: column; max-height: max(200px, 46cqh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #31353b transparent; }
 .chat-welcome .row { display: flex; align-items: baseline; gap: 12px; width: 100%; padding: 7px 10px; border: 0; border-radius: 9px; background: transparent; color: #e4e4e7; font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; min-width: 0; }
 .chat-welcome .row:hover:not(:disabled) { background: #202327; }
 .chat-welcome .row:disabled { cursor: default; color: var(--chat-mute); }

@@ -96,6 +96,7 @@ import {
   type ModelUse,
 } from "./pseudoAccount.ts";
 import { unwrapPastedContent } from "./pastedContent.ts";
+import { firstPrompt, keptSessions, ranHeadless } from "./sessionList.ts";
 import { needsReread, outputFiles, readConsoleTail } from "./taskOutput.ts";
 import { sessionTitle, TITLE_LOOKS_MS } from "./title.ts";
 import { storedVisual, visualServer, VISUAL_RULE, type PreparedVisual } from "./visual.ts";
@@ -204,6 +205,8 @@ export type Command =
   | { type: "sessions"; chatId: string; requestId: string }
   /** /rewind's list: the messages the user wrote in this conversation. */
   | { type: "rewind_points"; chatId: string; requestId: string }
+  /** A session of the welcome's list hovered: its first prompt, whole. */
+  | { type: "session_prompt"; chatId: string; requestId: string; sessionId: string }
   /**
    * The chat's Claude Code again, on another session (`resume`) or on its own
    * cut just before a message of the user (`rewind`), files too with `code`.
@@ -575,9 +578,13 @@ export type ServerEvent =
         open?: boolean;
         /** Its transcript's size, in bytes. */
         size?: number;
+        /** Run by an automation without a screen (`claude -p`, `sessionList.ts`). */
+        auto?: boolean;
       }[];
       error?: string;
     }
+  /** A session's first prompt, whole (null: none found). */
+  | { type: "session_prompt"; chatId: string; requestId: string; text: string | null; error?: string }
   | {
       type: "rewind_points";
       chatId: string;
@@ -903,6 +910,8 @@ class Chat {
   private handingOff: Promise<void> | null = null;
   /** Opus writing a handoff: a close stops it. */
   private writer: Query | null = null;
+  /** The transcripts of the sessions last listed (`sessions`), for their first prompt. */
+  private sessionFiles = new Map<string, string>();
   /** Esc or Stop during a handoff: the turn it opens stops at once. */
   private interruptAfterHandoff = false;
   /** Resumed « en entier » from a handoff: its next message goes to it as is. */
@@ -2689,20 +2698,41 @@ class Chat {
     void this.reportEffort(q);
   }
 
-  /** /resume: the folder's sessions; one open in another chat can't be taken. */
+  /**
+   * /resume: the folder's sessions; one open in another chat can't be taken.
+   * Those an automation ran are marked: the welcome leaves them out.
+   */
   async sessions(): Promise<Extract<ServerEvent, { type: "sessions" }>["sessions"]> {
     const open = new Set(
       [...chats.values()].filter((c) => c !== this).map((c) => c.sessionId),
     );
-    const list = await listSessions({ dir: this.cwd, limit: SESSIONS_LIMIT });
-    return list.map((s) => ({
-      sessionId: s.sessionId,
-      title: s.customTitle ?? s.summary,
-      lastModified: s.lastModified,
-      gitBranch: s.gitBranch,
-      open: open.has(s.sessionId) || undefined,
-      size: s.fileSize,
-    }));
+    // Read past the latest: a folder's automations can fill them all.
+    const list = await listSessions({ dir: this.cwd, limit: SESSIONS_SCAN });
+    const rows = await Promise.all(
+      list.map(async (s) => {
+        // A worktree's session lives under its own folder.
+        const file = transcriptFile(s.cwd ?? this.cwd, s.sessionId, this.start.env);
+        if (file) this.sessionFiles.set(s.sessionId, file);
+        return {
+          sessionId: s.sessionId,
+          title: s.customTitle ?? s.summary,
+          lastModified: s.lastModified,
+          gitBranch: s.gitBranch,
+          open: open.has(s.sessionId) || undefined,
+          size: s.fileSize,
+          auto: (file !== null && (await ranHeadless(file))) || undefined,
+        };
+      }),
+    );
+    return keptSessions(rows, SESSIONS_LIMIT);
+  }
+
+  /** A session of the last list's: the first message the user wrote in it, whole. */
+  async sessionPrompt(sessionId: string): Promise<string | null> {
+    // A session's id, never a path to read.
+    if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
+    const file =this.sessionFiles.get(sessionId) ?? transcriptFile(this.cwd, sessionId, this.start.env);
+    return file ? firstPrompt(file, promptText) : null;
   }
 
   /** /rewind: what the user wrote in the conversation, oldest first. */
@@ -2943,8 +2973,10 @@ async function history(cmd: Extract<Command, { type: "history" }>) {
   );
 }
 
-/** How many of the folder's sessions /resume lists. */
+/** How many of the folder's sessions /resume lists, and the welcome of the user's own. */
 const SESSIONS_LIMIT = 60;
+/** How many of the folder's latest sessions are read for them (100 ms for 300, measured 06/12/2026). */
+const SESSIONS_SCAN = 300;
 
 /** A past visual's page with its images in, if one was kept (`visual.ts`). */
 async function visualHtml(cmd: Extract<Command, { type: "visual_html" }>): Promise<void> {
@@ -3164,6 +3196,15 @@ async function handle(cmd: Command): Promise<void> {
     case "sessions":
     case "rewind_points":
       return answerList(cmd, chat);
+    case "session_prompt": {
+      const { chatId, requestId } = cmd;
+      try {
+        emit({ type: "session_prompt", chatId, requestId, text: await chat.sessionPrompt(cmd.sessionId) });
+      } catch (e) {
+        emit({ type: "session_prompt", chatId, requestId, text: null, error: String(e) });
+      }
+      return;
+    }
     case "relaunch": {
       const run = relaunch(chat, cmd).finally(() => relaunching.delete(cmd.chatId));
       relaunching.set(cmd.chatId, run);

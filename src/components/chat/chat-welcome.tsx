@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { History, Search } from "lucide-react";
 import type { ToastFn } from "@/components/modern/MarkdownContent";
 import type { SessionChoice } from "@/lib/chat/chatProtocol";
 import type { PickerRow } from "@/lib/chat/chatSlash";
 import { welcomeRows } from "@/lib/chat/chatStartup";
+import { usePromptPeek } from "@/lib/chat/usePromptPeek";
 import type { SlashActions } from "@/lib/chat/useSlashActions";
 
 /**
  * The folder's latest sessions, as /resume lists them (and with its guards:
- * one open in another pane can't be taken). A click resumes it in this chat.
- * Its search, top right, finds an older one at each letter typed (the
- * user's ask of 01/11/2026).
+ * one open in another pane can't be taken), an automation's left out. A
+ * click resumes it in this chat. Its search, top right, finds an older one
+ * at each letter typed (the user's ask of 01/11/2026). The list scrolls, a
+ * row hovered shows its first prompt whole (asked on 06/12/2026).
  */
 export function ChatWelcome({
   actions,
@@ -26,6 +29,9 @@ export function ChatWelcome({
   } | null>(null);
   const [query, setQuery] = useState("");
   const [resuming, setResuming] = useState<string | null>(null);
+  const { peek, popRef, enter, leave, stay } = usePromptPeek(
+    actions.firstPrompt,
+  );
 
   useEffect(() => {
     let alive = true;
@@ -39,8 +45,10 @@ export function ChatWelcome({
     };
   }, [actions]);
 
-  if (!loaded || loaded.sessions.length === 0) return null;
-  const rows = welcomeRows(loaded.sessions, query, loaded.at);
+  // None of the user's own (a folder never used, or its automations'
+  // alone): the welcome stays empty.
+  if (!loaded || loaded.sessions.every((s) => s.auto)) return null;
+  const rows = welcomeRows(loaded.sessions, query, loaded.at, Infinity);
   const resume = (row: PickerRow) => {
     if (row.disabled || resuming) return;
     setResuming(row.id);
@@ -80,21 +88,37 @@ export function ChatWelcome({
       {rows.length === 0 && (
         <div className="none">Aucune conversation ne correspond</div>
       )}
-      {rows.map((row) => (
-        <button
-          key={row.id}
-          type="button"
-          className="row"
-          disabled={!!row.disabled || resuming !== null}
-          title={row.disabled ? undefined : "Reprendre dans ce chat"}
-          onClick={() => resume(row)}
-        >
-          <span className="t">{row.title}</span>
-          <span className="m">
-            {resuming === row.id ? "Reprise…" : (row.disabled ?? row.meta)}
-          </span>
-        </button>
-      ))}
+      <div className="list">
+        {rows.map((row) => (
+          <button
+            key={row.id}
+            type="button"
+            className="row"
+            disabled={!!row.disabled || resuming !== null}
+            onClick={() => resume(row)}
+            onMouseEnter={(e) => enter(row.id, e.currentTarget)}
+            onMouseLeave={leave}
+          >
+            <span className="t">{row.title}</span>
+            <span className="m">
+              {resuming === row.id ? "Reprise…" : (row.disabled ?? row.meta)}
+            </span>
+          </button>
+        ))}
+      </div>
+      {peek &&
+        createPortal(
+          <div
+            ref={popRef}
+            className="chat-paste-pop chat-prompt-pop"
+            style={peek.at}
+            onMouseEnter={stay}
+            onMouseLeave={leave}
+          >
+            {peek.text}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

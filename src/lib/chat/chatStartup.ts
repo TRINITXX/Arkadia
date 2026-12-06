@@ -2,20 +2,28 @@ import type { SessionChoice } from "@/lib/chat/chatProtocol";
 import { sessionRows, type PickerRow } from "@/lib/chat/chatSlash";
 import type { ChatState } from "@/lib/chat/chatState";
 
-/** How many of the folder's sessions a new chat offers, or finds. */
+/** How many of the folder's sessions the iPhone's new chat offers, or finds. */
 export const WELCOME_SESSIONS = 5;
 
 /**
  * A new chat's welcome, on the desktop and the iPhone: the folder's latest
  * sessions as /resume lists them (one open elsewhere can't be taken), at
- * most `WELCOME_SESSIONS`, `query` finding an older one.
+ * most `limit`, `query` finding an older one. Never an automation's (`claude
+ * -p`): only what the user, or one of Arkadia's reminders, started (the
+ * user's ask of 06/12/2026).
  */
 export function welcomeRows(
   sessions: SessionChoice[],
   query: string,
   now: number,
+  limit = WELCOME_SESSIONS,
 ): PickerRow[] {
-  return sessionRows(sessions, query, null, now).slice(0, WELCOME_SESSIONS);
+  return sessionRows(
+    sessions.filter((s) => !s.auto),
+    query,
+    null,
+    now,
+  ).slice(0, limit);
 }
 
 /**

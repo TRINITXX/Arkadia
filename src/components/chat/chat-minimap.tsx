@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 /** A conversation shorter than this many screens needs no map. */
 const MIN_SCREENS = 2;
@@ -65,7 +65,11 @@ export const ChatMinimap = memo(function ChatMinimap({
   const settle = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(settle.current), []);
 
-  useLayoutEffect(() => {
+  // After the commit, never in its layout phase: the map comes before the
+  // column in the view, whose refs are still empty then. A view mounted on
+  // a whole conversation had no map until its next message (StrictMode's
+  // second run hid it in dev, 06/12/2026).
+  useEffect(() => {
     const scroller = scrollRef.current;
     const inner = innerRef.current;
     if (!scroller || !inner) return;
