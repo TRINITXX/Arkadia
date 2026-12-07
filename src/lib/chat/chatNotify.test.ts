@@ -140,11 +140,11 @@ describe("a turn's end", () => {
     expect(during.signals[1]).toEqual(done(true));
   });
 
-  it("counts an error, the usage limit or Claude Code gone mid-turn as an end, its opener kept", () => {
+  it("counts an error or Claude Code gone mid-turn as an end, its opener kept", () => {
     expect(
       run([
         sent(),
-        said("You've hit your limit", { error: "rate_limit" }),
+        said("Overloaded", { error: "server_error" }),
         result({ subtype: "error_during_execution", is_error: true }),
       ]).signals,
     ).toEqual([done(false)]);
@@ -166,10 +166,50 @@ describe("a turn's end", () => {
     expect(run([sent(), result({ num_turns: 0 })]).signals).toEqual([]);
   });
 
-  it("stays silent on a compaction the chat server started, failed or not", () => {
-    expect(run([result({ num_turns: 0, autoCompact: "idle" })]).signals).toEqual([]);
+  it("stays silent on the usage limit, said in the reply or in the result, the next end notifying", () => {
     expect(
-      run([result({ subtype: "error_during_execution", is_error: true, autoCompact: "turn" })]).signals,
+      run([
+        sent(),
+        toolCall,
+        said("You've hit your limit", { error: "rate_limit" }),
+        result({ subtype: "error_during_execution", is_error: true }),
+        sent(),
+        said("Fini."),
+        result(),
+      ]).signals,
+    ).toEqual([done(false)]);
+    expect(
+      run([
+        sent(),
+        result({
+          subtype: "error_during_execution",
+          is_error: true,
+          api_error_status: 429,
+        }),
+      ]).signals,
+    ).toEqual([]);
+    const crash: ChatEvent = { type: "closed", chatId: "c", error: "crash" };
+    expect(
+      run([
+        sent(),
+        said("You've hit your limit", { error: "rate_limit" }),
+        crash,
+      ]).signals,
+    ).toEqual([]);
+  });
+
+  it("stays silent on a compaction the chat server started, failed or not", () => {
+    expect(
+      run([result({ num_turns: 0, autoCompact: "idle" })]).signals,
+    ).toEqual([]);
+    expect(
+      run([
+        result({
+          subtype: "error_during_execution",
+          is_error: true,
+          autoCompact: "turn",
+        }),
+      ]).signals,
     ).toEqual([]);
   });
 });

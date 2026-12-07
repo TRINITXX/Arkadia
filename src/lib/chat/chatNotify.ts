@@ -14,9 +14,10 @@ import {
  * When a chat pane notifies, from its events alone: no hook writes for a
  * chat (`arkadia-notify.ps1` skips `ARKADIA_CHAT`). The rules of a terminal
  * pane's hook (`lib\subagent-gate.ps1`), decided with Alexis on 31/10/2026:
- * - a turn's end notifies (`done`), an error, the usage limit or Claude
- *   Code gone mid-turn included, never an end the user caused (Esc) nor a
- *   local command's answer, nor a compaction the chat server started;
+ * - a turn's end notifies (`done`), an error or Claude Code gone mid-turn
+ *   included, never an end the user caused (Esc) nor a local command's
+ *   answer, nor a compaction the chat server started, nor the usage limit
+ *   (the account switch takes it from there: Alexis, 07/12/2026);
  * - Claude waiting on the user notifies at once (`question`): a permission,
  *   AskUserQuestion, ExitPlanMode, an MCP's request, or a ❓ round in a
  *   reply of the turn, as the sheet shows it (`lastReplyRound`: after the
@@ -68,6 +69,8 @@ export interface ChatNotifyTrack {
   endText: string | null;
   /** Claude Code's « [Request interrupted by user] » in this turn. */
   interrupted: boolean;
+  /** The usage limit refused a request of this turn (`isLimitRefusal`). */
+  limited: boolean;
   /** An end kept silent for background work, no notice since. */
   silenced: boolean;
   /** The ❓ round the sheet shows waits for the user, from a turn's end
@@ -89,6 +92,7 @@ export const EMPTY_TRACK: ChatNotifyTrack = {
   roundAsked: false,
   endText: null,
   interrupted: false,
+  limited: false,
   silenced: false,
   roundPending: false,
   asks: [],
@@ -290,6 +294,18 @@ function awaited(
   return activity.tasks.length + monitors.length;
 }
 
+/**
+ * The usage limit ending the turn: Claude's reply replaced by the
+ * `rate_limit` error, or the turn's result saying it (as `chatErrors` reads
+ * it). A rejected `rate_limit_event` alone is not enough: Claude Code may
+ * still go on with another model.
+ */
+function isLimitRefusal(m: JsonObject): boolean {
+  if (m.type === "assistant") return m.error === "rate_limit";
+  if (m.type !== "result") return false;
+  return m.api_error === "rate_limit" || m.api_error_status === 429;
+}
+
 type Step = { track: ChatNotifyTrack; signal: ChatSignal | null };
 const quiet = (track: ChatNotifyTrack): Step => ({ track, signal: null });
 
@@ -311,6 +327,7 @@ function endTurn(
     turnRound: false,
     endText: null,
     interrupted: false,
+    limited: false,
     // `lastReplyRound`: the round stays until the user answers, whatever
     // later turns say (its questions may span several replies).
     roundPending: t.roundAsked && !t.replyError,
@@ -332,6 +349,8 @@ function endTurn(
       track: told,
       signal: { kind: "question", selfWoken, round: true },
     };
+  // The quota's end asks nothing: the account switch moves the chat on.
+  if (t.limited) return quiet(ended);
   if (awaited(t, activity, now) > 0) return quiet({ ...ended, silenced: true });
   if (isNoReplyText(t.endText) && !t.silenced) return quiet(ended);
   return { track: told, signal: { kind: "done", selfWoken, round: false } };
@@ -347,6 +366,7 @@ function addSdk(
   // A subagent's own messages: its turn is not Claude's.
   if (m.parent_tool_use_id) return quiet(t);
   t = takeMessages(t, m);
+  if (isLimitRefusal(m)) t = { ...t, limited: true };
   switch (m.type) {
     case "assistant":
       return quiet(addAssistant(t, m));
@@ -389,11 +409,12 @@ function step(
       return quiet(EMPTY_TRACK);
     case "closed":
       // Claude Code gone mid-turn on an error (its server too): that
-      // turn's end, Claude's own if it opened it.
+      // turn's end, Claude's own if it opened it. Not after the limit's
+      // refusal: the account switch may close it to move it.
       return {
         track: EMPTY_TRACK,
         signal:
-          t.busy && event.error
+          t.busy && event.error && !t.limited
             ? { kind: "done", selfWoken: t.opener === "self", round: false }
             : null,
       };
