@@ -20,8 +20,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -308,6 +308,9 @@ fn derive_kind(sig: &Signal) -> String {
 /// Watches the signal directory; for each dropped file, routes it to the popup.
 /// Runs on its own thread for the lifetime of the app.
 pub fn run_notify_watcher(app: AppHandle, registry: Arc<AgentRegistry>) -> notify::Result<()> {
+    // The taskbar dot's handle: the phone's replies put it out, and the
+    // phone side holds no AppHandle (`badge_seen`).
+    let _ = BADGE_APP.set(app.clone());
     let root = signal_dir();
     if !root.exists() {
         std::fs::create_dir_all(&root).ok();
@@ -620,9 +623,23 @@ fn show_signal(
         crate::remote::phone::notify(&pane_id, &kind, self_woken, &project, &tab);
     }
 
+    // News for the taskbar dot whatever the PC shows next (muted, toast busy,
+    // fullscreen, style off): only a pane whose popup is up keeps it out.
+    // Marked when this returns, not now: the pane is queued only after the
+    // chime, and another pane's refresh meanwhile would flash the dot. The
+    // epoch, read before the focus test, drops the mark if Alexis comes back
+    // in between (`BadgeState::mark`).
+    let epoch = BADGE.lock().epoch();
+    let foreground = main_is_foreground(app);
+    let _badge = MarkBadgeOnDrop {
+        pane: pane_id.clone(),
+        away: !foreground,
+        epoch,
+    };
+
     let queue = app.state::<PopupQueue>();
     let already_told = queue.told_while_away.lock().contains(&pane_id);
-    if mute_self_woken(self_woken, main_is_foreground(app), already_told) {
+    if mute_self_woken(self_woken, foreground, already_told) {
         log_line(&format!(
             "pane {pane_id} restarted on its own and already notified while away — silent"
         ));
@@ -1244,6 +1261,8 @@ fn sync_popups(app: &AppHandle) {
         }
     }
     log_line(&format!("sync_popups: {} window(s)", items.len()));
+    // A popup came or went: its pane's news is on screen, or no longer.
+    refresh_badge();
 }
 
 fn emit_state(app: &AppHandle) {
@@ -1287,12 +1306,198 @@ fn close_all_popups(app: &AppHandle, keep_toast: bool) {
     }
 }
 
+/// Panes with news since Alexis left Arkadia, for the green dot on its
+/// taskbar icon: a finish or a question that came while Arkadia was not in
+/// front, until he answers that pane (from the phone or a popup) or comes
+/// back to Arkadia.
+#[derive(Default)]
+struct BadgeState {
+    marked: HashSet<String>,
+    /// Bumped each time he comes back (`clear`).
+    epoch: u64,
+}
+
+impl BadgeState {
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// A pane's signal landed. Only news since he left counts: one that
+    /// lands while Arkadia is in front marks nothing, nor one he came back
+    /// on since `epoch` was read (the focus test said away, too late).
+    fn mark(&mut self, pane: &str, away: bool, epoch: u64) {
+        if away && epoch == self.epoch {
+            self.marked.insert(pane.to_string());
+        }
+    }
+
+    /// He answered the pane. Whether it was marked.
+    fn seen(&mut self, pane: &str) -> bool {
+        self.marked.remove(pane)
+    }
+
+    /// He is back in Arkadia: he sees every pane.
+    fn clear(&mut self) {
+        self.marked.clear();
+        self.epoch += 1;
+    }
+
+    /// Marked panes with no popup on screen (`shown`, the queued panes): a
+    /// popup up already tells its pane, one closed with ✕ or never shown
+    /// (toast busy, fullscreen, style off) leaves it to the dot.
+    fn waiting(&self, shown: &HashSet<String>) -> usize {
+        self.marked.iter().filter(|p| !shown.contains(*p)).count()
+    }
+
+    #[cfg(test)]
+    fn lit(&self, shown: &HashSet<String>) -> bool {
+        self.waiting(shown) > 0
+    }
+}
+
+static BADGE: LazyLock<parking_lot::Mutex<BadgeState>> = LazyLock::new(Default::default);
+/// Set when the signal watcher starts (daily app and Lab alike). Unset in
+/// tests: the dot is then never drawn.
+static BADGE_APP: OnceLock<AppHandle> = OnceLock::new();
+/// Whether the dot is on the taskbar now. Read and written on the main
+/// thread only (`apply_badge`). A restart of explorer.exe or a rebuilt
+/// `main` drops the overlay while this stays true: the dot comes back at
+/// the next off and on.
+static BADGE_LIT: AtomicBool = AtomicBool::new(false);
+
+/// Alexis wrote to `pane` (the phone, a mirror popup, a key in Arkadia) or
+/// opened it from its popup: its news is read, the dot goes out unless
+/// another pane still waits.
+pub fn badge_seen(pane: &str) {
+    if BADGE.lock().seen(pane) {
+        refresh_badge();
+    }
+}
+
+/// Marks `show_signal`'s pane and re-decides the dot on its every way out.
+struct MarkBadgeOnDrop {
+    pane: String,
+    away: bool,
+    epoch: u64,
+}
+
+impl Drop for MarkBadgeOnDrop {
+    fn drop(&mut self) {
+        BADGE.lock().mark(&self.pane, self.away, self.epoch);
+        refresh_badge();
+    }
+}
+
+/// Re-decides the dot on the main thread. Signal threads, the phone and the
+/// focus event all ask: each run reads the state as it stands then, so the
+/// last one leaves the dot right whatever order they came in.
+#[cfg(not(test))]
+fn refresh_badge() {
+    let Some(app) = BADGE_APP.get() else {
+        return;
+    };
+    let main_app = app.clone();
+    let _ = app.run_on_main_thread(move || apply_badge(&main_app));
+}
+
+/// Test builds draw nothing. The phone's tests reach `badge_seen`, and
+/// linking Tauri's main-thread dispatch into the test binary imports
+/// `TaskDialogIndirect`, which the manifest-less binary cannot resolve
+/// (STATUS_ENTRYPOINT_NOT_FOUND before any test runs).
+#[cfg(test)]
+fn refresh_badge() {}
+
+/// Puts the dot on or off when its state changed. Without `main` (the
+/// watchdog rebuilds it), the next refresh tries again.
+#[cfg_attr(test, allow(dead_code))]
+fn apply_badge(app: &AppHandle) {
+    let shown: HashSet<String> = app
+        .state::<PopupQueue>()
+        .items
+        .lock()
+        .iter()
+        .map(|i| i.pane_id.clone())
+        .collect();
+    let waiting = BADGE.lock().waiting(&shown);
+    let lit = waiting > 0;
+    if BADGE_LIT.load(Ordering::Acquire) == lit {
+        return;
+    }
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Err(e) = set_badge_icon(&main, lit) {
+        log_line(&format!("taskbar badge not set: {e}"));
+        return;
+    }
+    BADGE_LIT.store(lit, Ordering::Release);
+    if lit {
+        log_line(&format!("taskbar badge on ({waiting} pane(s) waiting)"));
+    } else {
+        log_line("taskbar badge off");
+    }
+}
+
+/// The dot as `main`'s overlay icon, sized for its screen (16 px at 100 %).
+#[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
+fn set_badge_icon(main: &WebviewWindow, lit: bool) -> tauri::Result<()> {
+    if !lit {
+        return main.set_overlay_icon(None);
+    }
+    let scale = main.scale_factor().unwrap_or(1.0);
+    let size = ((16.0 * scale).round() as u32).max(16);
+    let dot = tauri::image::Image::new_owned(badge_dot_rgba(size), size, size);
+    main.set_overlay_icon(Some(dot))
+}
+
+#[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))]
+fn set_badge_icon(_main: &WebviewWindow, _lit: bool) -> tauri::Result<()> {
+    Ok(())
+}
+
+/// The dot's pixels (RGBA, `size`×`size`): a disc filling the square, the
+/// green of a pane's « question » ring inside a ring of the dark taskbar's
+/// colour, which parts it from the white logo. Its edge is anti-aliased
+/// (alpha by pixel coverage), outside it is transparent.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn badge_dot_rgba(size: u32) -> Vec<u8> {
+    const GREEN: [u8; 3] = [0x34, 0xd3, 0x99];
+    const RING: [u8; 3] = [0x1f, 0x1f, 0x1f];
+    let side = size as f64;
+    let radius = side / 2.0;
+    let ring = side * 1.5 / 16.0;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f64 + 0.5 - radius;
+            let dy = y as f64 + 0.5 - radius;
+            let dist = (dx * dx + dy * dy).sqrt();
+            // Coverage over a one-pixel ramp across each edge.
+            let alpha = (radius - dist + 0.5).clamp(0.0, 1.0);
+            let green = (radius - ring - dist + 0.5).clamp(0.0, 1.0);
+            let channel =
+                |i: usize| (RING[i] as f64 + (GREEN[i] as f64 - RING[i] as f64) * green).round();
+            rgba.extend_from_slice(&[
+                channel(0) as u8,
+                channel(1) as u8,
+                channel(2) as u8,
+                (alpha * 255.0).round() as u8,
+            ]);
+        }
+    }
+    rgba
+}
+
 /// The user is back in Arkadia (main window or an artifact focused): the next
 /// notification of any pane rings again — see `mute_self_woken` — on the PC
-/// and on the phone.
+/// and on the phone. He sees every pane: the taskbar dot goes out.
 pub fn user_is_back(app: &AppHandle) {
     app.state::<PopupQueue>().told_while_away.lock().clear();
     crate::remote::phone::FOLLOW.forget_told();
+    BADGE.lock().clear();
+    refresh_badge();
 }
 
 /// Dismiss every notification and clear the queue. Called when Arkadia's main
@@ -1483,6 +1688,9 @@ pub fn popup_open_in_main(pane_id: String, app: AppHandle, queue: State<'_, Popu
         let _ = main.set_focus();
         let _ = main.emit("focus-pane", pane_id.clone());
     }
+    // Opened: its popup leaving must not light the dot before the focus
+    // event clears it.
+    badge_seen(&pane_id);
     queue.items.lock().retain(|i| i.pane_id != pane_id);
     if let Some(w) = app.get_webview_window(&popup_label(&pane_id)) {
         let _ = w.close();
@@ -1492,6 +1700,7 @@ pub fn popup_open_in_main(pane_id: String, app: AppHandle, queue: State<'_, Popu
 
 #[cfg(test)]
 mod tests {
+    use super::{badge_dot_rgba, BadgeState};
     use super::{cascade_xy, chat_self_woken, mirror_lift, told_kind, NOTIF_W, POPUP_H, POPUP_W};
     use super::{
         chime_allowed, compact_for, mute_self_woken, note_told, signal_folder,
@@ -1500,6 +1709,82 @@ mod tests {
     };
     use std::collections::HashSet;
     use std::time::Duration;
+
+    fn panes(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|p| p.to_string()).collect()
+    }
+
+    /// Only news since Alexis left Arkadia lights the taskbar dot.
+    #[test]
+    fn a_signal_while_away_lights_the_dot_but_not_one_while_in_front() {
+        let mut badge = BadgeState::default();
+        badge.mark("front", false, badge.epoch());
+        assert!(!badge.lit(&panes(&[])));
+        badge.mark("away", true, badge.epoch());
+        assert!(badge.lit(&panes(&[])));
+    }
+
+    /// Alexis came back between the focus test and the mark: no dot while
+    /// he looks at Arkadia.
+    #[test]
+    fn coming_back_before_the_mark_cancels_it() {
+        let mut badge = BadgeState::default();
+        let epoch = badge.epoch();
+        badge.clear();
+        badge.mark("a", true, epoch);
+        assert!(!badge.lit(&panes(&[])));
+    }
+
+    /// A popup on screen already tells its pane; one closed with ✕ or never
+    /// shown leaves it to the dot.
+    #[test]
+    fn a_pane_whose_popup_is_up_does_not_light_the_dot() {
+        let mut badge = BadgeState::default();
+        badge.mark("a", true, badge.epoch());
+        assert!(!badge.lit(&panes(&["a"])));
+        badge.mark("b", true, badge.epoch());
+        assert!(badge.lit(&panes(&["a"])));
+        assert_eq!(badge.waiting(&panes(&["a"])), 1);
+    }
+
+    /// A reply from the phone or a popup puts out that pane only.
+    #[test]
+    fn a_reply_puts_its_pane_out_and_leaves_the_others() {
+        let mut badge = BadgeState::default();
+        badge.mark("a", true, badge.epoch());
+        badge.mark("b", true, badge.epoch());
+        assert!(badge.seen("a"));
+        assert!(!badge.seen("a"), "already out");
+        assert!(badge.lit(&panes(&[])));
+        assert!(badge.seen("b"));
+        assert!(!badge.lit(&panes(&[])));
+    }
+
+    #[test]
+    fn coming_back_to_arkadia_puts_every_pane_out() {
+        let mut badge = BadgeState::default();
+        badge.mark("a", true, badge.epoch());
+        badge.mark("b", true, badge.epoch());
+        badge.clear();
+        assert!(!badge.lit(&panes(&[])));
+    }
+
+    /// Green inside, the dark ring at the edge, transparent past the disc.
+    #[test]
+    fn the_dot_is_a_green_disc_in_a_dark_ring() {
+        assert_eq!(badge_dot_rgba(16).len(), 16 * 16 * 4);
+        let size = 32;
+        let dot = badge_dot_rgba(size);
+        assert_eq!(dot.len(), (size * size * 4) as usize);
+        let pixel = |x: u32, y: u32| {
+            let i = ((y * size + x) * 4) as usize;
+            [dot[i], dot[i + 1], dot[i + 2], dot[i + 3]]
+        };
+        assert_eq!(pixel(16, 16), [0x34, 0xd3, 0x99, 255]);
+        assert_eq!(pixel(0, 0)[3], 0);
+        // One pixel in from the top edge, on the middle column: the ring.
+        assert_eq!(pixel(16, 1), [0x1f, 0x1f, 0x1f, 255]);
+    }
 
     /// Arkadia shows a chat's toast and a terminal's mirror popup at once,
     /// both bottom-right: the mirror cascade rises above the toast.

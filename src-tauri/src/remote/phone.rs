@@ -44,8 +44,10 @@ struct Inner {
 }
 
 impl PhoneFollow {
-    /// The phone sent the pane a key or a tap.
+    /// The phone sent the pane a key or a tap: an answer, the taskbar dot
+    /// goes out for it (`popup::badge_seen`).
     pub fn phone_input(&self, pane: &str) {
+        crate::popup::badge_seen(pane);
         let mut inner = self.inner.lock();
         inner.told.remove(pane);
         inner.followed.insert(pane.to_string());
@@ -53,6 +55,7 @@ impl PhoneFollow {
 
     /// The phone had the desktop act on the pane (a prompt or toolbar button).
     pub fn phone_action(&self, pane: &str, now: Instant) {
+        crate::popup::badge_seen(pane);
         let mut inner = self.inner.lock();
         inner.acted.insert(pane.to_string(), now);
         inner.told.remove(pane);
@@ -60,8 +63,10 @@ impl PhoneFollow {
     }
 
     /// Something was written to the pane from the desktop: Alexis typing, or
-    /// the desktop running a button the phone pressed a moment ago.
+    /// the desktop running a button the phone pressed a moment ago. Either
+    /// answers the pane (a reply typed in its mirror popup comes this way).
     pub fn desktop_input(&self, pane: &str, now: Instant) {
+        crate::popup::badge_seen(pane);
         let mut inner = self.inner.lock();
         let by_phone = inner
             .acted
