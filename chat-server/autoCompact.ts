@@ -1,11 +1,11 @@
 // When the chat server compacts a session itself (`Chat.compactIfDue`),
 // sending `/compact` as if typed. Claude Code refuses a plugin's compaction
 // in an SDK session (« $.session.compact: not available in a headless (-p /
-// SDK) session », checked 05/11/2026), so the `cache-compact` mod does
-// nothing in a chat; and a chat puts its Claude Code to sleep (30 min)
-// before Claude Code's own idle compaction (~54 min) could start. Pure.
+// SDK) session », checked 05/11/2026), so no mod can do it in a chat; and a
+// chat puts its Claude Code to sleep (30 min) before Claude Code's own idle
+// compaction (~54 min) could start. Pure.
 
-/** Past this at a turn's end, the conversation is compacted: the `cache-compact` mod's threshold (500 k until 06/12/2026, Alexis). */
+/** Past this at a turn's end, the conversation is compacted (500 k until 06/12/2026, Alexis). */
 export const TURN_COMPACT_MIN_TOKENS = 400_000;
 
 /** A turn's end waits this long: a message queued then starts the next turn instead. */
