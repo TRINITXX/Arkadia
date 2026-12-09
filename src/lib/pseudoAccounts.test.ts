@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ANTIGRAVITY_ACCOUNT_ID,
+  isAntigravityAccount,
   isLocalModel,
   isPseudoAccount,
   LOCAL_ACCOUNT_ID,
@@ -7,15 +9,19 @@ import {
 } from "@/lib/pseudoAccounts";
 
 describe("pseudoAccountKind", () => {
-  it("knows the API credits and the local model, never a subscription", () => {
+  it("knows credits, local and antigravity, never a subscription", () => {
     expect(pseudoAccountKind("api")).toBe("credits");
     expect(pseudoAccountKind(LOCAL_ACCOUNT_ID)).toBe("local");
+    expect(pseudoAccountKind(ANTIGRAVITY_ACCOUNT_ID)).toBe("antigravity");
     expect(pseudoAccountKind("main")).toBeNull();
     expect(pseudoAccountKind("1e37cada")).toBeNull();
     expect(pseudoAccountKind(undefined)).toBeNull();
     expect(isPseudoAccount("local")).toBe(true);
     expect(isPseudoAccount("api")).toBe(true);
+    expect(isPseudoAccount("antigravity")).toBe(true);
     expect(isPseudoAccount(undefined)).toBe(false);
+    expect(isAntigravityAccount("antigravity")).toBe(true);
+    expect(isAntigravityAccount("local")).toBe(false);
   });
 });
 

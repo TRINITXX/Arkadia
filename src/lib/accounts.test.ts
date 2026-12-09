@@ -11,6 +11,7 @@ import {
   newTabAccounts,
   paneRunAccount,
   planAutoSwitch,
+  claudeChatAccount,
   startedChatAccount,
   subscriptionAccount,
   tabAccountMarks,
@@ -137,6 +138,15 @@ describe("startedChatAccount", () => {
     expect(startedChatAccount(undefined)).toBeUndefined();
     // A terminal never runs on the local model: its session stays on main.
     expect(startedChatAccount("local")).toBeUndefined();
+  });
+});
+
+describe("claudeChatAccount", () => {
+  it("starts a Claude chat on main when new tabs are on Antigravity", () => {
+    expect(claudeChatAccount("antigravity")).toBe("main");
+    expect(claudeChatAccount("local")).toBe("local");
+    expect(claudeChatAccount("b2")).toBe("b2");
+    expect(claudeChatAccount(undefined)).toBeUndefined();
   });
 });
 

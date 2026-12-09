@@ -72,12 +72,94 @@ import {
   setupCreditsPreview,
 } from "@/chat-preview-credits";
 import {
+  ANTIGRAVITY_ACCOUNT_ID,
+  ANTIGRAVITY_COLOR,
+  ANTIGRAVITY_LABEL,
+} from "@/lib/pseudoAccounts";
+import { modelChoices } from "@/lib/chat/chatSdkSettings";
+import {
   LOCAL_VARIANT,
   onLocal,
   PREVIEW_LOCAL,
   setupLocalPreview,
   useLocalHoldPreview,
 } from "@/chat-preview-local";
+
+const ANTIGRAVITY_VARIANT =
+  new URLSearchParams(window.location.search).get("antigravity") === "1";
+
+const PREVIEW_ANTIGRAVITY = {
+  id: ANTIGRAVITY_ACCOUNT_ID,
+  label: ANTIGRAVITY_LABEL,
+  color: ANTIGRAVITY_COLOR,
+};
+
+const ANTIGRAVITY_PREVIEW_MODELS = modelChoices([
+  {
+    provider: "antigravity",
+    value: "gemini-4-neon",
+    resolvedModel: "gemini-4-neon",
+    displayName: "Gemini 4 Neon",
+    supportedEffortLevels: ["low", "medium", "high", "xhigh"],
+    supportsFastMode: false,
+  },
+  {
+    provider: "antigravity",
+    value: "gemini-4-carbon",
+    resolvedModel: "gemini-4-carbon",
+    displayName: "Gemini 4 Carbon",
+    supportedEffortLevels: ["low", "medium", "high"],
+    supportsFastMode: false,
+  },
+  {
+    provider: "antigravity",
+    value: "gemini-4-hydrogen",
+    resolvedModel: "gemini-4-hydrogen",
+    displayName: "Gemini 4 Hydrogen",
+    supportedEffortLevels: ["low", "medium", "high", "xhigh"],
+    supportsFastMode: false,
+  },
+  {
+    provider: "antigravity",
+    value: "gemini-pro-orchestrator-neon",
+    resolvedModel: "gemini-pro-orchestrator-neon",
+    displayName: "Orchestrator (Neon)",
+    supportedEffortLevels: [],
+    supportsFastMode: false,
+  },
+  {
+    provider: "antigravity",
+    value: "claude-opus-5-5",
+    resolvedModel: "claude-opus-5-5",
+    displayName: "Claude Opus 5.5",
+    supportedEffortLevels: ["low", "medium", "high"],
+    supportsFastMode: false,
+  },
+  {
+    provider: "antigravity",
+    value: "claude-sonnet-5-5",
+    resolvedModel: "claude-sonnet-5-5",
+    displayName: "Claude Sonnet 5.5",
+    supportedEffortLevels: ["low", "medium", "high"],
+    supportsFastMode: false,
+  },
+]);
+
+const onAntigravity = (s: ChatState): ChatState =>
+  ANTIGRAVITY_VARIANT
+    ? {
+        ...s,
+        model: "gemini-4-neon",
+        mode: "auto",
+        limits: {},
+        sdk: {
+          ...s.sdk,
+          models: ANTIGRAVITY_PREVIEW_MODELS,
+          effort: "xhigh",
+          fastMode: null,
+        },
+      }
+    : s;
 
 /**
  * Dev-only page (`/chat-preview.html?s=<scenario>`): the chat view fed with
@@ -778,26 +860,28 @@ const name = params.get("s") ?? "tools";
 const PREVIEW_DICTATION =
   "Refais la vue lecture pour qu'elle garde la place du lecteur quand un message arrive.";
 const nowSeconds = Math.round(Date.now() / 1000);
-// `&credits=pill`: on the API credits, no quotas; `&local=…`: on the local model.
-const state = onLocal(
-  onCredits({
-    ...(SCENARIOS[name] ?? SCENARIOS.tools)(),
-    title: "Refonte de la vue lecture",
-    gitBranch: "master-lab",
-    // The status line's figures: the recorded resets are long past.
-    context: { percentage: 45.2 },
-    limits: {
-      fiveHour: { utilization: 0.37, resetsAt: nowSeconds + 135 * 60 + 30 },
-      sevenDay: { utilization: 0.12, resetsAt: nowSeconds + 4 * 86_400 },
-      models: [
-        {
-          model: "Fable",
-          utilization: 0.33,
-          resetsAt: nowSeconds + 4 * 86_400,
-        },
-      ],
-    },
-  }),
+// `&credits=pill`: on the API credits; `&local=…`: local model; `&antigravity=1`: Antigravity.
+const state = onAntigravity(
+  onLocal(
+    onCredits({
+      ...(SCENARIOS[name] ?? SCENARIOS.tools)(),
+      title: "Refonte de la vue lecture",
+      gitBranch: "master-lab",
+      // The status line's figures: the recorded resets are long past.
+      context: { percentage: 45.2 },
+      limits: {
+        fiveHour: { utilization: 0.37, resetsAt: nowSeconds + 135 * 60 + 30 },
+        sevenDay: { utilization: 0.12, resetsAt: nowSeconds + 4 * 86_400 },
+        models: [
+          {
+            model: "Fable",
+            utilization: 0.33,
+            resetsAt: nowSeconds + 4 * 86_400,
+          },
+        ],
+      },
+    }),
+  ),
 );
 
 /** The accounts of the user's screenshot of 12/11/2026 (`&accounts=1`). */
@@ -841,15 +925,23 @@ publishAccountQuota(PREVIEW_ACCOUNTS, {
 setupCreditsPreview();
 // `&local=…`: the local model's state (`chat-preview-local`).
 setupLocalPreview();
-/** « Comptes » and the chip: new tabs on the local model with `&local=…`. */
-const PREVIEW_ACCOUNTS_STATE = LOCAL_VARIANT
+/** « Comptes » and the chip: new tabs on local or Antigravity in preview. */
+const PREVIEW_ACCOUNTS_STATE = ANTIGRAVITY_VARIANT
   ? {
-      current: PREVIEW_LOCAL.id,
+      current: PREVIEW_ANTIGRAVITY.id,
       max: 5,
       accounts: PREVIEW_ACCOUNTS,
       local: PREVIEW_LOCAL,
+      antigravity: PREVIEW_ANTIGRAVITY,
     }
-  : { current: "main", max: 5, accounts: PREVIEW_ACCOUNTS };
+  : LOCAL_VARIANT
+    ? {
+        current: PREVIEW_LOCAL.id,
+        max: 5,
+        accounts: PREVIEW_ACCOUNTS,
+        local: PREVIEW_LOCAL,
+      }
+    : { current: "main", max: 5, accounts: PREVIEW_ACCOUNTS };
 
 function Preview() {
   const [chat, setChat] = useState<ChatState>(state);
@@ -967,15 +1059,22 @@ function Preview() {
           />
         </div>
       )}
-      {params.get("accounts") === "1" && LOCAL_VARIANT && (
-        <div style={{ position: "fixed", right: 16, top: 12, zIndex: 30 }}>
-          <AccountChip state={PREVIEW_ACCOUNTS_STATE} onSelect={() => {}} />
-        </div>
-      )}
+      {params.get("accounts") === "1" &&
+        (LOCAL_VARIANT || ANTIGRAVITY_VARIANT) && (
+          <div style={{ position: "fixed", right: 16, top: 12, zIndex: 30 }}>
+            <AccountChip state={PREVIEW_ACCOUNTS_STATE} onSelect={() => {}} />
+          </div>
+        )}
       <ChatView
         key={mount}
         paneId="preview"
-        accountId={LOCAL_VARIANT ? PREVIEW_LOCAL.id : PREVIEW_ACCOUNT_ID}
+        accountId={
+          ANTIGRAVITY_VARIANT
+            ? PREVIEW_ANTIGRAVITY.id
+            : LOCAL_VARIANT
+              ? PREVIEW_LOCAL.id
+              : PREVIEW_ACCOUNT_ID
+        }
         state={chat}
         agents={{}}
         cwd={"C:\\Users\\TRINITX\\Desktop\\Claude Desktop\\Arkadia-lab"}

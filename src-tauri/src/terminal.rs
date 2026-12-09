@@ -220,9 +220,26 @@ pub struct BellPayload {
     pub session_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenChatRequest {
+    account: String,
+    continue_session: bool,
+    resume: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct OpenChatPayload {
+    pub session_id: String,
+    pub account: String,
+    #[serde(rename = "continue")]
+    pub continue_session: bool,
+    pub resume: Option<String>,
+}
+
 pub struct ParseOutput {
     pub cwds: Vec<String>,
     pub bell_count: u32,
+    open_chats: Vec<OpenChatRequest>,
 }
 
 /// Streaming parser that detects OSC 7 (cwd reporting) sequences.
@@ -250,6 +267,7 @@ impl OscParser {
         let mut output = ParseOutput {
             cwds: Vec::new(),
             bell_count: 0,
+            open_chats: Vec::new(),
         };
         for &b in bytes {
             match self.state {
@@ -272,6 +290,8 @@ impl OscParser {
                     if b == 0x07 {
                         if let Some(cwd) = parse_osc7(&self.buffer) {
                             output.cwds.push(cwd);
+                        } else if let Some(req) = parse_osc_open_chat(&self.buffer) {
+                            output.open_chats.push(req);
                         }
                         self.state = OscState::Normal;
                     } else if b == 0x1B {
@@ -284,6 +304,8 @@ impl OscParser {
                     if b == b'\\' {
                         if let Some(cwd) = parse_osc7(&self.buffer) {
                             output.cwds.push(cwd);
+                        } else if let Some(req) = parse_osc_open_chat(&self.buffer) {
+                            output.open_chats.push(req);
                         }
                         self.state = OscState::Normal;
                     } else {
@@ -318,6 +340,49 @@ fn parse_osc7(buffer: &[u8]) -> Option<String> {
     Some(p.replace('/', "\\"))
 }
 
+fn is_session_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// Parses `OSC 7777;open-chat;local[;continue|;resume=<uuid>]` emitted by
+/// shell aliases (`qwen`, `qwenr`, `ccl`, `cclr`) to switch this terminal pane
+/// into Arkadia's chat view on the local model. Any program can print these
+/// bytes (`cat`, an ssh log): only what the aliases send passes, never a real
+/// account nor `api` (REVIEW.md « Chat sur un pseudo-compte »).
+fn parse_osc_open_chat(buffer: &[u8]) -> Option<OpenChatRequest> {
+    let s = std::str::from_utf8(buffer).ok()?;
+    let rest = s.strip_prefix("7777;open-chat;")?;
+    let mut parts = rest.split(';');
+    let account = parts.next()?.trim();
+    if account != "local" {
+        return None;
+    }
+    let mut continue_session = false;
+    let mut resume = None;
+    for part in parts {
+        if part == "continue" {
+            continue_session = true;
+        } else if let Some(id) = part.strip_prefix("resume=") {
+            if is_session_uuid(id) {
+                resume = Some(id.to_string());
+            } else {
+                return None;
+            }
+        } else if !part.is_empty() {
+            return None;
+        }
+    }
+    Some(OpenChatRequest {
+        account: account.to_string(),
+        continue_session,
+        resume,
+    })
+}
+
 const PWSH_INIT_SCRIPT: &str = "\
 $global:__arkadia_orig_prompt = $function:prompt
 function global:prompt {
@@ -328,6 +393,25 @@ function global:prompt {
   [Console]::Out.Flush()
   & $global:__arkadia_orig_prompt
 }
+function global:__arkadia_open_chat {
+  param([string]$Account, [string[]]$Extra)
+  $e = [char]27
+  $b = [char]7
+  $c = (Get-Location).Path
+  [Console]::Out.Write(\"$e]7;file://localhost/$c$b\")
+  $suffix = ''
+  for ($i = 0; $i -lt $Extra.Count; $i++) {
+    $a = $Extra[$i]
+    if ($a -eq '-c' -or $a -eq '--continue') { $suffix = ';continue' }
+    elseif ($a -eq '--resume' -and ($i + 1) -lt $Extra.Count) { $suffix = \";resume=$($Extra[$i + 1])\"; $i++ }
+  }
+  [Console]::Out.Write(\"$e]7777;open-chat;$Account$suffix$b\")
+  [Console]::Out.Flush()
+}
+function global:qwen { __arkadia_open_chat 'local' $args }
+function global:qwenr { __arkadia_open_chat 'local' (@('--continue') + $args) }
+function global:ccl { __arkadia_open_chat 'local' $args }
+function global:cclr { __arkadia_open_chat 'local' (@('--continue') + $args) }
 $initCwd = (Get-Location).Path
 $initEsc = [char]27
 $initBel = [char]7
@@ -535,6 +619,17 @@ pub fn spawn_terminal(
                             "terminal-bell",
                             BellPayload {
                                 session_id: reader_session_id.clone(),
+                            },
+                        );
+                    }
+                    for req in parsed.open_chats {
+                        let _ = reader_app.emit(
+                            "terminal-open-chat",
+                            OpenChatPayload {
+                                session_id: reader_session_id.clone(),
+                                account: req.account,
+                                continue_session: req.continue_session,
+                                resume: req.resume,
                             },
                         );
                     }
@@ -1429,4 +1524,65 @@ pub fn scroll_to_bottom(
     session.scroll_offset.store(0, Ordering::Release);
     emit_render(&app, &session_id, &session.term, &session.scroll_offset);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc_open_chat_parses_allowed_accounts_and_rejects_junk() {
+        let mut parser = OscParser::new();
+        let out = parser.feed(b"\x1b]7777;open-chat;local\x07");
+        assert_eq!(
+            out.open_chats,
+            vec![OpenChatRequest {
+                account: "local".into(),
+                continue_session: false,
+                resume: None,
+            }]
+        );
+
+        let out = parser.feed(b"\x1b]7777;open-chat;local;continue\x1b\\");
+        assert_eq!(
+            out.open_chats,
+            vec![OpenChatRequest {
+                account: "local".into(),
+                continue_session: true,
+                resume: None,
+            }]
+        );
+
+        let id = "0f3a2b1c-1111-2222-3333-444455556666";
+        let seq = format!("\x1b]7777;open-chat;local;resume={id}\x07");
+        let out = parser.feed(seq.as_bytes());
+        assert_eq!(
+            out.open_chats,
+            vec![OpenChatRequest {
+                account: "local".into(),
+                continue_session: false,
+                resume: Some(id.into()),
+            }]
+        );
+
+        assert!(parser.feed(b"\x1b]7777;open-chat;unknown\x07").open_chats.is_empty());
+        assert!(parser.feed(b"\x1b]7777;open-chat;local;resume=bad\x07").open_chats.is_empty());
+    }
+
+    #[test]
+    fn osc_open_chat_refuses_accounts_the_aliases_never_send() {
+        // Bytes printed by any program (cat, ssh log) must never open a
+        // chat on a real account, `api` or Antigravity.
+        let mut parser = OscParser::new();
+        let id = "0f3a2b1c-1111-2222-3333-444455556666";
+        for account in ["main", "api", "antigravity", "acc-2", "LOCAL"] {
+            for suffix in [String::new(), ";continue".into(), format!(";resume={id}")] {
+                let seq = format!("\x1b]7777;open-chat;{account}{suffix}\x07");
+                assert!(
+                    parser.feed(seq.as_bytes()).open_chats.is_empty(),
+                    "{account}{suffix} opened a chat"
+                );
+            }
+        }
+    }
 }

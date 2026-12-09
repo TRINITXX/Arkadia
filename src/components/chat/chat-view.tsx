@@ -37,11 +37,12 @@ import {
 } from "@/components/chat/chat-composer";
 import { useAccountLabel } from "@/lib/accountQuota";
 import {
+  ANTIGRAVITY_MODES,
   isPseudoAccount,
   LOCAL_MODEL,
   pseudoAccountKind,
 } from "@/lib/pseudoAccounts";
-import type { ModelChoice } from "@/lib/chat/chatSdkSettings";
+import { sessionChoice, type ModelChoice } from "@/lib/chat/chatSdkSettings";
 import {
   keepChoiceIn,
   lastChoiceIn,
@@ -765,7 +766,9 @@ function ChatViewBody({
   // local model), only to free the account it goes back to (none to keep
   // there otherwise).
   const onPseudoNow = isPseudoAccount(accountId);
-  const local = pseudoAccountKind(accountId) === "local";
+  const pseudoKind = pseudoAccountKind(accountId);
+  const local = pseudoKind === "local";
+  const antigravity = pseudoKind === "antigravity";
   const keptLabel = useAccountLabel(onPseudoNow ? keepAccount : accountId);
   const keepLock: KeepLock | null =
     onKeepAccount && (!onPseudoNow || keepAccount)
@@ -788,6 +791,8 @@ function ChatViewBody({
         onModel={onModel}
         onEffort={sdkActions?.setEffort}
         only={local ? LOCAL_CHOICE : undefined}
+        modes={antigravity ? ANTIGRAVITY_MODES : undefined}
+        rawModels={antigravity}
       />
       <ChatStatusBar
         state={state}
@@ -878,6 +883,7 @@ function ChatViewBody({
         working={state.working}
         holding={holding}
         mode={state.mode}
+        modes={antigravity ? ANTIGRAVITY_MODES : undefined}
         slash={{
           commands: state.commands,
           names: state.slashCommands,
@@ -964,8 +970,8 @@ function ChatViewBody({
 
   const view = (
     <div
-      // A local chat's spinners take the local model's colour.
-      className={`chat-root${local ? " local" : ""}`}
+      // Local and Antigravity spinners take their own account colour.
+      className={`chat-root${local ? " local" : antigravity ? " antigravity" : ""}`}
       ref={rootRef}
       onMouseDown={onActivate}
       onWheel={onRootWheel}
@@ -998,7 +1004,11 @@ function ChatViewBody({
         <div className="chat-col chat-scroll-inner" ref={innerRef}>
           <div className="chat-title">{state.title ?? folderOf(cwd)}</div>
           <div className="chat-meta">
-            {[modelLabel(state.model), folderOf(cwd)]
+            {[
+              sessionChoice(state.sdk.models, state.model)?.label ??
+                modelLabel(state.model),
+              folderOf(cwd),
+            ]
               .filter(Boolean)
               .join(" · ")}
           </div>

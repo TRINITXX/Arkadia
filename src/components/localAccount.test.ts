@@ -40,7 +40,7 @@ const LIMITS = {
 };
 
 describe("ChatStatusBar on the local model", () => {
-  it("shows « LOCAL | Flash-Next » where the quota rings were", () => {
+  it("shows the Qwen badge where the quota rings were", () => {
     const host = render(
       createElement(ChatStatusBar, {
         state: { ...EMPTY_CHAT, limits: LIMITS },
@@ -48,8 +48,8 @@ describe("ChatStatusBar on the local model", () => {
       }),
     );
     const badge = host.querySelector(".chat-local-badge");
-    expect(badge?.querySelector(".tag")?.textContent).toBe("LOCAL");
-    expect(badge?.textContent).toBe("LOCALFlash-Next");
+    expect(badge?.querySelector("img")).not.toBeNull();
+    expect(badge?.textContent).toBe("Flash-Next");
     expect(host.textContent).not.toContain("Session");
   });
 
@@ -97,8 +97,11 @@ describe("AccountChip with new tabs on the local model", () => {
     const rows = [...document.body.querySelectorAll(".fixed button")];
     expect(rows.map((r) => r.textContent)).toEqual([
       expect.stringContaining("1 Perso"),
-      "LLocal (Flash-Next)prêt",
+      "Local (Flash-Next)prêt",
     ]);
+    expect(
+      rows[1]?.querySelector('img[alt="Local (Flash-Next)"]'),
+    ).not.toBeNull();
   });
 });
 

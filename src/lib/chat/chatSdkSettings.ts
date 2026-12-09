@@ -143,6 +143,9 @@ export function modelChoices(raw: unknown[]): ModelChoice[] {
   });
   // No list, no addition: the menu keeps its fallback.
   if (named.length === 0) return named;
+  // External backends (Antigravity) send their own model catalog: never inject
+  // unlisted Claude models into it.
+  if (rows.some((r) => str(r.provider) === "antigravity")) return named;
   const families = new Set(named.map((c) => familyVersion(c.model)?.family));
   return [
     ...named,

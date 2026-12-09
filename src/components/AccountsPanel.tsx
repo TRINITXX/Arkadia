@@ -6,6 +6,7 @@ import {
   ACCOUNT_COLORS,
   MAIN_ACCOUNT_ID,
   accountTooltip,
+  currentAntigravity,
   currentLocal,
   formatIn,
   formatReset,
@@ -15,6 +16,7 @@ import {
 } from "@/lib/accounts";
 import { useModelQuota } from "@/lib/accountQuota";
 import { refreshCredits, showsCreditsCard, useCredits } from "@/lib/credits";
+import { AntigravityCard } from "./antigravity-card";
 import { CreditsCard } from "./credits-card";
 import { LocalModelCard } from "./local-model-card";
 
@@ -62,7 +64,9 @@ export function AccountsPanel({
   const popoverRef = useRef<HTMLDivElement>(null);
   const open = anchor !== null;
   const current =
-    state.accounts.find((a) => a.id === state.current) ?? currentLocal(state);
+    state.accounts.find((a) => a.id === state.current) ??
+    currentLocal(state) ??
+    currentAntigravity(state);
   const credits = useCredits();
   // Countdown clock: set on opening, then ticks while the popover is up.
   const [now, setNow] = useState(() => Date.now());
@@ -176,6 +180,16 @@ export function AccountsPanel({
                   current={state.current === state.local.id}
                   onSelect={() => {
                     if (state.local) onSelect(state.local.id);
+                    setAnchor(null);
+                  }}
+                />
+              )}
+              {state.antigravity && (
+                <AntigravityCard
+                  antigravity={state.antigravity}
+                  current={state.current === state.antigravity.id}
+                  onSelect={() => {
+                    if (state.antigravity) onSelect(state.antigravity.id);
                     setAnchor(null);
                   }}
                 />

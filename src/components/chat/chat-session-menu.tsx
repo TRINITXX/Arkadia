@@ -62,6 +62,8 @@ export function ChatSessionMenu({
   onModel,
   onEffort,
   only,
+  modes = MODE_CYCLE,
+  rawModels = false,
 }: {
   mode: string | null;
   model: string | null;
@@ -72,24 +74,32 @@ export function ChatSessionMenu({
   onEffort?: (effort: EffortLevel) => void;
   /** The one model its account runs (the local model): no other offered. */
   only?: ModelChoice;
+  /** Modes offered in this menu (Antigravity omits `bypassPermissions`). */
+  modes?: readonly PermissionMode[];
+  /** Keep the server's model list as-is without Claude fallback or shared cache. */
+  rawModels?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  // A local session's list is no subscription's: never kept for the others.
+  // Only subscription Claude lists go to the shared model memory.
   useEffect(() => {
-    if (!only) rememberModels(sdk.models);
-  }, [sdk.models, only]);
-  // A chat asleep since it opened has no list of its own: the last one
-  // Claude Code gave.
+    if (!only && !rawModels) rememberModels(sdk.models);
+  }, [sdk.models, only, rawModels]);
+  // A Claude chat asleep since it opened has no list of its own: the last one
+  // Claude Code gave. An external backend (`rawModels`) keeps its own list.
   const known = useMemo(
-    () => (sdk.models.length > 0 ? sdk.models : rememberedModels()),
-    [sdk.models],
+    () =>
+      sdk.models.length > 0 ? sdk.models : rawModels ? [] : rememberedModels(),
+    [sdk.models, rawModels],
   );
-  const all = known.length > 0 ? known : FALLBACK;
-  // The menu lists the latest of each family; the button still names an
-  // older model the session runs.
+  const all = useMemo(
+    () => (known.length > 0 ? known : rawModels ? [] : FALLBACK),
+    [known, rawModels],
+  );
+  // Claude's menu keeps the latest of each family; external backends preserve
+  // the catalog order their server sent.
   const models = useMemo(
-    () => (only ? [only] : latestModels(all)),
-    [all, only],
+    () => (only ? [only] : rawModels ? all : latestModels(all)),
+    [all, only, rawModels],
   );
   const current = useMemo(
     () => only ?? sessionChoice(all, model),
@@ -155,7 +165,7 @@ export function ChatSessionMenu({
           )}
           <h6>Mode</h6>
           <div className="chat-session-modes">
-            {MODE_CYCLE.map((m) => {
+            {modes.map((m) => {
               const Icon = MODE_ICONS[m] ?? Zap;
               return (
                 <button

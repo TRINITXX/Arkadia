@@ -22,6 +22,8 @@ use crate::popup::log_line;
 
 /// Arkadia runs from its repo's build folder: the server sits beside it.
 const SERVER_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../chat-server/server.ts");
+/// Antigravity ACP chat server (`agy acp`), beside `server.ts`.
+const ANTIGRAVITY_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../chat-server/antigravity.ts");
 
 /// After the first chat server: the chats restored at launch start first.
 const UPDATE_DELAY: Duration = Duration::from_secs(120);
@@ -169,16 +171,20 @@ enum Launch {
     /// The local model (`local_model::ACCOUNT`): the main config dir too,
     /// and the server on this PC instead of Anthropic's.
     Local(Box<crate::local_model::Config>),
+    /// Google Antigravity (`antigravity::ACCOUNT`): drives `agy acp` via
+    /// `chat-server/antigravity.ts`, never Claude Code.
+    Antigravity(PathBuf),
 }
 
 /// The credits' server alone gets the key; a subscription account never
 /// does, a key on disk or not. Read here, at the server's start only, as
-/// the local model's config.
+/// the local model's config and the `agy` binary path.
 fn launch_for(
     account: &str,
     key: impl FnOnce() -> Option<String>,
     config_dir: impl FnOnce() -> Option<PathBuf>,
     local: impl FnOnce() -> Result<crate::local_model::Config, String>,
+    antigravity: impl FnOnce() -> Result<PathBuf, String>,
 ) -> Result<Launch, String> {
     if account == crate::credits::ACCOUNT {
         return key()
@@ -188,13 +194,20 @@ fn launch_for(
     if account == crate::local_model::ACCOUNT {
         return local().map(|config| Launch::Local(Box::new(config)));
     }
+    if account == crate::antigravity::ACCOUNT {
+        return antigravity().map(Launch::Antigravity);
+    }
     Ok(Launch::Subscription(config_dir()))
 }
 
 /// The server's process: its account key, and the env of its [`Launch`].
 fn server_command(account: &str, launch: &Launch) -> Command {
     let mut cmd = Command::new("node");
-    cmd.arg(SERVER_SCRIPT)
+    let script = match launch {
+        Launch::Antigravity(_) => ANTIGRAVITY_SCRIPT,
+        _ => SERVER_SCRIPT,
+    };
+    cmd.arg(script)
         // Its own account key: a visual's check names it, so a reloaded page
         // sends its report back here (`chatCommandFor`).
         .env("ARKADIA_CHAT_ACCOUNT", account)
@@ -224,19 +237,28 @@ fn server_command(account: &str, launch: &Launch) -> Command {
             crate::credits::scrub(&mut cmd);
             cmd.envs(crate::local_model::claude_env(config));
         }
+        Launch::Antigravity(bin) => {
+            cmd.env_remove("CLAUDE_CONFIG_DIR")
+                .env("ARKADIA_AGY_BIN", bin);
+            // Antigravity never gets the Claude credits key.
+            crate::credits::scrub(&mut cmd);
+        }
     }
     cmd
 }
 
 /// Starts the account's server.
 fn spawn_server(app: &AppHandle, account_id: Option<&str>) -> Result<Server, String> {
-    keep_claude_current();
     let account = account_key(account_id);
+    if account != crate::antigravity::ACCOUNT {
+        keep_claude_current();
+    }
     let launch = launch_for(
         &account,
         crate::credits::api_key,
         || crate::accounts::prepare_launch(account_id),
         crate::local_model::config,
+        crate::antigravity::binary,
     )?;
     let mut cmd = server_command(&account, &launch);
     #[cfg(windows)]
@@ -418,12 +440,16 @@ mod tests {
         .map_err(|e| e.to_string())
     }
 
+    fn agy_bin() -> Result<PathBuf, String> {
+        Ok(PathBuf::from("C:/agy/bin/agy.exe"))
+    }
+
     #[test]
     fn only_the_credits_server_gets_the_api_key() {
         let key = || Some("sk-ant-test".to_string());
         let dir = || Some(PathBuf::from("C:/acc"));
         for account in ["main", "1e37cada"] {
-            let launch = launch_for(account, key, dir, local_config).unwrap();
+            let launch = launch_for(account, key, dir, local_config, agy_bin).unwrap();
             let cmd = server_command(account, &launch);
             // Removed, even when Arkadia itself inherited one.
             assert_eq!(env_of(&cmd, crate::credits::KEY_VAR), Some(None), "{account}");
@@ -431,7 +457,7 @@ mod tests {
             // Anthropic's servers, not the local one.
             assert_eq!(env_of(&cmd, "ANTHROPIC_BASE_URL"), None, "{account}");
         }
-        let launch = launch_for(crate::credits::ACCOUNT, key, dir, local_config).unwrap();
+        let launch = launch_for(crate::credits::ACCOUNT, key, dir, local_config, agy_bin).unwrap();
         let cmd = server_command(crate::credits::ACCOUNT, &launch);
         assert_eq!(env_of(&cmd, crate::credits::KEY_VAR), Some(Some("sk-ant-test".into())));
         // The main config dir: its sessions are every account's.
@@ -443,7 +469,7 @@ mod tests {
         // Never on its command line.
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("sk-ant")));
         // No key on disk: the credits' server does not start.
-        assert!(launch_for(crate::credits::ACCOUNT, || None, dir, local_config).is_err());
+        assert!(launch_for(crate::credits::ACCOUNT, || None, dir, local_config, agy_bin).is_err());
     }
 
     #[test]
@@ -451,7 +477,7 @@ mod tests {
         let key = || Some("sk-ant-test".to_string());
         let dir = || Some(PathBuf::from("C:/acc"));
         let account = crate::local_model::ACCOUNT;
-        let launch = launch_for(account, key, dir, local_config).unwrap();
+        let launch = launch_for(account, key, dir, local_config, agy_bin).unwrap();
         let cmd = server_command(account, &launch);
         // The main config dir: its skills, memories and sessions.
         assert_eq!(env_of(&cmd, "CLAUDE_CONFIG_DIR"), Some(None));
@@ -478,7 +504,24 @@ mod tests {
         assert_eq!(env_of(&cmd, "ARKADIA_CHAT_ACCOUNT"), Some(Some("local".into())));
         // No usable `local-model.json`: no local server.
         let missing = || Err("Mode local indisponible : pas de local-model.json".to_string());
-        assert!(launch_for(account, key, dir, missing).is_err());
+        assert!(launch_for(account, key, dir, missing, agy_bin).is_err());
+    }
+
+    #[test]
+    fn the_antigravity_server_runs_its_own_script_without_claude_keys() {
+        let key = || Some("sk-ant-test".to_string());
+        let dir = || Some(PathBuf::from("C:/acc"));
+        let account = crate::antigravity::ACCOUNT;
+        let launch = launch_for(account, key, dir, local_config, agy_bin).unwrap();
+        let cmd = server_command(account, &launch);
+        assert!(cmd.get_args().any(|a| a.to_string_lossy().ends_with("antigravity.ts")));
+        assert_eq!(env_of(&cmd, "CLAUDE_CONFIG_DIR"), Some(None));
+        assert_eq!(env_of(&cmd, crate::credits::KEY_VAR), Some(None));
+        assert_eq!(env_of(&cmd, "ANTHROPIC_BASE_URL"), None);
+        assert_eq!(env_of(&cmd, "ARKADIA_CHAT_ACCOUNT"), Some(Some("antigravity".into())));
+        assert_eq!(env_of(&cmd, "ARKADIA_AGY_BIN"), Some(Some("C:/agy/bin/agy.exe".into())));
+        let missing = || Err("Antigravity introuvable".to_string());
+        assert!(launch_for(account, key, dir, local_config, missing).is_err());
     }
 
     #[test]
@@ -486,6 +529,10 @@ mod tests {
         assert!(
             std::path::Path::new(SERVER_SCRIPT).is_file(),
             "{SERVER_SCRIPT}"
+        );
+        assert!(
+            std::path::Path::new(ANTIGRAVITY_SCRIPT).is_file(),
+            "{ANTIGRAVITY_SCRIPT}"
         );
     }
 }

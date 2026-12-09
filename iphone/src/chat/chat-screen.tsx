@@ -239,9 +239,11 @@ export function ChatScreen({ snapshot, project, tab, pane }: ChatScreenProps) {
           >
             Messages seuls
           </Stack.Toolbar.MenuAction>
-          <Stack.Toolbar.MenuAction icon="terminal" onPress={toTerminal}>
-            Passer en terminal
-          </Stack.Toolbar.MenuAction>
+          {pane.pseudo !== "antigravity" && (
+            <Stack.Toolbar.MenuAction icon="terminal" onPress={toTerminal}>
+              Passer en terminal
+            </Stack.Toolbar.MenuAction>
+          )}
           <Stack.Toolbar.Menu inline title={project.name}>
             <Stack.Toolbar.MenuAction icon="plus" onPress={() => void newTab()}>
               Nouvel onglet
@@ -306,6 +308,7 @@ export function ChatScreen({ snapshot, project, tab, pane }: ChatScreenProps) {
             bottomInset={insets.bottom}
             cover={cover}
             keep={pane.keep}
+            antigravity={pane.pseudo === "antigravity"}
           />
         </View>
         {cover === "round" && <View style={{ height: insets.bottom }} />}

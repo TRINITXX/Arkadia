@@ -17,7 +17,12 @@ import { AccountChip } from "@/components/AccountChip";
 import { useAccounts } from "@/lib/useAccounts";
 import { useCreditsPoll } from "@/lib/credits";
 import { useLocalModelFeed } from "@/lib/localModel";
-import { isPseudoAccount } from "@/lib/pseudoAccounts";
+import {
+  ANTIGRAVITY_ACCOUNT_ID,
+  isAntigravityAccount,
+  isPseudoAccount,
+  LOCAL_ACCOUNT_ID,
+} from "@/lib/pseudoAccounts";
 import { publishAccountQuota } from "@/lib/accountQuota";
 import {
   isModelLimit,
@@ -28,6 +33,7 @@ import {
 import {
   MAIN_ACCOUNT_ID,
   accountBlocks,
+  claudeChatAccount,
   claudePanesToSwitch,
   formatReset,
   newTabAccounts,
@@ -199,9 +205,11 @@ import { useChatNotify } from "@/lib/chat/useChatNotify";
 import { useVisualProbe } from "@/lib/chat/useVisualProbe";
 import { dropPathsInChat } from "@/lib/chat/chatDrop";
 import {
+  antigravityChatForCommand,
   chatBusyReason,
   chatForCommand,
   chatLabelOf,
+  localChatForCommand,
   paneChatTitle,
   restoredLaunch,
   usePaneChats,
@@ -1681,13 +1689,15 @@ export function App() {
         activate,
       );
       if (!spawned) return null;
-      // The pane's shell stays under the chat, for a later switch.
-      if (chat)
+      // Resuming a Claude Code session from the Sessions overlay must never
+      // route to Antigravity (its session IDs are incompatible).
+      if (chat) {
         chat.start(
           spawned.paneId,
           { cwd: session.cwd, resume: session.id },
-          spawned.chatAccount,
+          claudeChatAccount(spawned.chatAccount),
         );
+      }
       if (activate) setActiveProjectId(project.id);
       // The project is where the user is about to work: surface it in the
       // sidebar's "Active" list now, not on the first keystroke.
@@ -2673,6 +2683,21 @@ export function App() {
     closePaneRef.current = closePane;
   }, [closePane]);
 
+  const startChatRef = useRef(startChat);
+  useEffect(() => {
+    startChatRef.current = startChat;
+  }, [startChat]);
+  // The open-chat listener below is subscribed once: it reads the projects
+  // here, for a pane whose shell has not reported its folder yet.
+  const projectsRef = useRef(projects);
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+  // Panes where a terminal-only client (the old web page) had the toolbar
+  // type a local-model alias (`qwen`, …), until when: the alias's open-chat
+  // request is dropped there, that client cannot show a chat.
+  const shellOnlyAliasRef = useRef(new Map<string, number>());
+
   useEffect(() => {
     const disposers = [
       subscribeStable<RenderPayload>(listen, "terminal-render", (payload) => {
@@ -2740,6 +2765,58 @@ export function App() {
         setBellTabs((prev) =>
           prev[tabId] ? prev : { ...prev, [tabId]: true },
         );
+      }),
+      subscribeStable<{
+        session_id: string;
+        account: string;
+        continue?: boolean;
+        resume?: string | null;
+      }>(listen, "terminal-open-chat", (payload) => {
+        const paneId = payload.session_id;
+        const shellOnlyUntil = shellOnlyAliasRef.current.get(paneId);
+        if (shellOnlyUntil !== undefined) {
+          shellOnlyAliasRef.current.delete(paneId);
+          if (Date.now() < shellOnlyUntil) return;
+        }
+        // Only the local-model aliases send it (Rust parses no other
+        // account); any program can print it, so never next to a Claude
+        // running in the pane (REVIEW.md « Bascule chat / terminal »).
+        if (payload.account !== LOCAL_ACCOUNT_ID) return;
+        const tab = tabsRef.current.find((t) => t.panes[paneId]);
+        const pane = tab?.panes[paneId];
+        if (!pane || pane.chat || stateFromTitle(pane.title) !== null) return;
+        const cwd =
+          pane.cwd ??
+          projectsRef.current.find((p) => p.id === tab.projectId)?.path;
+        if (!cwd) return;
+        const chat: PaneChat = {
+          cwd,
+          ...(payload.continue ? { continue: true } : {}),
+          ...(payload.resume ? { resume: payload.resume } : {}),
+        };
+        const resume = payload.resume;
+        const chats = chatResumeRef.current;
+        if (!resume || !chats) {
+          startChatRef.current(paneId, chat, payload.account);
+          return;
+        }
+        // Never two Claude Code on one session (`paneHolding`, as resumeSession).
+        void chats
+          .holding(resume)
+          .then((held) => {
+            if (held) {
+              chats.reveal(held);
+              pushToastRef.current(
+                "info",
+                "Conversation déjà ouverte : voici son onglet",
+              );
+              return;
+            }
+            startChatRef.current(paneId, chat, payload.account);
+          })
+          .catch(() => {
+            // Unknown holder: the pane stays a shell rather than risk two Claude Code.
+          });
       }),
       subscribeStable<PaneBackgroundPayload>(
         listen,
@@ -2833,9 +2910,10 @@ export function App() {
         surface();
         return false;
       }
-      // The chat on the account picked for new tabs, the local model maybe;
-      // its terminal underneath on a subscription (`newTabAccounts`).
-      const { chatAccount } = spawned;
+      // The chat on the account picked for new tabs, the local model maybe,
+      // never Antigravity (a reminder runs on Claude); its terminal
+      // underneath on a subscription (`newTabAccounts`).
+      const chatAccount = claudeChatAccount(spawned.chatAccount);
       const paneAccount =
         chatAccount === MAIN_ACCOUNT_ID ? undefined : chatAccount;
       const chat: PaneChat = { cwd: project.path };
@@ -3438,17 +3516,38 @@ export function App() {
          *  without it. */
         chatAccount?: string,
       ) => {
-        // Claude opens as a chat rather than in the terminal, for a client
-        // that shows chats (the iPhone app since 02/11/2026).
+        // Claude or Antigravity toolbar commands open as a chat rather than
+        // typing into the terminal, for clients that support chats.
         const pane = tabsRef.current.map((t) => t.panes[paneId]).find(Boolean);
-        const chat =
+        const cwd = pane?.cwd ?? project.path;
+        const agyChat =
           remote && !remote.chat
             ? null
-            : chatForCommand(button.command, pane?.cwd ?? project.path);
-        if (chat) {
-          startChat(paneId, chat, chatAccount);
+            : antigravityChatForCommand(button.command, cwd);
+        if (agyChat) {
+          startChat(paneId, agyChat, ANTIGRAVITY_ACCOUNT_ID);
           return;
         }
+        const localChat =
+          remote && !remote.chat
+            ? null
+            : localChatForCommand(button.command, cwd);
+        if (localChat) {
+          startChat(paneId, localChat, LOCAL_ACCOUNT_ID);
+          return;
+        }
+        const chat =
+          remote && !remote.chat ? null : chatForCommand(button.command, cwd);
+        if (chat) {
+          // A Claude command (ccd, ccdr, `claude --resume`) runs on Claude,
+          // never on Antigravity picked for new tabs.
+          startChat(paneId, chat, claudeChatAccount(chatAccount));
+          return;
+        }
+        // Typed for a terminal-only client: the alias's open-chat request
+        // must leave the pane a shell (`shellOnlyAliasRef`).
+        if (remote && !remote.chat && localChatForCommand(button.command, cwd))
+          shellOnlyAliasRef.current.set(paneId, Date.now() + 10_000);
         try {
           const text = button.command + "\r";
           const bytes = Array.from(new TextEncoder().encode(text));
@@ -3802,7 +3901,11 @@ export function App() {
   const projectMenuHideTabId = projectMenu?.hideTabId;
   const menuClaudePane =
     menuTab &&
-    Object.values(menuTab.panes).find((p) => stateFromTitle(p.title) !== null);
+    Object.values(menuTab.panes).find(
+      (p) =>
+        !(p.chat && isAntigravityAccount(p.accountId)) &&
+        stateFromTitle(p.title) !== null,
+    );
 
   return (
     <div
@@ -3917,7 +4020,9 @@ export function App() {
               sidepanelBadge={<RemindersDot />}
               accountChip={
                 accounts.state &&
-                (accounts.state.accounts.length > 1 || accounts.state.local) ? (
+                (accounts.state.accounts.length > 1 ||
+                  accounts.state.local ||
+                  accounts.state.antigravity) ? (
                   <AccountChip
                     state={accounts.state}
                     onSelect={(id) => void accounts.setCurrent(id)}
@@ -3925,7 +4030,11 @@ export function App() {
                 ) : null
               }
               paneMode={
-                activeModePane ? (
+                activeModePane &&
+                !(
+                  activeModePane.chat &&
+                  isAntigravityAccount(activeModePane.accountId)
+                ) ? (
                   <ChatModeToggle
                     mode={activeModePane.chat ? "chat" : "terminal"}
                     busy={chatHandlers.switching.has(activeModePane.id)}

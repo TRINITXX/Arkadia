@@ -1,7 +1,11 @@
 import serifItalic from "@/components/chat/fonts/instrument-serif-italic.woff2?url";
 import serifRegular from "@/components/chat/fonts/instrument-serif-regular.woff2?url";
 import { CHAT_TOKENS as T } from "@/lib/chat/chatTheme";
-import { LOCAL_COLOR, LOCAL_INK } from "@/lib/pseudoAccounts";
+import {
+  ANTIGRAVITY_COLOR,
+  LOCAL_COLOR,
+  LOCAL_INK,
+} from "@/lib/pseudoAccounts";
 
 /**
  * The chat view's look ("Colonne calme", mockup A of 30/10/2026): a centred
@@ -748,16 +752,22 @@ button.chat-visual-ver:hover { color: var(--chat-ink); }
 /* A chat on the API credits: their pill where the quota rings were (the user's pick A of 13/11/2026). */
 .chat-status > .chat-credits-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 999px; border: 1px solid rgba(52,211,153,.35); background: rgba(52,211,153,.08); color: #6ee7b7; }
 .chat-credits-pill b { color: #d1fae5; font-weight: 600; }
-/* A chat on the local model (the user's pick C « citron étiquette » of 05/12/2026): its two-part tag where the quota rings were, its spinners in its colour, a note above the input while the model is slow or failed. */
-.chat-status > .chat-local-badge { display: inline-flex; align-items: center; gap: 0; height: 20px; padding: 0; border-radius: 4px; overflow: hidden; border: 1px solid rgba(163,230,53,.55); white-space: nowrap; }
-.chat-local-badge .tag, .chat-local-go .tag { display: inline-flex; align-items: center; height: 100%; padding: 0 6px; background: ${LOCAL_COLOR}; color: ${LOCAL_INK}; font-size: 9.5px; font-style: normal; font-weight: 700; letter-spacing: .06em; }
-.chat-local-badge > span { padding: 0 7px; color: #d9f99d; }
+/* A chat on the local model: Qwen logo badge where the quota rings were, spinners in its colour, note above the input while slow or failed. */
+.chat-status > .chat-local-badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px 0 5px; border-radius: 4px; border: 1px solid rgba(97,92,237,.45); background: rgba(97,92,237,.1); white-space: nowrap; }
+.chat-local-badge img { width: 13px; height: 13px; display: block; flex-shrink: 0; }
+.chat-local-go .tag { display: inline-flex; align-items: center; height: 100%; padding: 0 6px; background: ${LOCAL_COLOR}; color: ${LOCAL_INK}; font-size: 9.5px; font-style: normal; font-weight: 700; letter-spacing: .06em; }
+.chat-local-badge > span { color: #c7d2fe; font-weight: 500; }
 /* The limit banner's « Continuer avec Flash-Next », in place of the credits: a plain button with the tag. */
 .chat-local-go { gap: 8px; }
 .chat-local-go:hover { border-color: rgba(163,230,53,.55); }
 .chat-local-go .tag { height: 16px; border-radius: 3px; }
 .chat-local-go b { color: #d9f99d; font-weight: 600; }
 .chat-root.local .chat-live .spin { border-top-color: ${LOCAL_COLOR}; }
+/* A chat on Antigravity: official logo badge where the Claude quota rings were, matching spinner. */
+.chat-status > .chat-antigravity-badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px 0 5px; border-radius: 4px; border: 1px solid rgba(56,189,248,.4); background: rgba(56,189,248,.08); white-space: nowrap; }
+.chat-antigravity-badge img { width: 13px; height: 13px; display: block; flex-shrink: 0; }
+.chat-antigravity-badge > span { color: #bae6fd; font-weight: 500; }
+.chat-root.antigravity .chat-live .spin { border-top-color: ${ANTIGRAVITY_COLOR}; }
 .chat-local-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; padding: 8px 10px 8px 14px; border: 1px solid rgba(163,230,53,.3); border-radius: 14px; background: #1b1d21; font-size: 13px; color: #e4e4e7; }
 .chat-local-note > .lucide { width: 15px; height: 15px; color: ${LOCAL_COLOR}; flex-shrink: 0; }
 .chat-local-note > span { flex: 1; min-width: 200px; }

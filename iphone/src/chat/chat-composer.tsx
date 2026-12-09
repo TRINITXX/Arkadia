@@ -35,6 +35,7 @@ import { phoneSlashMenu, slashIntent, slashPick } from "@/lib/chat/phoneSlash";
 import { useChatSuggestion } from "@/lib/chat/useChatSuggestion";
 import { useWakeOnInput } from "@/lib/chat/useWakeOnInput";
 import type { RemoteButton } from "@/lib/remoteSnapshot";
+import { ANTIGRAVITY_MODES } from "@/lib/pseudoAccounts";
 import { C, T } from "~/chat/chat-theme";
 import { foldNextRound } from "~/chat/asks/round-store";
 import type { ComposerCover } from "~/chat/asks/use-asks-cover";
@@ -71,6 +72,7 @@ export function ChatComposer({
   bottomInset,
   cover,
   keep,
+  antigravity = false,
 }: {
   chatId: string;
   state: ChatState;
@@ -88,6 +90,8 @@ export function ChatComposer({
    * account at the usage limit. Undefined: no lock shown.
    */
   keep?: boolean;
+  /** Antigravity chat: raw model list & 4 modes without `bypassPermissions`. */
+  antigravity?: boolean;
 }) {
   const covered = cover !== null;
   // Under a request: the chips' row alone, as the desktop's status row.
@@ -224,7 +228,9 @@ export function ChatComposer({
   });
   // A value picked in its list ticks, as the chip that opened it.
   const pickModel = () => {
-    const rows = latestModels(state.sdk.models);
+    const rows = antigravity
+      ? state.sdk.models
+      : latestModels(state.sdk.models);
     if (rows.length === 0) return showFailure("Modèles pas encore connus.");
     sheet(
       "Modèle",
@@ -242,13 +248,14 @@ export function ChatComposer({
       tick();
       void actions.setEffort(efforts[i]);
     });
+  const modeList = antigravity ? ANTIGRAVITY_MODES : MODE_CYCLE;
   const pickMode = () =>
     sheet(
       "Mode",
-      MODE_CYCLE.map((m) => modeLabel(m)),
+      modeList.map((m) => modeLabel(m)),
       (i) => {
         tick();
-        void actions.setMode(MODE_CYCLE[i] as PermissionMode);
+        void actions.setMode(modeList[i] as PermissionMode);
       },
     );
   const chip = (open: () => void) => () => {
@@ -434,7 +441,7 @@ export function ChatComposer({
               hitSlop={6}
             >
               <Text style={styles.chipText}>
-                {modelLabel(model?.model ?? state.model)}
+                {model?.label ?? modelLabel(state.model)}
               </Text>
               <SymbolView name="chevron.up" size={10} tintColor={C.mute} />
             </Pressable>

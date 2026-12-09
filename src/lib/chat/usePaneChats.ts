@@ -18,7 +18,7 @@ import {
   startedChatAccount,
   subscriptionAccount,
 } from "@/lib/accounts";
-import { isPseudoAccount } from "@/lib/pseudoAccounts";
+import { isAntigravityAccount, isPseudoAccount } from "@/lib/pseudoAccounts";
 import { folderOf } from "@/lib/chat/chatLabels";
 import {
   dropLiveChat,
@@ -58,6 +58,47 @@ export function chatForCommand(command: string, cwd: string): PaneChat | null {
   const resume = /--resume\s+([0-9a-f-]{36})/.exec(trimmed)?.[1];
   if (resume) return { cwd, resume };
   if (/^ccdr\b/.test(trimmed) || /\s(--continue|-c)(\s|$)/.test(trimmed)) {
+    return { cwd, continue: true };
+  }
+  return { cwd };
+}
+
+/**
+ * A toolbar command that starts Antigravity (`agy`, `agy --continue` / `-c`,
+ * `agy --resume <uuid>`): opens the chat view directly on the `antigravity`
+ * account. Subcommands like `agy usage` or `agy update` stay in the terminal.
+ */
+export function antigravityChatForCommand(
+  command: string,
+  cwd: string,
+): PaneChat | null {
+  const trimmed = command.trim();
+  if (trimmed === "agy") return { cwd };
+  if (!/^agy\s+-/.test(trimmed)) return null;
+  const resume = /--resume\s+([0-9a-f-]{36})/.exec(trimmed)?.[1];
+  if (resume) return { cwd, resume };
+  if (/\s(--continue|-c)(\s|$)/.test(trimmed)) {
+    return { cwd, continue: true };
+  }
+  return { cwd };
+}
+
+/**
+ * A toolbar command that starts the local Qwen model in Claude Code chat
+ * (`qwen`, `qwenr`, `ccl`, `cclr`): opens the chat view directly on `local`.
+ */
+export function localChatForCommand(
+  command: string,
+  cwd: string,
+): PaneChat | null {
+  const trimmed = command.trim();
+  if (!/^(qwen|qwenr|ccl|cclr)(\s|$)/.test(trimmed)) return null;
+  const resume = /--resume\s+([0-9a-f-]{36})/.exec(trimmed)?.[1];
+  if (resume) return { cwd, resume };
+  if (
+    /^(qwenr|cclr)\b/.test(trimmed) ||
+    /\s(--continue|-c)(\s|$)/.test(trimmed)
+  ) {
     return { cwd, continue: true };
   }
   return { cwd };
@@ -388,6 +429,12 @@ export function usePaneChats({
   /** Chat → terminal: the chat ends, the pane's shell resumes its session. */
   const toTerminal = useCallback(
     async (pane: PaneState, chat: PaneChat): Promise<Refusal | null> => {
+      if (isAntigravityAccount(pane.accountId)) {
+        return {
+          tone: "info",
+          text: "Un chat Antigravity ne peut pas passer en terminal Claude.",
+        };
+      }
       const busy = chatBusyReason(
         chatActivity(pane.id),
         chatReplaying(pane.id),

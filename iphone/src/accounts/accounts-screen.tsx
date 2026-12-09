@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Alert,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -67,6 +68,36 @@ export function AccountsScreen() {
                 now={now}
               />
             ))}
+            {state.antigravity && (
+              <Pressable
+                onPress={() => {
+                  if (state.current === state.antigravity?.id) return;
+                  tick();
+                  void run({
+                    kind: "setAccount",
+                    accountId: state.antigravity!.id,
+                  });
+                }}
+                style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+              >
+                {state.accounts.length > 0 && <View style={styles.separator} />}
+                <Image
+                  source={require("../../assets/antigravity.png")}
+                  style={styles.logo}
+                />
+                <View style={styles.body}>
+                  <Text style={styles.label} numberOfLines={1}>
+                    {state.antigravity.label}
+                  </Text>
+                  <Text style={styles.sub} numberOfLines={1}>
+                    Google Antigravity (ACP)
+                  </Text>
+                </View>
+                {state.current === state.antigravity.id && (
+                  <SymbolView name="checkmark" size={14} tintColor="#ffffff" />
+                )}
+              </Pressable>
+            )}
           </View>
           <Text style={styles.sectionTitle}>Limite atteinte</Text>
           <View style={styles.group}>
@@ -204,8 +235,10 @@ const styles = StyleSheet.create({
     backgroundColor: "#38383a",
   },
   dot: { width: 10, height: 10, borderRadius: 5 },
+  logo: { width: 16, height: 16, resizeMode: "contain" },
   body: { flex: 1, gap: 6 },
   label: { flex: 1, color: "#ffffff", fontSize: 16, fontWeight: "500" },
+  sub: { color: "#8e8e93", fontSize: 12 },
   barRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   barName: { width: 34, color: "#8e8e93", fontSize: 11.5 },
   track: {

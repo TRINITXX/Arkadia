@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import {
   accountTooltip,
+  currentAntigravity,
   currentLocal,
   formatPct,
   type AccountsState,
@@ -36,8 +37,9 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const current = state.accounts.find((a) => a.id === state.current);
-  // New tabs on the local model: never in `accounts`, still the chip's.
+  // New tabs on a pseudo-account: never in `accounts`, still the chip's.
   const local = currentLocal(state);
+  const antigravity = currentAntigravity(state);
   const model = useLocalModel();
 
   useEffect(() => {
@@ -58,8 +60,13 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
     };
   }, [open]);
 
-  const shown = current ?? local;
+  const shown = current ?? local ?? antigravity;
   if (!shown) return null;
+  const shownTooltip = current
+    ? accountTooltip(current)
+    : local
+      ? localModelTooltip(local.label, model)
+      : "Google Antigravity via le protocole officiel ACP";
   return (
     <div ref={ref} className="relative mr-1 shrink-0">
       <button
@@ -69,11 +76,7 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
           const r = e.currentTarget.getBoundingClientRect();
           setAnchor({ x: r.left, y: r.bottom + 4 });
         }}
-        title={`Compte des nouveaux onglets\n${
-          current
-            ? accountTooltip(current)
-            : localModelTooltip(shown.label, model)
-        }`}
+        title={`Compte des nouveaux onglets\n${shownTooltip}`}
         className="flex h-7 items-center gap-1.5 rounded px-2 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
       >
         <AccountDot color={shown.color} label={shown.label} />
@@ -130,6 +133,30 @@ export function AccountChip({ state, onSelect }: AccountChipProps) {
                 </span>
                 <span className="max-w-[150px] truncate text-zinc-500">
                   {localModelStateLabel(model)}
+                </span>
+              </button>
+            )}
+            {state.antigravity && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (state.antigravity) onSelect(state.antigravity.id);
+                  setOpen(false);
+                }}
+                title="Google Antigravity via le protocole officiel ACP"
+                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-zinc-800 ${
+                  antigravity ? "text-zinc-100" : "text-zinc-400"
+                }`}
+              >
+                <AccountDot
+                  color={state.antigravity.color}
+                  label={state.antigravity.label}
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {state.antigravity.label}
+                </span>
+                <span className="max-w-[150px] truncate text-zinc-500">
+                  agy acp
                 </span>
               </button>
             )}

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { IDLE_CHAT, nextActivity } from "@/lib/chat/chatEvents";
 import type { ChatEvent } from "@/lib/chat/chatProtocol";
 import {
+  antigravityChatForCommand,
   chatBusyReason,
   chatForCommand,
   chatLabelOf,
   chatTitle,
   chatTurnHolds,
+  localChatForCommand,
   paneChatTitle,
   restoredChat,
   restoredLaunch,
@@ -284,6 +286,42 @@ describe("chatForCommand", () => {
     ).toEqual({ cwd: "C:/p", resume: "0f3a2b1c-1111-2222-3333-444455556666" });
     expect(chatForCommand("npm run dev", "C:/p")).toBeNull();
     expect(chatForCommand("ccu", "C:/p")).toBeNull();
+  });
+
+  it("opens Antigravity's `agy` toolbar command as a chat, leaving subcommands in the terminal", () => {
+    expect(antigravityChatForCommand("agy", "C:/p")).toEqual({ cwd: "C:/p" });
+    expect(antigravityChatForCommand("agy --continue", "C:/p")).toEqual({
+      cwd: "C:/p",
+      continue: true,
+    });
+    expect(
+      antigravityChatForCommand(
+        "agy --resume 0f3a2b1c-1111-2222-3333-444455556666",
+        "C:/p",
+      ),
+    ).toEqual({ cwd: "C:/p", resume: "0f3a2b1c-1111-2222-3333-444455556666" });
+    expect(antigravityChatForCommand("agy usage", "C:/p")).toBeNull();
+    expect(antigravityChatForCommand("agy update", "C:/p")).toBeNull();
+    expect(antigravityChatForCommand("ccd", "C:/p")).toBeNull();
+  });
+
+  it("opens local Qwen aliases as a chat on the local model", () => {
+    expect(localChatForCommand("qwen", "C:/p")).toEqual({ cwd: "C:/p" });
+    expect(localChatForCommand("qwenr", "C:/p")).toEqual({
+      cwd: "C:/p",
+      continue: true,
+    });
+    expect(localChatForCommand("ccl -c", "C:/p")).toEqual({
+      cwd: "C:/p",
+      continue: true,
+    });
+    expect(
+      localChatForCommand(
+        "qwen --resume 0f3a2b1c-1111-2222-3333-444455556666",
+        "C:/p",
+      ),
+    ).toEqual({ cwd: "C:/p", resume: "0f3a2b1c-1111-2222-3333-444455556666" });
+    expect(localChatForCommand("ccd", "C:/p")).toBeNull();
   });
 });
 

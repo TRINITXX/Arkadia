@@ -13,7 +13,11 @@ import {
   type AgentStateValue,
 } from "@/lib/agentState";
 import type { AccountMark, AccountsState } from "@/lib/accounts";
-import { isPseudoAccount } from "@/lib/pseudoAccounts";
+import {
+  isPseudoAccount,
+  pseudoAccountKind,
+  type PseudoAccountKind,
+} from "@/lib/pseudoAccounts";
 import { collectPaneIds } from "@/lib/paneTree";
 import { paneTabTitle } from "@/lib/paneTitle";
 import type {
@@ -58,6 +62,8 @@ export interface RemotePane {
    *  Absent: no lock (a terminal, a chat on the API credits not kept, a
    *  desktop built before 26/11/2026). */
   keep?: boolean;
+  /** Pseudo-account kind for chats (`credits`, `local`, `antigravity`). */
+  pseudo?: PseudoAccountKind;
 }
 
 export interface RemoteTab {
@@ -204,6 +210,9 @@ function remoteTab(
       chat: !!tab.panes[id].chat,
       cwd: tab.panes[id].chat?.cwd,
       keep: keepLock(tab.panes[id]),
+      ...(tab.panes[id].chat && pseudoAccountKind(tab.panes[id].accountId)
+        ? { pseudo: pseudoAccountKind(tab.panes[id].accountId)! }
+        : {}),
     })),
     account: accountMarks[tab.id] ?? null,
   };

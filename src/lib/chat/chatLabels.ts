@@ -28,9 +28,13 @@ export function modeLabel(mode: string | null): string {
   return mode ? (MODE_LABELS[mode] ?? mode) : "…";
 }
 
-export function nextMode(mode: string | null): PermissionMode {
-  const i = MODE_CYCLE.indexOf((mode ?? "default") as PermissionMode);
-  return MODE_CYCLE[(i + 1) % MODE_CYCLE.length];
+export function nextMode(
+  mode: string | null,
+  cycle: readonly PermissionMode[] = MODE_CYCLE,
+): PermissionMode {
+  const list = cycle.length > 0 ? cycle : MODE_CYCLE;
+  const i = list.indexOf((mode ?? "default") as PermissionMode);
+  return list[(i + 1) % list.length];
 }
 
 /**
@@ -56,6 +60,19 @@ export function modelLabel(model: string | null): string {
   const base = model.replace(/\[.*\]$/, "");
   const known = MODELS.find((m) => m.id === base || m.alias === base);
   if (known) return known.label;
+  // Antigravity models before the server's `models` event arrives (e.g. asleep).
+  if (/^gemini-/i.test(base)) {
+    return base
+      .replace(/^gemini-pro-orchestrator(?:-(.+))?$/i, (_, s) =>
+        s
+          ? `Orchestrator (${s[0].toUpperCase()}${s.slice(1)})`
+          : "Orchestrator",
+      )
+      .replace(
+        /^gemini-([\d.]+)-([a-z]+)$/i,
+        (_, v, n) => `Gemini ${v} ${n[0].toUpperCase()}${n.slice(1)}`,
+      );
+  }
   const family = /(opus|sonnet|haiku|fable|mythos)/i.exec(base)?.[1];
   return family
     ? family[0].toUpperCase() + family.slice(1).toLowerCase()

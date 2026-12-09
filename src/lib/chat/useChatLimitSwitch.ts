@@ -41,6 +41,7 @@ import {
   CREDITS_MODEL,
 } from "@/lib/credits";
 import {
+  ANTIGRAVITY_LABEL,
   isLocalModel,
   isPseudoAccount,
   LOCAL_ACCOUNT_ID,
@@ -243,6 +244,8 @@ export function useChatLimitSwitch({
           return CREDITS_LABEL;
         case "local":
           return accountsRef.current?.local?.label ?? LOCAL_LABEL;
+        case "antigravity":
+          return accountsRef.current?.antigravity?.label ?? ANTIGRAVITY_LABEL;
         default:
           return (
             accountsRef.current?.accounts.find((a) => a.id === id)?.label ?? id
@@ -859,9 +862,9 @@ export function useChatLimitSwitch({
       const found = find(chatId);
       if (!found) return;
       const from = paneAccountId(found.pane.accountId);
-      if (!isPseudoAccount(from)) return;
-      if (pseudoAccountKind(from) === "local" && !bannerMoved.has(chatId))
-        return;
+      const fromKind = pseudoAccountKind(from);
+      if (fromKind === null || fromKind === "antigravity") return;
+      if (fromKind === "local" && !bannerMoved.has(chatId)) return;
       const activity = chatActivity(chatId);
       // A `!` command costs no credits: the move, which would kill it, waits.
       if (
@@ -902,11 +905,15 @@ export function useChatLimitSwitch({
         returning.delete(chatId);
       }
     };
-    /** The chat panes on a pseudo-account now. */
+    /** The chat panes on a Claude-compatible pseudo-account (`credits`, `local`). */
     const pseudoPanes = () =>
       (tabsRef.current ?? []).flatMap((t) =>
         Object.values(t.panes)
-          .filter((p) => p.chat && isPseudoAccount(paneAccountId(p.accountId)))
+          .filter((p) => {
+            if (!p.chat) return false;
+            const kind = pseudoAccountKind(paneAccountId(p.accountId));
+            return kind === "credits" || kind === "local";
+          })
           .map((p) => p.id),
       );
     /** The banner's marks of panes gone (closed, relaunched) dropped. */
@@ -978,12 +985,12 @@ export function useChatLimitSwitch({
       const why = creditsFailure(event.message);
       if (!hit && !why) return;
       // On the credits, the API's own refusals; never a subscription limit
-      // on a pseudo-account (it would block it). The local model has
-      // neither: its failures are its own (`ChatLocalLine`).
+      // on a pseudo-account (it would block it). Local and Antigravity have
+      // neither: their errors stay on their own column.
       const kind = pseudoAccountKind(
         paneAccountId(find(event.chatId)?.pane.accountId),
       );
-      if (kind === "local") return;
+      if (kind !== null && kind !== "credits") return;
       const onCredits = kind === "credits";
       if (onCredits ? !why : !hit) return;
       // A reattach replays the chat's past: an old refusal is no news.

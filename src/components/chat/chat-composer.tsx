@@ -118,6 +118,7 @@ export function ChatComposer({
   working,
   holding = false,
   mode,
+  modes,
   slash,
   draft,
   onDraft,
@@ -148,6 +149,8 @@ export function ChatComposer({
    */
   holding?: boolean;
   mode: string | null;
+  /** Modes cycled by Shift+Tab (Antigravity omits `bypassPermissions`). */
+  modes?: readonly PermissionMode[];
   /** The `/` menu's commands and the page's own (`useSlashMenu`). */
   slash: ChatSlash;
   draft: ChatDraft;
@@ -512,7 +515,7 @@ export function ChatComposer({
     }
     if (e.key === "Tab" && e.shiftKey) {
       e.preventDefault();
-      onMode(nextMode(mode));
+      onMode(nextMode(mode, modes));
       return;
     }
     if (e.key === "Escape") {

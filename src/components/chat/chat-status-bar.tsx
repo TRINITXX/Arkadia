@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { GitBranch, Timer } from "lucide-react";
+import { ChatAntigravityBadge } from "@/components/chat/chat-antigravity-badge";
 import { ChatContextGauge } from "@/components/chat/chat-context-gauge";
 import { ChatCreditsPill } from "@/components/chat/chat-credits-pill";
 import { ChatLocalBadge } from "@/components/chat/chat-local-badge";
@@ -94,6 +95,7 @@ export function ChatStatusBar({
       )}
       {pseudo === "credits" && <ChatCreditsPill />}
       {pseudo === "local" && <ChatLocalBadge />}
+      {pseudo === "antigravity" && <ChatAntigravityBadge />}
       {quotas && fiveHour && (
         <span title={`Session de 5 h utilisée : ${pct(fiveHour.percent)}`}>
           <ChatRing percent={fiveHour.percent} hot={fiveHour.hot} />

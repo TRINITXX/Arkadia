@@ -186,6 +186,17 @@ pub struct LocalAccountView {
     color: String,
 }
 
+/// Antigravity's pseudo-account (`antigravity`), offered beside the
+/// subscription accounts, never among them: rotation, Claude usage and
+/// limit switch never see it.
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityAccountView {
+    id: String,
+    label: String,
+    color: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountsState {
@@ -194,6 +205,8 @@ pub struct AccountsState {
     accounts: Vec<AccountView>,
     /// `None` while the local mode is unavailable (no valid `local-model.json`).
     local: Option<LocalAccountView>,
+    /// `None` while the `agy` CLI is not found on this machine.
+    antigravity: Option<AntigravityAccountView>,
 }
 
 // ─── Paths ──────────────────────────────────────────────────────────
@@ -236,6 +249,7 @@ fn valid_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric())
         && id != crate::credits::ACCOUNT
         && id != crate::local_model::ACCOUNT
+        && id != crate::antigravity::ACCOUNT
 }
 
 /// Config dir of a secondary account (`None` for the main one).
@@ -304,10 +318,11 @@ fn checked_registry(mut reg: Registry) -> Registry {
             },
         );
     }
-    // The local model stays current: whether its mode still runs is read
-    // when the state is shown (`with_local`), a terminal on it goes to the
-    // main account (`prepare_launch`).
+    // Local and Antigravity pseudo-accounts stay current: whether they can
+    // still run is checked when the state is shown (`with_local`,
+    // `with_antigravity`), and any terminal falls back to main (`prepare_launch`).
     if reg.current != crate::local_model::ACCOUNT
+        && reg.current != crate::antigravity::ACCOUNT
         && !reg.accounts.iter().any(|a| a.id == reg.current)
     {
         reg.current = MAIN_ID.into();
@@ -1208,14 +1223,35 @@ fn with_local(
     (current, local)
 }
 
+/// The current account as shown, and Antigravity's pseudo-account while `agy`
+/// is installed: unavailable, a current `antigravity` shows as the main one.
+fn with_antigravity(
+    current: String,
+    available: bool,
+) -> (String, Option<AntigravityAccountView>) {
+    let antigravity = available.then(|| AntigravityAccountView {
+        id: crate::antigravity::ACCOUNT.into(),
+        label: crate::antigravity::LABEL.into(),
+        color: crate::antigravity::COLOR.into(),
+    });
+    let current = if current == crate::antigravity::ACCOUNT && antigravity.is_none() {
+        MAIN_ID.into()
+    } else {
+        current
+    };
+    (current, antigravity)
+}
+
 #[tauri::command]
 pub fn accounts_state() -> AccountsState {
     let reg = {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         load_registry()
     };
-    // On the main thread: the config as last read, no disk access.
+    // On the main thread: cached availability only, no disk access.
     let (current, local) = with_local(reg.current, crate::local_model::known_config());
+    let (current, antigravity) =
+        with_antigravity(current, crate::antigravity::known_binary().is_ok());
     let now = now_ms();
     let accounts = reg
         .accounts
@@ -1249,6 +1285,7 @@ pub fn accounts_state() -> AccountsState {
         max: MAX_ACCOUNTS,
         accounts,
         local,
+        antigravity,
     }
 }
 
@@ -1389,18 +1426,23 @@ pub fn account_update(
     save_registry(&reg)
 }
 
-/// The account of new tabs. The local model only while its mode can run:
-/// its `Err` says why not.
+/// The account of new tabs. Local and Antigravity only while available:
+/// their `Err` says why not.
 #[tauri::command]
 pub fn account_set_current(id: String) -> Result<(), String> {
     let local = id == crate::local_model::ACCOUNT;
+    let antigravity = id == crate::antigravity::ACCOUNT;
     if local {
         // On the main thread: the config as last read, no disk access.
         crate::local_model::known_config()?;
     }
+    if antigravity {
+        // On the main thread: cached binary check only, no disk access.
+        crate::antigravity::known_binary()?;
+    }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut reg = load_registry();
-    if !local && !reg.accounts.iter().any(|a| a.id == id) {
+    if !local && !antigravity && !reg.accounts.iter().any(|a| a.id == id) {
         return Err("compte inconnu".into());
     }
     reg.current = id;
@@ -1719,6 +1761,37 @@ mod tests {
             (MAIN_ID.to_string(), None)
         );
         assert_eq!(with_local("1e37cada".into(), missing()).0, "1e37cada");
+    }
+
+    #[test]
+    fn antigravity_is_no_subscription_and_never_runs_a_terminal() {
+        let ag = crate::antigravity::ACCOUNT;
+        assert!(!valid_id(ag));
+        assert!(secondary_dir(ag).is_none());
+        assert_eq!(prepare_launch(Some(ag)), None);
+        let reg = checked_registry(
+            serde_json::from_value(json!({
+                "current": ag,
+                "accounts": [
+                    { "id": "main", "color": "#a78bfa" },
+                    { "id": "antigravity", "color": "#38bdf8" },
+                ],
+            }))
+            .unwrap(),
+        );
+        assert_eq!(reg.current, ag);
+        assert!(reg.accounts.iter().all(|a| a.id != ag));
+        let (cur, view) = with_antigravity(ag.into(), true);
+        assert_eq!(cur, ag);
+        assert_eq!(
+            view,
+            Some(AntigravityAccountView {
+                id: ag.into(),
+                label: crate::antigravity::LABEL.into(),
+                color: crate::antigravity::COLOR.into(),
+            })
+        );
+        assert_eq!(with_antigravity(ag.into(), false), (MAIN_ID.into(), None));
     }
 
     /// Sends one real message. Run it on an account with no window running

@@ -1,5 +1,6 @@
 mod accounts;
 mod agent_registry;
+mod antigravity;
 pub mod artifact_inbox;
 mod artifact_snip;
 mod artifact_view;
@@ -238,6 +239,8 @@ pub fn run() {
                 credits::spawn_poller(app_handle.clone());
                 // The local model's state goes to the page (`local_model`).
                 local_model::init(app_handle.clone());
+                // Cache the `agy` binary lookup before the page polls accounts.
+                antigravity::init();
                 // Background-task count per pane, for the sidebar badge.
                 {
                     let panes_app = app_handle.clone();

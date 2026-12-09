@@ -173,6 +173,46 @@ export async function inlineImages(
 }
 
 /**
+ * Shared visual preparation (local image inlining, size guard, disk cache for
+ * resumed chats, and offscreen check round-trip). Used by both Claude's SDK
+ * MCP server and Antigravity's loopback HTTP MCP server.
+ */
+export async function runVisualTool(
+  args: { html: string; title: string; wide?: boolean },
+  toolUseId: string | null,
+  check: (visual: PreparedVisual) => Promise<VisualReport | null>,
+): Promise<{ content: [{ type: "text"; text: string }]; isError: boolean }> {
+  const prepared = await inlineImages(args.html);
+  // Too heavy to travel to the page: refused before anything is sent.
+  const tooLarge = pageSizeError(prepared.html);
+  if (tooLarge)
+    return {
+      content: [{ type: "text" as const, text: tooLarge }],
+      isError: true,
+    };
+  // Kept for a resumed chat: the call's input has the paths, not the images.
+  let stored = false;
+  if (toolUseId && prepared.inlined > 0) {
+    stored = await mkdir(STORE_DIR, { recursive: true })
+      .then(() => writeFile(storePath(toolUseId), prepared.html, "utf8"))
+      .then(
+        () => true,
+        () => false,
+      );
+    void pruneStore().catch(() => {});
+  }
+  const report = await check({
+    toolUseId,
+    html: prepared.html,
+    title: args.title.trim(),
+    wide: args.wide === true,
+    stored,
+  });
+  const { text, isError } = visualResult(report, prepared.skipped);
+  return { content: [{ type: "text" as const, text }], isError };
+}
+
+/**
  * The chat's MCP server: `check` hands the page to Arkadia and resolves with
  * its report, or null when none came in time.
  */
@@ -210,39 +250,8 @@ export function visualServer(
               "The title of an earlier visual of this chat that this one replaces.",
             ),
         },
-        async ({ html, title, wide }, extra) => {
-          const toolUseId = toolUseIdOf(extra);
-          const prepared = await inlineImages(html);
-          // Too heavy to travel to the page: refused before anything is sent.
-          const tooLarge = pageSizeError(prepared.html);
-          if (tooLarge)
-            return {
-              content: [{ type: "text" as const, text: tooLarge }],
-              isError: true,
-            };
-          // Kept for a resumed chat: the call's input has the paths, not the images.
-          let stored = false;
-          if (toolUseId && prepared.inlined > 0) {
-            stored = await mkdir(STORE_DIR, { recursive: true })
-              .then(() =>
-                writeFile(storePath(toolUseId), prepared.html, "utf8"),
-              )
-              .then(
-                () => true,
-                () => false,
-              );
-            void pruneStore().catch(() => {});
-          }
-          const report = await check({
-            toolUseId,
-            html: prepared.html,
-            title: title.trim(),
-            wide: wide === true,
-            stored,
-          });
-          const { text, isError } = visualResult(report, prepared.skipped);
-          return { content: [{ type: "text" as const, text }], isError };
-        },
+        async ({ html, title, wide }, extra) =>
+          runVisualTool({ html, title, wide }, toolUseIdOf(extra), check),
         // Shows a page in the chat, touches nothing: never a permission prompt.
         {
           annotations: {

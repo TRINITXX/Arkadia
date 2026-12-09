@@ -9,6 +9,9 @@ import type { Tab } from "@/types";
 import { stateFromTitle } from "@/lib/agentState";
 import { CREDITS_COLOR, CREDITS_LABEL } from "@/lib/creditsAccount";
 import {
+  ANTIGRAVITY_COLOR,
+  ANTIGRAVITY_LABEL,
+  isAntigravityAccount,
   isPseudoAccount,
   LOCAL_COLOR,
   LOCAL_LABEL,
@@ -79,13 +82,22 @@ export interface LocalAccount {
   color: string;
 }
 
+/** Antigravity's pseudo-account (`AntigravityAccountView`), beside accounts. */
+export interface AntigravityAccount {
+  id: string;
+  label: string;
+  color: string;
+}
+
 export interface AccountsState {
-  /** Its id when new tabs open on the local model. */
+  /** Its id when new tabs open on a pseudo-account (`local` or `antigravity`). */
   current: string;
   max: number;
   accounts: Account[];
   /** Null while the local mode can't run; absent from an older backend. */
   local?: LocalAccount | null;
+  /** Null while the `agy` CLI is absent; absent from an older backend. */
+  antigravity?: AntigravityAccount | null;
 }
 
 export interface AccountMark {
@@ -152,12 +164,33 @@ export function startedChatAccount(
   return chosen === MAIN_ACCOUNT_ID ? undefined : chosen;
 }
 
+/**
+ * The account a Claude Code chat starts on: never Antigravity, which runs
+ * `agy` and would send a Claude session id to its `session/load`. With new
+ * tabs on Antigravity, a toolbar Claude command (ccd, ccdr, `claude
+ * --resume`), a reminder and « Reprendre » start on the main account.
+ */
+export function claudeChatAccount(
+  accountId: string | undefined,
+): string | undefined {
+  return isAntigravityAccount(accountId) ? MAIN_ACCOUNT_ID : accountId;
+}
+
 /** The local model's pseudo-account while new tabs open on it. */
 export function currentLocal(state: AccountsState): LocalAccount | null {
   return state.local && state.current === state.local.id ? state.local : null;
 }
 
-/** A pseudo-account's mark: the credits' « C », the local model's « L ». */
+/** Antigravity's pseudo-account while new tabs open on it. */
+export function currentAntigravity(
+  state: AccountsState,
+): AntigravityAccount | null {
+  return state.antigravity && state.current === state.antigravity.id
+    ? state.antigravity
+    : null;
+}
+
+/** A pseudo-account's mark: credits « C », local « L », Antigravity « A ». */
 function pseudoAccountMark(
   accountId: string,
   state: AccountsState,
@@ -169,6 +202,11 @@ function pseudoAccountMark(
       return {
         color: state.local?.color ?? LOCAL_COLOR,
         label: state.local?.label ?? LOCAL_LABEL,
+      };
+    case "antigravity":
+      return {
+        color: state.antigravity?.color ?? ANTIGRAVITY_COLOR,
+        label: state.antigravity?.label ?? ANTIGRAVITY_LABEL,
       };
     default:
       return null;
@@ -211,7 +249,9 @@ export function claudePanesToSwitch(tab: Tab, accountId: string): string[] {
   return Object.values(tab.panes)
     .filter(
       (p) =>
-        // A chat pane always runs Claude (its glyph is its own, `ChatPane`).
+        // Antigravity sessions are incompatible with Claude Code accounts.
+        !(p.chat && isAntigravityAccount(p.accountId)) &&
+        // A Claude chat pane or terminal running Claude.
         (!!p.chat || stateFromTitle(p.title) !== null) &&
         paneAccountId(p.accountId) !== accountId,
     )
