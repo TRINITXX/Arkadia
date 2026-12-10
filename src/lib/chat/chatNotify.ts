@@ -25,8 +25,8 @@ import {
  * - an end stays silent while background subagents, workflows or a
  *   Monitor (until its timeout) run (shells never count), and when it asks
  *   nothing (« No response requested. », a lone ⏳ last line), unless an
- *   end was kept silent for background work since the last notice: late
- *   rather than never;
+ *   end that said something was kept silent for background work since the
+ *   last notice: late rather than never;
  * - a turn Claude opened on its own (a task's report, another session's
  *   message, a wakeup) is `selfWoken`: Rust mutes it once that pane already
  *   notified while the user was away (`mute_self_woken`). A turn it can't
@@ -71,7 +71,8 @@ export interface ChatNotifyTrack {
   interrupted: boolean;
   /** The usage limit refused a request of this turn (`isLimitRefusal`). */
   limited: boolean;
-  /** An end kept silent for background work, no notice since. */
+  /** An end kept silent for background work, no notice since, that asked
+   *  something itself (a ⏳ end owes nothing). */
   silenced: boolean;
   /** The ❓ round the sheet shows waits for the user, from a turn's end
    *  until his next message (`roundAsked`, no `replyError`). */
@@ -351,7 +352,13 @@ function endTurn(
     };
   // The quota's end asks nothing: the account switch moves the chat on.
   if (t.limited) return quiet(ended);
-  if (awaited(t, activity, now) > 0) return quiet({ ...ended, silenced: true });
+  // An end that asked nothing itself owes the user nothing later (Alexis,
+  // 10/12/2026: « ⏳ » turns waiting on a shell rang one after another).
+  if (awaited(t, activity, now) > 0)
+    return quiet({
+      ...ended,
+      silenced: ended.silenced || !isNoReplyText(t.endText),
+    });
   if (isNoReplyText(t.endText) && !t.silenced) return quiet(ended);
   return { track: told, signal: { kind: "done", selfWoken, round: false } };
 }

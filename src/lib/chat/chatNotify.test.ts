@@ -360,6 +360,45 @@ describe("silences", () => {
     expect(late.signals).toEqual([done(true)]);
   });
 
+  it("owes nothing for a silenced end that asked nothing itself", () => {
+    // 10/12/2026: a ⏳ end while the reviewer ran, then a ⏳ end waiting on a
+    // shell, rang after all.
+    const { signals } = run([
+      sent(),
+      said("C'est poussé."),
+      result(),
+      report,
+      started("a1"),
+      said("J'attends la relecture.\n\n⏳"),
+      result(),
+      taskDone("a1"),
+      report,
+      started("b1", "local_bash"),
+      said("J'attends la mise en ligne.\n\n⏳"),
+      result(),
+    ]);
+    expect(signals).toEqual([done(false)]);
+  });
+
+  it("keeps an older debt through a silenced end that asked nothing", () => {
+    const { signals } = run([
+      sent(),
+      started("a1"),
+      said("Voici le plan."),
+      result(),
+      report,
+      started("a2"),
+      said("⏳"),
+      result(),
+      taskDone("a1"),
+      taskDone("a2"),
+      report,
+      said("⏳"),
+      result(),
+    ]);
+    expect(signals).toEqual([done(true)]);
+  });
+
   it("reads « nothing for the user » as the hook does", () => {
     expect(isNoReplyText("  no response requested  ")).toBe(true);
     expect(isNoReplyText("J'attends l'agent.\n⏳️")).toBe(true);
