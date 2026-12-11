@@ -13,6 +13,8 @@ export interface Repeat {
   /** At least 1. */
   every: number;
   unit: RepeatUnit;
+  /** Passages left, the next one included; absent: the series never ends. */
+  times?: number;
 }
 
 export interface Reminder {
@@ -55,14 +57,21 @@ const isReminder = (x: unknown): x is Reminder => {
 
 const UNITS: readonly unknown[] = ["day", "week", "month"];
 
-/** A rhythm, or undefined for anything that is not one. */
-function readRepeat(raw: unknown): Repeat | undefined {
+/** A rhythm, or undefined for anything that is not one. A `times` that is
+ *  not an integer from 1 up is dropped: the series reads as endless. */
+export function readRepeat(raw: unknown): Repeat | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const { every, unit } = raw as Record<string, unknown>;
+  const { every, unit, times } = raw as Record<string, unknown>;
   if (typeof every !== "number" || !Number.isInteger(every) || every < 1)
     return undefined;
   if (!UNITS.includes(unit)) return undefined;
-  return { every, unit: unit as RepeatUnit };
+  return {
+    every,
+    unit: unit as RepeatUnit,
+    ...(typeof times === "number" && Number.isInteger(times) && times >= 1
+      ? { times }
+      : {}),
+  };
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -207,7 +216,7 @@ function daysBetween(from: Date, to: Date): number {
 
 /** « chaque jour », « tous les 2 jours », « chaque lundi » (the weekday of
  *  `at`: pass `rhythmAt`) for a week, « toutes les 2 semaines », « chaque mois ». */
-export function repeatLabel(repeat: Repeat, at: string): string {
+export function rhythmLabel(repeat: Repeat, at: string): string {
   const { every, unit } = repeat;
   if (unit === "day")
     return every === 1 ? "chaque jour" : `tous les ${every} jours`;
@@ -216,6 +225,15 @@ export function repeatLabel(repeat: Repeat, at: string): string {
   return every === 1
     ? `chaque ${WEEKDAYS[new Date(at).getDay()]}`
     : `toutes les ${every} semaines`;
+}
+
+/** The rhythm and, for a series that ends, what is left of it: « chaque jour ·
+ *  encore 3 fois », « chaque jour · dernière fois ». */
+export function repeatLabel(repeat: Repeat, at: string): string {
+  const rhythm = rhythmLabel(repeat, at);
+  const { times } = repeat;
+  if (times === undefined) return rhythm;
+  return `${rhythm} · ${times === 1 ? "dernière fois" : `encore ${times} fois`}`;
 }
 
 /** The day of a reminder « À venir »: « aujourd'hui », « demain », then

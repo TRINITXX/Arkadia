@@ -100,6 +100,26 @@ describe("readReminders", () => {
     ]);
     expect("repeat" in read[1]).toBe(false);
   });
+
+  it("carries the times left of a series, and ignores one that is not a count", () => {
+    const base = reminder("a", local(11, 16, 9));
+    const week = { every: 1, unit: "week" };
+    const read = readReminders([
+      { ...base, id: "a", repeat: { ...week, times: 3 } },
+      { ...base, id: "b", repeat: { ...week, times: null } },
+      { ...base, id: "c", repeat: { ...week, times: 0 } },
+      { ...base, id: "d", repeat: { ...week, times: 2.5 } },
+      { ...base, id: "e", repeat: { ...week, times: "3" } },
+    ]);
+    expect(read.map((r) => r.repeat)).toEqual([
+      { ...week, times: 3 },
+      week,
+      week,
+      week,
+      week,
+    ]);
+    expect("times" in read[1].repeat!).toBe(false);
+  });
 });
 
 describe("anchorAt", () => {
@@ -221,6 +241,25 @@ describe("repeatLabel", () => {
     ).toBe("chaque dimanche");
     expect(repeatLabel({ every: 2, unit: "week" }, monday)).toBe(
       "toutes les 2 semaines",
+    );
+  });
+});
+
+describe("repeatLabel with times", () => {
+  const monday = local(11, 16, 9).toISOString();
+
+  it("says how many passages are left", () => {
+    expect(repeatLabel({ every: 1, unit: "day", times: 3 }, monday)).toBe(
+      "chaque jour · encore 3 fois",
+    );
+    expect(repeatLabel({ every: 1, unit: "week", times: 2 }, monday)).toBe(
+      "chaque lundi · encore 2 fois",
+    );
+  });
+
+  it("says the last time", () => {
+    expect(repeatLabel({ every: 2, unit: "day", times: 1 }, monday)).toBe(
+      "tous les 2 jours · dernière fois",
     );
   });
 });

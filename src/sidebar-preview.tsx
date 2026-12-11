@@ -186,7 +186,7 @@ const due: Reminder[] = [
   },
 ];
 
-// To come: nine, two of them series.
+// To come: nine, three of them series (one with an end).
 const upcoming: Reminder[] = [
   {
     id: "u1",
@@ -213,6 +213,7 @@ const upcoming: Reminder[] = [
     prompt:
       "Vérifie si la review de la 1.2.5 est revenue. Si oui, résume les remarques et classe-les par urgence.",
     at: inDays(4, 9),
+    repeat: { every: 1, unit: "day", times: 5 },
   },
   {
     id: "u4",

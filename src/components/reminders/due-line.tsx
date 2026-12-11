@@ -90,9 +90,11 @@ export function DueLine({
           disabled={launching}
           onClick={() => void dismissReminder(reminder)}
           title={
-            series
-              ? "Passer ce rappel : la série reprend à sa prochaine date"
-              : "Supprimer ce rappel sans le lancer"
+            !series
+              ? "Supprimer ce rappel sans le lancer"
+              : reminder.repeat?.times === 1
+                ? "Passer ce rappel : c'était la dernière fois, la série s'arrête"
+                : "Passer ce rappel : la série reprend à sa prochaine date"
           }
           className={QUIET}
         >

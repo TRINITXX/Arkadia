@@ -266,6 +266,13 @@ describe("repeatPills", () => {
     });
     expect(pills.filter((p) => p.active)).toHaveLength(1);
   });
+
+  it("leaves the passages left out of a pill's label", () => {
+    const current = { every: 3, unit: "week", times: 2 } as const;
+    const pills = repeatPills(current, at);
+    expect(pills[4].label).toBe("Toutes les 3 semaines");
+    expect(pills[4].repeat).toEqual(current);
+  });
 });
 
 describe("openHistoryEntry", () => {

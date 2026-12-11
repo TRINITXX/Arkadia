@@ -23,6 +23,11 @@
 //! its weekday, its day of the month and its hour. Stopped, a series moves to
 //! `done\` like any other reminder.
 //!
+//! `repeat.times` limits a series: the passages left, the next one included.
+//! Each claim (a launch or a « × ») takes one off; the claim of the last one
+//! ends the series, which goes to `done\` with no file left. Put off or given
+//! another rhythm, a series keeps its `times`.
+//!
 //! Arkadia Lab and a debug build (`tauri dev`) leave the folder to the daily
 //! instance: they list nothing, so one reminder is never launched twice.
 
@@ -50,6 +55,14 @@ pub struct Repeat {
     /// At least 1.
     every: u32,
     unit: Unit,
+    /// Passages left, the next one included; absent is a series that never
+    /// ends. A value that is not an integer from 1 up reads as absent.
+    #[serde(
+        default,
+        deserialize_with = "lenient_times",
+        skip_serializing_if = "Option::is_none"
+    )]
+    times: Option<u32>,
 }
 
 /// How a claimed reminder ended.
@@ -81,6 +94,15 @@ fn outcome_of(value: Option<&Value>) -> Outcome {
 
 fn lenient_outcome<'de, D: Deserializer<'de>>(d: D) -> Result<Outcome, D::Error> {
     Ok(outcome_of(Option::<Value>::deserialize(d)?.as_ref()))
+}
+
+/// A `times` as the files hold it: an integer from 1 up, else none (an endless
+/// series, never a reason to lose the file).
+fn lenient_times<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n >= 1))
 }
 
 fn lenient_repeat<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Repeat>, D::Error> {
@@ -354,13 +376,18 @@ fn next_after<Tz: TimeZone>(
 /// A series' file after a passage: the same fields, the next `at`, and its
 /// `anchorAt` (a reminder put off has an `at` that is not on the rhythm). The
 /// next step is after now and after the `at` that was taken, so a series
-/// launched early does not come back with the passage it consumed.
+/// launched early does not come back with the passage it consumed. `times`
+/// goes down by one; `None` when that passage was the last one: the series
+/// ends there.
 fn rearmed<Tz: TimeZone>(
     tz: &Tz,
     original: &Map<String, Value>,
     now: DateTime<Utc>,
-) -> Result<Map<String, Value>, String> {
+) -> Result<Option<Map<String, Value>>, String> {
     let repeat = repeat_of(original.get("repeat")).ok_or("pas une série")?;
+    if repeat.times == Some(1) {
+        return Ok(None);
+    }
     let at = original
         .get("at")
         .and_then(Value::as_str)
@@ -372,7 +399,17 @@ fn rearmed<Tz: TimeZone>(
     let mut fields = original.clone();
     fields.insert("at".into(), Value::String(iso(next)));
     fields.insert("anchorAt".into(), Value::String(anchor_text(anchor)));
-    Ok(fields)
+    if let Some(times) = repeat.times {
+        let left = Repeat {
+            times: Some(times - 1),
+            ..repeat
+        };
+        fields.insert(
+            "repeat".into(),
+            serde_json::to_value(left).map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(Some(fields))
 }
 
 /// `<id>_<timestamp>`, with `-2`, `-3`… when that name is taken in `done\`.
@@ -393,7 +430,8 @@ fn history_id(done_dir: &Path, id: &str, now: DateTime<Utc>) -> Result<String, S
 /// « Lancer », « × » and « Arrêter » take it: its file moves to `done\` in
 /// one rename, which fails once the file is gone (taken or put off
 /// elsewhere): never two chats. Then the file gets `outcome` and `doneAt`,
-/// and a series that is not stopped gets its file back with its next `at`.
+/// and a series that is not stopped gets its file back with its next `at`
+/// (one on its last passage, `times` at 1, does not: it ends in `done\`).
 /// That file is written to a temp file first and renamed into place right
 /// after the claim's rename, so a crash can only lose the series between two
 /// renames. An older file of `done\` with the reminder's id is left alone:
@@ -403,7 +441,12 @@ fn claim_in(dir: &Path, id: &str, outcome: Outcome, now: DateTime<Utc>) -> Resul
     let file = file_of(dir, id)?;
     let taken = || format!("rappel déjà pris : {id}");
     let peek = read_object(&file).map_err(|e| if file.exists() { e } else { taken() })?;
-    let rearm = outcome != Outcome::Stopped && repeat_of(peek.get("repeat")).is_some();
+    let next = if outcome != Outcome::Stopped && repeat_of(peek.get("repeat")).is_some() {
+        rearmed(&Local, &peek, now)?
+    } else {
+        None
+    };
+    let mut rearm = next.is_some();
     let done_dir = dir.join("done");
     std::fs::create_dir_all(&done_dir).map_err(|e| e.to_string())?;
     let older = done_dir.join(format!("{id}.json")).exists();
@@ -413,8 +456,8 @@ fn claim_in(dir: &Path, id: &str, outcome: Outcome, now: DateTime<Utc>) -> Resul
         id.to_owned()
     };
     let next_tmp = dir.join(format!(".{id}.next.tmp"));
-    if rearm {
-        write_object(&next_tmp, &rearmed(&Local, &peek, now)?)?;
+    if let Some(next) = &next {
+        write_object(&next_tmp, next)?;
     }
     let done = done_dir.join(format!("{done_id}.json"));
     if let Err(e) = std::fs::rename(&file, &done) {
@@ -437,8 +480,14 @@ fn claim_in(dir: &Path, id: &str, outcome: Outcome, now: DateTime<Utc>) -> Resul
     let original = read_object(&done).map_err(back)?;
     if rearm && original != peek {
         // The file changed between the read and the claim: re-arm what was taken.
-        let next = rearmed(&Local, &original, now).map_err(back)?;
-        write_object(&file, &next).map_err(back)?;
+        match rearmed(&Local, &original, now).map_err(back)? {
+            Some(next) => write_object(&file, &next).map_err(back)?,
+            None => {
+                // It was on its last passage by then: the series ends here.
+                std::fs::remove_file(&file).map_err(|e| back(e.to_string()))?;
+                rearm = false;
+            }
+        }
     }
     let mut entry = original;
     entry.insert("id".into(), Value::String(done_id.clone()));
@@ -530,13 +579,19 @@ fn pin_anchor(fields: &mut Map<String, Value>) {
 }
 
 /// Makes the reminder a series, or (`None`) a single one again. A new rhythm
-/// starts from the date the reminder has now.
+/// starts from the date the reminder has now, and keeps the passages left
+/// (`times`) of the series it replaces, unless it brings its own.
 fn set_repeat_in(dir: &Path, id: &str, repeat: Option<Repeat>) -> Result<(), String> {
     let file = file_of(dir, id)?;
     if repeat.is_some_and(|r| r.every < 1) {
         return Err("rythme invalide : every doit valoir au moins 1".into());
     }
     update_file(&file, |fields| {
+        let kept = repeat_of(fields.get("repeat")).and_then(|r| r.times);
+        let repeat = repeat.map(|r| Repeat {
+            times: r.times.or(kept),
+            ..r
+        });
         match repeat.and_then(|r| serde_json::to_value(r).ok()) {
             Some(value) => {
                 fields.insert("repeat".into(), value);
@@ -619,13 +674,14 @@ fn find_session_in(
     ))
 }
 
-/// What tells `rappel.mjs` that this Arkadia re-arms series: a file beside
+/// What tells `rappel.mjs` that this Arkadia re-arms series, and counts their
+/// passages down (`repeatTimes`): a file beside
 /// the folder, never in it.
 fn write_features_in(dir: &Path) -> Result<(), String> {
     let parent = dir.parent().ok_or("dossier des rappels sans parent")?;
     crate::durable_file::write_whole(
         &parent.join("reminders-features.json"),
-        "{ \"repeat\": true }",
+        "{ \"repeat\": true, \"repeatTimes\": true }",
     )
     .map_err(|e| e.to_string())
 }
@@ -797,7 +853,8 @@ mod tests {
             repeat("a"),
             Some(Repeat {
                 every: 2,
-                unit: Unit::Week
+                unit: Unit::Week,
+                times: None,
             })
         );
         assert_eq!(repeat("b"), None);
@@ -1091,6 +1148,7 @@ mod tests {
             Some(Repeat {
                 every: 1,
                 unit: Unit::Week,
+                times: None,
             }),
         )
         .unwrap();
@@ -1188,6 +1246,7 @@ mod tests {
         let daily = Repeat {
             every: 1,
             unit: Unit::Day,
+            times: None,
         };
         // 02:30 does not exist on the 29th: that day it is 03:30 (01:30 UTC).
         let gap = next_after(&Paris, anchor, daily, utc(2026, 3, 28, 1, 31)).unwrap();
@@ -1200,7 +1259,7 @@ mod tests {
         fields.insert("at".into(), Value::String(iso(gap)));
         fields.insert("anchorAt".into(), Value::String(anchor_text(anchor)));
         fields.insert("repeat".into(), serde_json::to_value(daily).unwrap());
-        let next = rearmed(&Paris, &fields, gap).unwrap();
+        let next = rearmed(&Paris, &fields, gap).unwrap().unwrap();
         assert_eq!(next["at"], iso(after));
     }
 
@@ -1335,7 +1394,8 @@ mod tests {
             live[0].repeat,
             Some(Repeat {
                 every: 1,
-                unit: Unit::Day
+                unit: Unit::Day,
+                times: None,
             })
         );
     }
@@ -1505,6 +1565,7 @@ mod tests {
             Some(Repeat {
                 every: 2,
                 unit: Unit::Day,
+                times: None,
             }),
         )
         .unwrap();
@@ -1515,7 +1576,8 @@ mod tests {
             list[0].repeat,
             Some(Repeat {
                 every: 2,
-                unit: Unit::Day
+                unit: Unit::Day,
+                times: None,
             })
         );
         set_repeat_in(dir.path(), "abc-1", None).unwrap();
@@ -1525,7 +1587,8 @@ mod tests {
             "abc-1",
             Some(Repeat {
                 every: 0,
-                unit: Unit::Day
+                unit: Unit::Day,
+                times: None,
             })
         )
         .is_err());
@@ -1554,6 +1617,223 @@ mod tests {
         assert_eq!(list_in(dir.path())[0].at, "2026-11-17T08:00:00.000Z");
     }
 
+    /// A daily series with `times` passages left.
+    fn counted(times: u32) -> String {
+        format!(r#"{{"every":1,"unit":"day","times":{times}}}"#)
+    }
+
+    fn times_of(dir: &Path, id: &str) -> Option<u64> {
+        value(&dir.join(format!("{id}.json")))["repeat"]["times"].as_u64()
+    }
+
+    #[test]
+    fn a_launched_passage_takes_one_off_the_times_left() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 10, 9, 0), &counted(3)),
+        );
+        let done_id = claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Launched,
+            local(2026, 12, 10, 9, 5),
+        )
+        .unwrap();
+        assert_eq!(times_of(dir.path(), "s1"), Some(2));
+        assert_eq!(at_of(dir.path(), "s1"), local(2026, 12, 11, 9, 0));
+        // The passage in the history is the series as it was taken.
+        let copy = value(&dir.path().join("done").join(format!("{done_id}.json")));
+        assert_eq!(copy["repeat"]["times"], 3);
+    }
+
+    #[test]
+    fn the_last_passage_ends_the_series() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 10, 9, 0), &counted(1)),
+        );
+        let done_id = claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Launched,
+            local(2026, 12, 10, 9, 5),
+        )
+        .unwrap();
+        assert!(!dir.path().join("s1.json").exists());
+        assert!(list_in(dir.path()).is_empty());
+        let history = history_in(dir.path());
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, done_id);
+        assert_eq!(history[0].outcome, Outcome::Launched);
+    }
+
+    #[test]
+    fn skipping_a_passage_counts_as_one_and_the_last_ends_the_series() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 10, 9, 0), &counted(2)),
+        );
+        let now = local(2026, 12, 10, 9, 5);
+        claim_in(dir.path(), "s1", Outcome::Dismissed, now).unwrap();
+        assert_eq!(times_of(dir.path(), "s1"), Some(1));
+        claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Dismissed,
+            local(2026, 12, 11, 9, 5),
+        )
+        .unwrap();
+        assert!(!dir.path().join("s1.json").exists());
+        assert_eq!(done_names(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn passages_missed_in_a_row_count_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 7, 9, 0), &counted(5)),
+        );
+        claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Launched,
+            local(2026, 12, 10, 14, 0),
+        )
+        .unwrap();
+        assert_eq!(times_of(dir.path(), "s1"), Some(4));
+    }
+
+    #[test]
+    fn putting_a_passage_off_keeps_the_times_left() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 10, 9, 0), &counted(3)),
+        );
+        set_at_in(dir.path(), "s1", &iso(local(2026, 12, 12, 18, 0))).unwrap();
+        assert_eq!(times_of(dir.path(), "s1"), Some(3));
+    }
+
+    #[test]
+    fn changing_the_rhythm_keeps_the_times_left_unless_it_brings_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 10, 9, 0), &counted(3)),
+        );
+        let weekly = |times| Repeat {
+            every: 1,
+            unit: Unit::Week,
+            times,
+        };
+        set_repeat_in(dir.path(), "s1", Some(weekly(None))).unwrap();
+        let v = value(&dir.path().join("s1.json"));
+        assert_eq!(v["repeat"]["unit"], "week");
+        assert_eq!(v["repeat"]["times"], 3);
+        set_repeat_in(dir.path(), "s1", Some(weekly(Some(7)))).unwrap();
+        assert_eq!(times_of(dir.path(), "s1"), Some(7));
+        // A series that was endless stays so.
+        write(
+            dir.path(),
+            "s2.json",
+            &series_file("s2", local(2026, 12, 10, 9, 0), DAILY),
+        );
+        set_repeat_in(dir.path(), "s2", Some(weekly(None))).unwrap();
+        assert!(value(&dir.path().join("s2.json"))["repeat"]
+            .get("times")
+            .is_none());
+    }
+
+    #[test]
+    fn a_stopped_series_comes_back_with_its_times_left() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 10, 9, 0), &counted(4)),
+        );
+        let done_id = claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Stopped,
+            local(2026, 12, 10, 9, 5),
+        )
+        .unwrap();
+        requeue_in(dir.path(), &done_id, Utc::now()).unwrap();
+        assert_eq!(times_of(dir.path(), &done_id), Some(4));
+    }
+
+    #[test]
+    fn unclaiming_the_last_passage_gives_the_series_back() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "s1.json",
+            &series_file("s1", local(2026, 12, 10, 9, 0), &counted(1)),
+        );
+        let before = value(&dir.path().join("s1.json"));
+        let done_id = claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Launched,
+            local(2026, 12, 10, 9, 5),
+        )
+        .unwrap();
+        unclaim_in(dir.path(), &done_id).unwrap();
+        assert_eq!(value(&dir.path().join("s1.json")), before);
+        assert!(done_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_times_that_is_not_a_count_leaves_an_endless_series() {
+        let dir = tempfile::tempdir().unwrap();
+        for (id, times) in [
+            ("a", "0"),
+            ("b", "-2"),
+            ("c", "2.5"),
+            ("d", r#""3""#),
+            ("e", "null"),
+            ("f", "99999999999"),
+        ] {
+            let repeat = format!(r#"{{"every":1,"unit":"day","times":{times}}}"#);
+            write(
+                dir.path(),
+                &format!("{id}.json"),
+                &series_file(id, local(2026, 12, 10, 9, 0), &repeat),
+            );
+        }
+        write(
+            dir.path(),
+            "g.json",
+            &series_file("g", local(2026, 12, 10, 9, 0), &counted(3)),
+        );
+        let list = list_in(dir.path());
+        assert_eq!(list.len(), 7);
+        for r in &list {
+            let want = (r.id == "g").then_some(3);
+            assert_eq!(r.repeat.unwrap().times, want, "{}", r.id);
+        }
+        // Claimed, a series with such a times is re-armed, not ended.
+        claim_in(
+            dir.path(),
+            "a",
+            Outcome::Launched,
+            local(2026, 12, 10, 9, 5),
+        )
+        .unwrap();
+        assert_eq!(at_of(dir.path(), "a"), local(2026, 12, 11, 9, 0));
+    }
+
     #[test]
     fn the_features_file_lands_beside_the_folder() {
         let root = tempfile::tempdir().unwrap();
@@ -1562,6 +1842,7 @@ mod tests {
         write_features_in(&dir).unwrap();
         let features = value(&root.path().join("reminders-features.json"));
         assert_eq!(features["repeat"], true);
+        assert_eq!(features["repeatTimes"], true);
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     }
 

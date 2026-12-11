@@ -271,6 +271,19 @@ describe("reminderStore", () => {
     expect(changed.anchorAt).toBeUndefined();
   });
 
+  it("keeps the passages left of a series when its rhythm changes", async () => {
+    const counted: Reminder = {
+      ...due,
+      repeat: { every: 1, unit: "day", times: 3 },
+    };
+    publishReminders([counted]);
+    await setReminderRepeat(counted, { every: 1, unit: "week" });
+    const week = { every: 1, unit: "week", times: 3 };
+    expect(argsOf("reminder_set_repeat")).toEqual({ id: "r1", repeat: week });
+    const [changed] = [...reminderView().due, ...reminderView().upcoming];
+    expect(changed.repeat).toEqual(week);
+  });
+
   it("reads the history on demand, dropping a read started before a requeue", async () => {
     replies.reminders_history = () => Promise.resolve([{ ...entry }]);
     await refreshHistory();

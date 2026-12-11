@@ -295,12 +295,17 @@ export async function setReminderAt(
   }
 }
 
-/** Makes it a series, or (`null`) a single reminder again. */
+/**
+ * Makes it a series, or (`null`) a single reminder again. A new rhythm keeps
+ * the passages left (`times`) of the series it replaces.
+ */
 export async function setReminderRepeat(
   reminder: Reminder,
-  repeat: Repeat | null,
+  rhythm: Repeat | null,
 ): Promise<void> {
   if (launching.has(reminder.id)) return;
+  const times = rhythm?.times ?? reminder.repeat?.times;
+  const repeat = rhythm && { ...rhythm, ...(times ? { times } : {}) };
   generation++;
   publishReminders(
     all.map((r) => {

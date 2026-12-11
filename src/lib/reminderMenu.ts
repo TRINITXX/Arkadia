@@ -1,6 +1,6 @@
 import {
   groupByProject,
-  repeatLabel,
+  rhythmLabel,
   reminderTitle,
   type HistoryEntry,
   type ProjectGroup,
@@ -186,7 +186,7 @@ export function repeatPills(current: Repeat, at: string): RepeatPill[] {
     active: sameRepeat(preset.repeat, current),
   }));
   if (pills.some((pill) => pill.active)) return pills;
-  const label = repeatLabel(current, at);
+  const label = rhythmLabel(current, at);
   return [
     ...pills,
     {
