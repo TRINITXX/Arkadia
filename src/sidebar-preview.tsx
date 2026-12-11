@@ -7,19 +7,21 @@ import { RemindersDot } from "@/components/RemindersDot";
 import { Sidepanel } from "@/components/Sidepanel";
 import { Toolbar } from "@/components/Toolbar";
 import type { AgentStateValue } from "@/lib/agentState";
-import { publishReminders } from "@/lib/reminderStore";
-import type { Reminder } from "@/lib/reminders";
+import { publishHistory, publishReminders } from "@/lib/reminderStore";
+import type { HistoryEntry, Reminder } from "@/lib/reminders";
 import type { Project, Tab, ToolbarButton } from "@/types";
 
 /**
  * Dev-only page (not in the build): the real sidebar fed with made-up
  * reminders through its real store (`reminderStore`), for screenshots
- * without the app. `?v=reminders`: the « Rappels »
- * button, its list open. `?v=folded`: the sidebar folded, the due
- * reminders' dot on the toolbar's button that unfolds it.
+ * without the app. `?v=reminders`: the « Rappels » menu open on « À lancer »,
+ * its 2nd row unfolded; `?v=reminders-next`: on « À venir », a series
+ * unfolded; `?v=reminders-done`: on « Faits », a launched row unfolded (the
+ * clicks are simulated: `#ready` appears once the last is made). `?v=folded`:
+ * the sidebar folded, the due reminders' dot on the toolbar's button that
+ * unfolds it.
  */
 const variant = new URLSearchParams(window.location.search).get("v");
-const withReminders = variant === "reminders";
 const folded = variant === "folded";
 
 const projects: Project[] = [
@@ -32,20 +34,28 @@ const projects: Project[] = [
     activeOrder: 0,
   },
   {
-    id: "vtc",
-    name: "VTC-Planner-Mobile",
-    path: "C:\\VTC",
-    color: "#f59e0b",
+    id: "life",
+    name: "GTA 6 Life App",
+    path: "C:\\GTA 6 Life App",
+    color: "#f472b6",
     order: 1,
     activeOrder: 1,
   },
   {
-    id: "assets",
-    name: "Assets IA",
-    path: "C:\\Assets IA",
-    color: "#c084fc",
+    id: "gta",
+    name: "GTA 6",
+    path: "C:\\GTA 6",
+    color: "#f59e0b",
     order: 2,
     activeOrder: 2,
+  },
+  {
+    id: "cockpit",
+    name: "Cockpit",
+    path: "C:\\Cockpit",
+    color: "#34d399",
+    order: 3,
+    activeOrder: 3,
   },
   // Not active: where a reminder for an unknown conversation goes.
   {
@@ -53,7 +63,7 @@ const projects: Project[] = [
     name: "Claude Desktop",
     path: "C:\\Claude Desktop",
     color: "#60a5fa",
-    order: 3,
+    order: 4,
   },
 ];
 
@@ -81,8 +91,9 @@ const tabs: Tab[] = [
   tab("t3", "ark", "Habitudes d'utilisation d'Arkadia"),
   // A plain shell: listed too, with a hollow dot instead of a badge.
   tab("t6", "ark", "C:\\Program Files\\PowerShell\\7\\pwsh.exe", false),
-  tab("t4", "vtc", "Paywall et code promo"),
-  tab("t5", "assets", "Catalogue de packs Superhéros"),
+  tab("t4", "life", "Paywall et code promo"),
+  tab("t7", "gta", "Contact des artisans de Lyon"),
+  tab("t5", "cockpit", "Revenus BidMachine de la semaine"),
 ];
 
 const busy: AgentStateValue = { kind: "busy" };
@@ -92,50 +103,238 @@ const states: Record<string, AgentStateValue> = {
   "t3-p": busy,
   "t4-p": { kind: "waiting", session_id: "s4" },
   "t5-p": busy,
+  "t7-p": { kind: "waiting", session_id: "s7" },
 };
 
 const now = Date.now();
 
-/** `h` hours before now, on the hour (`days` days back first). */
-function hoursAgo(h: number, days = 0): string {
-  const d = new Date(now);
-  d.setDate(d.getDate() - days);
-  d.setHours(d.getHours() - h, 0, 0, 0);
-  return d.toISOString();
+const HOUR = 3_600_000;
+
+/** `h` hours before now. */
+const ago = (h: number) => new Date(now - h * HOUR).toISOString();
+
+/** `d` days on, at `hour` o'clock local time. */
+function inDays(d: number, hour = 9): string {
+  const date = new Date(now);
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + d,
+    hour,
+  ).toISOString();
 }
 
-const reminders: Reminder[] = [
+// Due: three projects, two series.
+const due: Reminder[] = [
   {
-    id: "r1",
-    conversation: "Arkadia",
-    subject: "Rappel : conso de tokens avant/après",
-    prompt: "Compare la consommation de tokens.",
-    at: hoursAgo(1),
+    id: "d1",
+    conversation: "GTA 6 Life App",
+    subject: "Rappel : bilan du matin des essais de l'appli",
+    prompt:
+      "Fais le bilan des essais de l'appli depuis hier soir : nombre d'installations, de sessions et de plantages. Compare avec la veille et dis-moi si un chiffre sort de l'ordinaire.",
+    at: ago(1),
+    repeat: { every: 1, unit: "day" },
   },
   {
-    id: "r2",
+    id: "d2",
+    conversation: "GTA 6 Life App",
+    subject: "Rappel : verdict d'Apple sur la 1.2.4 iPhone",
+    prompt:
+      "Regarde dans App Store Connect où en est la version 1.2.4 : acceptée, refusée ou encore en attente. Si elle est refusée, résume le motif et propose la correction la plus courte.",
+    at: ago(6),
+  },
+  {
+    id: "d3",
+    conversation: "GTA 6 Life App",
+    subject: "Rappel : taille des comptes GTA 6 Life du 10/12",
+    prompt:
+      "Relève la taille des comptes GTA 6 Life à la date du 10/12 et compare avec le relevé du 3/12. Donne l'écart en chiffres et en pourcentage.",
+    at: ago(20),
+  },
+  {
+    id: "d4",
+    conversation: "Cockpit",
+    subject: "Rappel : check-up quotidien du contenu manquant",
+    prompt:
+      "Passe en revue les écrans du Cockpit et liste ce qui manque : textes vides, images absentes, liens morts. Classe le tout par écran et signale ce qui bloque une mise en ligne.",
+    at: ago(2),
+    repeat: { every: 1, unit: "day" },
+  },
+  {
+    id: "d5",
+    conversation: "Cockpit",
+    subject: "Rappel : relire le tableau de bord BidMachine",
+    prompt:
+      "Relis le tableau de bord BidMachine de la semaine : revenus, taux de remplissage et eCPM par réseau. Note les baisses de plus de 10 % et propose une cause probable.",
+    at: ago(30),
+  },
+  {
+    id: "d6",
+    conversation: "GTA 6",
+    subject: "Rappel : litige AliExpress du processeur",
+    prompt:
+      "Reprends le litige ouvert sur AliExpress pour le processeur qui n'est jamais arrivé. Rédige le message à envoyer au vendeur, en rappelant les dates et le numéro de suivi.",
+    at: ago(4),
+  },
+  {
+    id: "d7",
     conversation: "GTA 6",
     subject: "Rappel : relancer les 3 artisans sans réponse",
-    prompt: "Relance les artisans.",
-    at: hoursAgo(0, 1),
-  },
-  {
-    id: "r3",
-    conversation: "assets ia",
-    subject: "Rappel : finir la couche de Noël de Wrap Presents",
-    prompt: "Finis la couche de Noël.",
-    at: hoursAgo(2),
-  },
-  // Not due yet: left out of the list.
-  {
-    id: "r4",
-    conversation: "Arkadia",
-    subject: "Rappel : lire la sonde des gels du PC",
-    prompt: "Lis la sonde.",
-    at: new Date(now + 86_400_000).toISOString(),
+    prompt:
+      "Prépare une relance courte et polie pour chacun des trois artisans qui n'ont pas répondu. Reprends la date de mon premier message et propose un créneau d'appel.",
+    at: ago(50),
   },
 ];
-publishReminders(withReminders || folded ? reminders : []);
+
+// To come: nine, two of them series.
+const upcoming: Reminder[] = [
+  {
+    id: "u1",
+    conversation: "GTA 6 Life App",
+    subject: "Rappel : point hebdo sur les comptes GTA 6 Life",
+    prompt:
+      "Fais le point sur les comptes GTA 6 Life de la semaine : nouveaux, actifs et supprimés. Mets les chiffres en regard de la semaine précédente.",
+    at: inDays(2, 9),
+    repeat: { every: 1, unit: "week" },
+  },
+  {
+    id: "u2",
+    conversation: "Arkadia",
+    subject: "Rappel : sauvegarde mensuelle des paramètres",
+    prompt:
+      "Copie le dossier des paramètres d'Arkadia dans les sauvegardes et vérifie que le fichier se relit. Supprime les copies de plus de trois mois.",
+    at: inDays(12, 10),
+    repeat: { every: 1, unit: "month" },
+  },
+  {
+    id: "u3",
+    conversation: "GTA 6 Life App",
+    subject: "Rappel : retour de la review de la 1.2.5",
+    prompt:
+      "Vérifie si la review de la 1.2.5 est revenue. Si oui, résume les remarques et classe-les par urgence.",
+    at: inDays(4, 9),
+  },
+  {
+    id: "u4",
+    conversation: "Arkadia",
+    subject: "Rappel : lire la sonde des gels du PC",
+    prompt:
+      "Lis le journal de la sonde des gels et compte les blocages depuis lundi. Dis-moi si l'un d'eux tombe pendant une compilation.",
+    at: inDays(1, 9),
+  },
+  {
+    id: "u5",
+    conversation: "Arkadia",
+    subject: "Rappel : conso de tokens après la compaction",
+    prompt:
+      "Compare la consommation de tokens des conversations compactées avec celle d'avant la compaction. Donne l'économie moyenne par conversation.",
+    at: inDays(3, 14),
+  },
+  {
+    id: "u6",
+    conversation: "GTA 6",
+    subject: "Rappel : relancer l'artisan de Lyon",
+    prompt:
+      "Relance l'artisan de Lyon pour le devis de la menuiserie. Rappelle que la réponse est attendue avant la fin du mois.",
+    at: inDays(1, 11),
+  },
+  {
+    id: "u7",
+    conversation: "GTA 6",
+    subject: "Rappel : prix du lot de ressources 3D",
+    prompt:
+      "Compare le prix du lot de ressources 3D chez les trois vendeurs retenus. Garde la livraison et la licence dans le calcul.",
+    at: inDays(5, 9),
+  },
+  {
+    id: "u8",
+    conversation: "Cockpit",
+    subject: "Rappel : comparer BidMachine et AppLovin",
+    prompt:
+      "Mets côte à côte les revenus de BidMachine et d'AppLovin sur les trente derniers jours. Dis lequel remplit le mieux et à quel eCPM.",
+    at: inDays(2, 16),
+  },
+  {
+    id: "u9",
+    conversation: "Claude Desktop",
+    subject: "Rappel : ménage dans les captures du bureau",
+    prompt:
+      "Liste les captures d'écran du bureau de plus d'un mois et propose celles à supprimer. Ne touche à rien sans mon accord.",
+    at: inDays(10, 9),
+  },
+];
+
+// The history: launched today, yesterday and 3 days back, one dismissed,
+// one series stopped.
+const history: HistoryEntry[] = [
+  {
+    id: "h1",
+    conversation: "Cockpit",
+    subject: "Rappel : revue des erreurs Sentry du matin",
+    prompt:
+      "Passe en revue les erreurs Sentry apparues cette nuit. Regroupe-les par cause et dis lesquelles touchent des utilisateurs réels.",
+    at: ago(4),
+    doneAt: ago(3),
+    outcome: "launched",
+    paneId: "t5-p",
+  },
+  {
+    id: "h2",
+    conversation: "GTA 6 Life App",
+    subject: "Rappel : bilan du matin des essais de l'appli",
+    prompt:
+      "Fais le bilan des essais de l'appli depuis hier soir : nombre d'installations, de sessions et de plantages. Compare avec la veille.",
+    at: ago(25),
+    doneAt: ago(25),
+    outcome: "launched",
+    seriesId: "d1",
+    paneId: "gone-p",
+  },
+  {
+    id: "h3",
+    conversation: "GTA 6 Life App",
+    subject: "Rappel : réponse du support Google Play",
+    prompt:
+      "Regarde si le support Google Play a répondu au sujet de la suspension de la fiche. Résume sa réponse et dis ce qu'il reste à faire.",
+    at: ago(30),
+    doneAt: ago(28),
+    outcome: "launched",
+    paneId: "t4-p",
+  },
+  {
+    id: "h4",
+    conversation: "GTA 6",
+    subject: "Rappel : suivi du colis du processeur",
+    prompt:
+      "Consulte le suivi du colis du processeur et dis où il en est. S'il est bloqué depuis plus de cinq jours, prépare la réclamation.",
+    at: ago(3 * 24 + 2),
+    doneAt: ago(3 * 24),
+    outcome: "launched",
+  },
+  {
+    id: "h5",
+    conversation: "Arkadia",
+    subject: "Rappel : tester la mise à jour automatique",
+    prompt:
+      "Teste la mise à jour automatique d'Arkadia sur une copie propre de l'installation. Note le temps de téléchargement et le redémarrage.",
+    at: ago(2 * 24 + 5),
+    doneAt: ago(2 * 24 + 4),
+    outcome: "dismissed",
+  },
+  {
+    id: "h6",
+    conversation: "Claude Desktop",
+    subject: "Rappel : nettoyage hebdo du dossier Téléchargements",
+    prompt:
+      "Liste ce que contient le dossier Téléchargements et propose ce qui peut partir. Garde les installateurs de moins d'un mois.",
+    at: ago(5 * 24),
+    doneAt: ago(5 * 24 - 1),
+    outcome: "stopped",
+    seriesId: "h6",
+  },
+];
+publishReminders([...due, ...upcoming]);
+publishHistory(history);
 
 const toolbarButtons: ToolbarButton[] = [
   {
@@ -176,29 +375,87 @@ function FoldedPreview() {
   );
 }
 
+/**
+ * What each menu variant clicks, in order: the « Rappels » button (found by
+ * its text: its title changes with the state), the tab, then the row
+ * (`aria-expanded`), by its place or by a word of its title.
+ */
+const MENU_STEPS: Record<string, { tab?: string; row: number | string }> = {
+  reminders: { row: 1 },
+  "reminders-next": { tab: "À venir", row: "Point hebdo" },
+  "reminders-done": { tab: "Faits", row: "Réponse du support" },
+};
+const menuSteps = variant ? MENU_STEPS[variant] : undefined;
+
+const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+
+/** The element `find` gives, waited for up to 5 s. */
+async function waitFor<T extends Element>(
+  find: () => T | null | undefined,
+): Promise<T> {
+  for (let i = 0; i < 100; i++) {
+    const el = find();
+    if (el) return el;
+    await sleep(50);
+  }
+  throw new Error("sidebar-preview: element not found");
+}
+
+const buttonWith = (selector: string, text: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>(selector)].find((b) =>
+    b.textContent?.trim().startsWith(text),
+  );
+
+/** Opens the menu the variant asks for, as a person's clicks would. */
+async function openMenu(
+  steps: NonNullable<typeof menuSteps>,
+  cancelled: () => boolean,
+) {
+  const open = await waitFor(() => buttonWith("button", "Rappels"));
+  open.click();
+  if (steps.tab) {
+    const tabName = steps.tab;
+    const tab = await waitFor(() => buttonWith('[role="tab"]', tabName));
+    tab.click();
+  }
+  const row = await waitFor(() => {
+    const menu = document.querySelector('[role="tablist"]')?.closest(".fixed");
+    const lines = [
+      ...(menu?.querySelectorAll<HTMLButtonElement>("button[aria-expanded]") ??
+        []),
+    ];
+    return typeof steps.row === "number"
+      ? lines[steps.row]
+      : lines.find((b) => b.textContent?.includes(String(steps.row)));
+  });
+  if (!cancelled()) row.click();
+}
+
 function Preview() {
   const [active, setActive] = useState<ReadonlySet<string>>(new Set());
+  const [ready, setReady] = useState(!menuSteps);
   // The sidebar opens on « Inactive » and switches when a project turns active.
-  useEffect(() => setActive(new Set(["ark", "vtc", "assets"])), []);
-  // The list open, as clicked.
+  useEffect(() => setActive(new Set(["ark", "life", "gta", "cockpit"])), []);
+  // The menu open, as clicked; `#ready` once the last click is made.
   useEffect(() => {
-    if (!withReminders) return;
-    const id = window.setTimeout(() => {
-      document
-        .querySelector<HTMLButtonElement>(
-          'button[title="Rappels arrivés à échéance"]',
-        )
-        ?.click();
-    }, 300);
-    return () => window.clearTimeout(id);
+    if (!menuSteps) return;
+    let stopped = false;
+    void openMenu(menuSteps, () => stopped).then(() => {
+      if (!stopped) setReady(true);
+    });
+    return () => {
+      stopped = true;
+    };
   }, []);
   const noop = () => {};
   return (
     <div
       id="preview"
       className="relative"
-      style={{ height: 600, width: withReminders ? 536 : 232 }}
+      // The sidebar (224 px), the gap (8), the menu (440) and a margin.
+      style={{ height: 640, width: menuSteps ? 224 + 8 + 440 + 16 : 232 }}
     >
+      {ready && <span id="ready" />}
       <Sidepanel
         projects={projects}
         workspaces={[]}
@@ -222,12 +479,24 @@ function Preview() {
         onActivateTab={noop}
         tabs={tabs}
         paneAgentStates={states}
-        activeTabIdByProject={{ ark: "t3", vtc: "t4", assets: "t5" }}
+        activeTabIdByProject={{
+          ark: "t3",
+          life: "t4",
+          gta: "t7",
+          cockpit: "t5",
+        }}
         activeProjectIds={active}
         hiddenTabIds={new Set()}
         accountMarks={{}}
         remindersPanel={
-          <RemindersButton projects={projects} onLaunch={async () => false} />
+          <RemindersButton
+            projects={projects}
+            onLaunch={async () => null}
+            openPane={(paneId) => tabs.some((t) => paneId in t.panes)}
+            findLivePane={async () => null}
+            openSession={noop}
+            onToast={noop}
+          />
         }
         accountsPanel={
           <button className="flex items-center justify-center gap-1.5 rounded border border-zinc-800/60 bg-transparent px-2 py-1.5 text-xs text-zinc-400">

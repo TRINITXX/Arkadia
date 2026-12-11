@@ -25,6 +25,9 @@ import type { Project } from "@/types";
 interface SessionsOverlayProps {
   open: boolean;
   onClose: () => void;
+  /** Chosen on opening, shown even when the list does not hold it (a page
+   *  further down, another project). Null: nothing chosen. */
+  initialSession?: ClaudeSession | null;
   /** Reopen this session: resolve its project, spawn a tab on `ccd --resume`. */
   onResume: (session: ClaudeSession) => void;
   /** Focus the pane already running this session (id → pane), when there is one. */
@@ -42,6 +45,7 @@ interface SessionsOverlayProps {
 export function SessionsOverlay({
   open,
   onClose,
+  initialSession = null,
   onResume,
   livePaneBySession,
   onFocusPane,
@@ -76,6 +80,14 @@ export function SessionsOverlay({
     setJump(null);
     jumpSeq.current += 1;
   }, [open]);
+
+  // Opened on a given conversation: chosen as a click on its card would.
+  useEffect(() => {
+    if (!open || !initialSession) return;
+    jumpSeq.current += 1;
+    setSelectedId(initialSession.id);
+    setJump(null);
+  }, [open, initialSession]);
 
   const shown = sections.reduce((n, s) => n + s.sessions.length, 0);
   // More cards when the end of the list nears. The sentinel is mounted anew
@@ -126,8 +138,11 @@ export function SessionsOverlay({
     [lookup, trimmed],
   );
 
-  const selected = selectedId
-    ? (data.sessions.find((s) => s.id === selectedId) ?? null)
+  // The list's own entry first (it carries the search hit); the given
+  // conversation when the list does not hold it.
+  const selected: ClaudeSession | null = selectedId
+    ? (data.sessions.find((s) => s.id === selectedId) ??
+      (initialSession?.id === selectedId ? initialSession : null))
     : null;
   const livePaneId = selected ? livePaneBySession[selected.id] : undefined;
   const activate = useCallback(() => {

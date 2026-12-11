@@ -109,7 +109,7 @@ struct CacheEntry {
 #[derive(Default)]
 pub struct SessionIndex(Mutex<HashMap<PathBuf, CacheEntry>>);
 
-fn projects_root() -> Option<PathBuf> {
+pub(crate) fn projects_root() -> Option<PathBuf> {
     Some(dirs::home_dir()?.join(".claude").join("projects"))
 }
 
@@ -209,10 +209,9 @@ fn last_ai_title(buf: &[u8], partial_head: bool) -> Option<String> {
     found
 }
 
-/// The displayable text of a user turn, cleaned of Claude Code's injected tags
-/// (`<system-reminder>`, `<command-name>`, …). `None` for tool-result-only or
-/// injected turns.
-fn user_turn_text(v: &Value) -> Option<String> {
+/// The text of a user turn as written (a string, or its text blocks joined by
+/// a newline). `None` for tool-result-only or injected turns.
+fn raw_user_text(v: &Value) -> Option<String> {
     if v.get("type").and_then(Value::as_str) != Some("user") || is_injected_user_turn(v) {
         return None;
     }
@@ -227,7 +226,14 @@ fn user_turn_text(v: &Value) -> Option<String> {
             .join("\n"),
         _ => return None,
     };
-    let cleaned = one_line(&clean_text(&raw));
+    (!raw.trim().is_empty()).then_some(raw)
+}
+
+/// The displayable text of a user turn, cleaned of Claude Code's injected tags
+/// (`<system-reminder>`, `<command-name>`, …). `None` for tool-result-only or
+/// injected turns.
+fn user_turn_text(v: &Value) -> Option<String> {
+    let cleaned = one_line(&clean_text(&raw_user_text(v)?));
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
@@ -442,6 +448,75 @@ fn scan_root(root: &Path, index: &SessionIndex) -> Vec<SessionEntry> {
     *cache = fresh;
     out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     out
+}
+
+/// The session a reminder opened: among the transcripts created inside
+/// `window` (epoch ms, both ends included), the one whose first user message
+/// is `prompt` once both are trimmed; several (a series repeats its prompt):
+/// the one created closest to `near`. Only the head of each candidate is read.
+pub(crate) fn find_by_first_prompt(
+    root: &Path,
+    prompt: &str,
+    window: (u64, u64),
+    near: u64,
+) -> Option<SessionEntry> {
+    let wanted = prompt.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut best: Option<(u64, SessionEntry)> = None;
+    for path in transcript_paths(root) {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let mtime = mtime_ms(&meta);
+        let created = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(mtime, |d| d.as_millis() as u64);
+        if created < window.0 || created > window.1 {
+            continue;
+        }
+        let len = meta.len();
+        let Some(head) = read_span(&path, 0, HEAD_SCAN.min(len) as usize) else {
+            continue;
+        };
+        let first = complete_lines(&head, false)
+            .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+            .find_map(|v| raw_user_text(&v));
+        if first.as_deref().map(str::trim) != Some(wanted) {
+            continue;
+        }
+        let gap = created.abs_diff(near);
+        if best.as_ref().is_some_and(|(g, _)| *g <= gap) {
+            continue;
+        }
+        let tail = (len > HEAD_SCAN)
+            .then(|| read_span(&path, len.saturating_sub(TAIL_SCAN), TAIL_SCAN as usize))
+            .flatten();
+        let title = match &tail {
+            Some(tail) => last_ai_title(tail, true).or_else(|| last_ai_title(&head, false)),
+            None => last_ai_title(&head, false),
+        };
+        let from_prompt = title.is_none();
+        best = Some((
+            gap,
+            SessionEntry {
+                id: path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                path: path.to_string_lossy().into_owned(),
+                cwd: head_cwd_and_prompt(&head).0.unwrap_or_default(),
+                title: title.unwrap_or_else(|| one_line(wanted)),
+                from_prompt,
+                mtime,
+            },
+        ));
+    }
+    best.map(|(_, entry)| entry)
 }
 
 /// Every listable session, newest first.

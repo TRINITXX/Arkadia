@@ -1,0 +1,250 @@
+import {
+  groupByProject,
+  repeatLabel,
+  reminderTitle,
+  type HistoryEntry,
+  type ProjectGroup,
+  type Reminder,
+  type Repeat,
+} from "@/lib/reminders";
+import type { ClaudeSession } from "@/lib/sessionsIndex";
+import { matchesAllTerms, queryTerms } from "@/lib/searchTerms";
+
+/**
+ * The logic behind the sidebar's « Rappels » menu (`RemindersButton`): which
+ * tab it opens on, what each tab shows for a search, the two-click
+ * confirmation, the dates picked, and where « Ouvrir » leads. Pure, so it is
+ * tested apart from the components.
+ */
+export type ReminderTab = "due" | "next" | "done";
+
+/** « À lancer » when something is due, « À venir » otherwise. */
+export function defaultTab(dueCount: number): ReminderTab {
+  return dueCount > 0 ? "due" : "next";
+}
+
+// ─── Search ─────────────────────────────────────────────────────────
+
+/** True once the query is long enough to filter (`queryTerms`' rule). */
+export function isSearching(query: string): boolean {
+  return queryTerms(query).length > 0;
+}
+
+/**
+ * The items whose title (as listed) and prompt hold every word of `query`,
+ * case and accents aside; all of them while the query is not a search.
+ */
+export function searchReminders<T extends { subject: string; prompt: string }>(
+  items: readonly T[],
+  query: string,
+): T[] {
+  const terms = queryTerms(query);
+  if (terms.length === 0) return [...items];
+  return items.filter((item) =>
+    matchesAllTerms(`${reminderTitle(item.subject)}\n${item.prompt}`, terms),
+  );
+}
+
+// ─── « À venir » ────────────────────────────────────────────────────
+
+/** The series first, then by date (the subject breaks a tie). */
+export function orderUpcoming(items: readonly Reminder[]): Reminder[] {
+  return [...items].sort(
+    (a, b) =>
+      Number(Boolean(b.repeat)) - Number(Boolean(a.repeat)) ||
+      Date.parse(a.at) - Date.parse(b.at) ||
+      a.subject.localeCompare(b.subject),
+  );
+}
+
+/**
+ * One group per project, the one holding the soonest reminder first (`items`
+ * come soonest first), each group's items ordered by `orderUpcoming`.
+ */
+export function groupUpcoming<P extends { name: string; path: string }>(
+  items: readonly Reminder[],
+  projects: readonly P[],
+): ProjectGroup<Reminder, P>[] {
+  return groupByProject(items, projects).map((group) => ({
+    ...group,
+    items: orderUpcoming(group.items),
+  }));
+}
+
+// ─── « Faits » ──────────────────────────────────────────────────────
+
+export const HISTORY_DAYS = 7;
+
+/** When an entry happened, epoch ms: `doneAt`, else `at`. */
+export function historyTime(entry: HistoryEntry): number {
+  return Date.parse(entry.doneAt ?? entry.at);
+}
+
+/**
+ * What « Faits » lists, the latest first: the last `HISTORY_DAYS` days, or
+ * the whole history that matches when `query` is a search.
+ */
+export function visibleHistory(
+  history: readonly HistoryEntry[],
+  query: string,
+  now: number,
+): HistoryEntry[] {
+  const since = now - HISTORY_DAYS * 86_400_000;
+  const searching = isSearching(query);
+  const inScope = searching
+    ? searchReminders(history, query)
+    : history.filter((entry) => historyTime(entry) >= since);
+  return inScope.sort((a, b) => historyTime(b) - historyTime(a));
+}
+
+/** What the right of a « Faits » row says besides the time; null for a launch. */
+export function historyOutcomeLabel(entry: HistoryEntry): string | null {
+  if (entry.outcome === "dismissed") return "écarté";
+  if (entry.outcome === "stopped") return "série arrêtée";
+  return null;
+}
+
+// ─── Two clicks to launch several ───────────────────────────────────
+
+/** How long the first click keeps the button armed. */
+export const CONFIRM_MS = 4000;
+
+/** A second click this soon after the first is a double-click, not a confirmation. */
+export const DOUBLE_CLICK_MS = 400;
+
+/**
+ * One click on a button that asks twice: the first arms it (`armedAt`), a
+ * second within `CONFIRM_MS` runs; later, it is the first click again. One
+ * that follows the first within `DOUBLE_CLICK_MS` (a double-click) changes
+ * nothing: the button stays armed.
+ */
+export function confirmClick(
+  armedAt: number | null,
+  now: number,
+): { run: boolean; armedAt: number | null } {
+  if (armedAt !== null && now - armedAt < CONFIRM_MS) {
+    if (now - armedAt < DOUBLE_CLICK_MS) return { run: false, armedAt };
+    return { run: true, armedAt: null };
+  }
+  return { run: false, armedAt: now };
+}
+
+/** « Confirmer : 3 rappels ». */
+export function confirmLabel(count: number): string {
+  return `Confirmer : ${count} rappel${count > 1 ? "s" : ""}`;
+}
+
+// ─── Dates ──────────────────────────────────────────────────────────
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** What an `<input type="datetime-local">` takes: local « 2026-12-12T09:00 ». */
+export function toDatetimeLocal(date: Date): string {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * The ISO UTC of a picked local value; null when it is empty, not a date, or
+ * not after `now` (epoch ms).
+ */
+export function pickedAt(value: string, now: number): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const [year, month, day, hour, minute] = match.slice(1).map(Number);
+  const date = new Date(year, month - 1, day, hour, minute);
+  // « 2026-13-40 » rolls over to a real date: it is not the one typed.
+  if (toDatetimeLocal(date) !== value) return null;
+  return date.getTime() > now ? date.toISOString() : null;
+}
+
+// ─── Rhythms ────────────────────────────────────────────────────────
+
+const sameRepeat = (a: Repeat, b: Repeat) =>
+  a.every === b.every && a.unit === b.unit;
+
+const REPEAT_PRESETS: { label: string; repeat: Repeat }[] = [
+  { label: "Chaque jour", repeat: { every: 1, unit: "day" } },
+  { label: "Tous les 2 jours", repeat: { every: 2, unit: "day" } },
+  { label: "Chaque semaine", repeat: { every: 1, unit: "week" } },
+  { label: "Chaque mois", repeat: { every: 1, unit: "month" } },
+];
+
+export interface RepeatPill {
+  label: string;
+  repeat: Repeat;
+  /** The series' current rhythm. */
+  active: boolean;
+}
+
+/**
+ * The rhythms a series can take, its current one marked; a rhythm that is
+ * none of the usual ones joins them, last.
+ */
+export function repeatPills(current: Repeat, at: string): RepeatPill[] {
+  const pills = REPEAT_PRESETS.map((preset) => ({
+    ...preset,
+    active: sameRepeat(preset.repeat, current),
+  }));
+  if (pills.some((pill) => pill.active)) return pills;
+  const label = repeatLabel(current, at);
+  return [
+    ...pills,
+    {
+      label: label.charAt(0).toUpperCase() + label.slice(1),
+      repeat: current,
+      active: true,
+    },
+  ];
+}
+
+// ─── « Ouvrir » ─────────────────────────────────────────────────────
+
+export interface OpenDeps {
+  /** Brings the pane forward; false when it no longer exists. */
+  openPane: (paneId: string) => boolean;
+  /** The pane of an open tab that runs this conversation; null when none does. */
+  findLivePane: (session: ClaudeSession) => Promise<string | null>;
+  /** The Claude session a launch opened; null when none matches. */
+  findSession: (doneId: string) => Promise<ClaudeSession | null>;
+  /** Opens the read-only preview of a conversation. */
+  openSession: (session: ClaudeSession) => void;
+  /** False once the menu is gone: nothing opens after that. */
+  alive: () => boolean;
+}
+
+export type OpenResult = "opened" | "missing" | "cancelled";
+
+/**
+ * « Ouvrir » on a launched reminder: its pane while it still exists, else
+ * the pane that runs its conversation now (a chat that changed account got a
+ * new one), else the read-only preview of the conversation. `missing` when
+ * none is found; `cancelled` when the menu went away while it looked.
+ */
+export async function openHistoryEntry(
+  entry: HistoryEntry,
+  deps: OpenDeps,
+): Promise<OpenResult> {
+  if (entry.paneId && deps.openPane(entry.paneId)) return "opened";
+  const session = await deps.findSession(entry.id).catch(() => null);
+  if (!deps.alive()) return "cancelled";
+  if (!session) return "missing";
+  const paneId = await deps.findLivePane(session).catch(() => null);
+  if (!deps.alive()) return "cancelled";
+  if (paneId && deps.openPane(paneId)) return "opened";
+  deps.openSession(session);
+  return "opened";
+}
+
+// ─── « Lancer »'s tooltip ───────────────────────────────────────────
+
+/** What « Lancer » says on hover: where it opens, or why it cannot. */
+export function launchTip(
+  conversation: string,
+  target: { project: { name: string }; fallback: boolean } | null,
+): string {
+  if (!target)
+    return `Projet « ${conversation} » introuvable, et pas de projet « Claude Desktop »`;
+  if (target.fallback)
+    return `Projet « ${conversation} » introuvable : nouvelle conversation dans ${target.project.name}`;
+  return `Nouvelle conversation dans ${target.project.name}, le rappel en premier message`;
+}

@@ -262,6 +262,32 @@ function newTabId() {
   return `tab-${tabCounter}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/**
+ * Claude session id → the pane of `tabs` already running it (the sessions
+ * overlay's « go to the tab », and « Ouvrir » on a launched reminder). Read
+ * when needed: the hook-written pane map is the only place the pane → session
+ * mapping lives, and panes come and go.
+ */
+async function livePanesBySession(
+  tabs: readonly Tab[],
+): Promise<Record<string, string>> {
+  const paneIds = tabs.flatMap((t) => Object.keys(t.panes));
+  const pairs = await Promise.all(
+    paneIds.map(async (paneId) => {
+      // A chat's session is its own, never its pane map's (a terminal
+      // session may have run there before the chat).
+      const chat = tabs.find((t) => t.panes[paneId])?.panes[paneId]?.chat;
+      const sid = chat
+        ? (liveSessionId(paneId) ?? chat.resume ?? null)
+        : await invoke<string | null>("pane_session_id", {
+            paneId,
+          }).catch(() => null);
+      return sid ? ([sid, paneId] as const) : null;
+    }),
+  );
+  return Object.fromEntries(pairs.filter((p) => p !== null));
+}
+
 interface ProjectMenuState {
   project: Project;
   x: number;
@@ -1590,6 +1616,19 @@ export function App() {
   // ─── Sessions overlay (browse / resume any past conversation) ──
 
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  // The conversation the overlay opens on (« Ouvrir » on a launched reminder),
+  // when its list may not hold it; null for « Sessions récentes ».
+  const [sessionsFocus, setSessionsFocus] = useState<ClaudeSession | null>(
+    null,
+  );
+  const openSessionPreview = useCallback((session: ClaudeSession) => {
+    setSessionsFocus(session);
+    setSessionsOpen(true);
+  }, []);
+  const closeSessions = useCallback(() => {
+    setSessionsOpen(false);
+    setSessionsFocus(null);
+  }, []);
   // Read-only transcript shown directly in the main terminal area. Its message
   // body is parsed only after the user clicks a lightweight sidebar index row.
   const [sessionPreview, setSessionPreview] = useState<ClaudeSession | null>(
@@ -1601,27 +1640,12 @@ export function App() {
     Record<string, string>
   >({});
 
-  // Rebuilt on each open: the hook-written pane map is the only place the pane
-  // → session mapping lives, and panes come and go while the overlay is closed.
+  // Rebuilt on each open: panes come and go while the overlay is closed.
   useEffect(() => {
     if (!sessionsOpen) return;
     let cancelled = false;
-    const paneIds = tabs.flatMap((t) => Object.keys(t.panes));
-    void Promise.all(
-      paneIds.map(async (paneId) => {
-        // A chat's session is its own, never its pane map's (a terminal
-        // session may have run there before the chat).
-        const chat = tabs.find((t) => t.panes[paneId])?.panes[paneId]?.chat;
-        const sid = chat
-          ? (liveSessionId(paneId) ?? chat.resume ?? null)
-          : await invoke<string | null>("pane_session_id", {
-              paneId,
-            }).catch(() => null);
-        return sid ? ([sid, paneId] as const) : null;
-      }),
-    ).then((pairs) => {
-      if (cancelled) return;
-      setLivePaneBySession(Object.fromEntries(pairs.filter((p) => p !== null)));
+    void livePanesBySession(tabs).then((map) => {
+      if (!cancelled) setLivePaneBySession(map);
     });
     return () => {
       cancelled = true;
@@ -2869,6 +2893,29 @@ export function App() {
     });
   }, []);
 
+  // Brings a pane forward as the notification's « open in Arkadia » does (a
+  // chat's ❓ round shows unfolded), for the one place that path serves twice:
+  // the `focus-pane` event and « Ouvrir » on a launched reminder. False when
+  // the pane no longer exists, so the caller can fall back.
+  const openPane = useCallback(
+    (paneId: string): boolean => {
+      if (!paneToTab.current.has(paneId)) return false;
+      revealPane(paneId);
+      openRoundSheet(paneId, liveChatState(paneId).items);
+      return true;
+    },
+    [revealPane],
+  );
+
+  // The pane an open tab runs a conversation in, for « Ouvrir » on a launched
+  // reminder: its pane may have a new id (a chat that changed account), so the
+  // pane it noted is not enough. The sessions overlay's table, read on demand.
+  const findLivePane = useCallback(
+    async (session: ClaudeSession): Promise<string | null> =>
+      (await livePanesBySession(tabsRef.current))[session.id] ?? null,
+    [],
+  );
+
   // « Reprendre » opens the conversation as a chat.
   useEffect(() => {
     chatResumeRef.current = {
@@ -2888,13 +2935,14 @@ export function App() {
   // sign, seen from Arkadia, that the click worked (without it, the chat out
   // of sight looked like a failed click). A failure there would only toast in
   // a window left behind, gone unseen after 8 s: `surface` brings the window
-  // forward, on the tab if it exists.
+  // forward, on the tab if it exists. Gives the id of the pane it opened, or
+  // null when the chat could not open.
   const openReminderChat = useCallback(
     async (
       project: Project,
       prompt: string,
       shown = true,
-    ): Promise<boolean> => {
+    ): Promise<string | null> => {
       const surface = (paneId = "") => {
         if (!shown) bringMainForward(paneId);
       };
@@ -2908,7 +2956,7 @@ export function App() {
       if (!spawned) {
         pushToast("error", `Onglet non créé dans ${project.name}`);
         surface();
-        return false;
+        return null;
       }
       // The chat on the account picked for new tabs, the local model maybe,
       // never Antigravity (a reminder runs on Claude); its terminal
@@ -2931,7 +2979,7 @@ export function App() {
           !(await startLiveChat(spawned.paneId, paneAccount, chat))
         ) {
           surface(spawned.paneId);
-          return false;
+          return null;
         }
         // On the local model, the prompt waits for it, a minute maybe:
         // shown pending, given back to the input on a refusal (`runHeld`).
@@ -2944,9 +2992,9 @@ export function App() {
       } catch (e) {
         pushToast("error", `Prompt non envoyé : ${String(e)}`);
         surface(spawned.paneId);
-        return false;
+        return null;
       }
-      return true;
+      return spawned.paneId;
     },
     [spawnTabFor, startChat, markProjectInput, pushToast],
   );
@@ -2963,8 +3011,7 @@ export function App() {
     let active = true;
     void listen<string>("focus-pane", (event) => {
       if (!active) return;
-      revealPane(event.payload);
-      openRoundSheet(event.payload, liveChatState(event.payload).items);
+      openPane(event.payload);
     }).then((fn) => {
       if (active) unlisten = fn;
       else fn();
@@ -2973,7 +3020,7 @@ export function App() {
       active = false;
       unlisten?.();
     };
-  }, [revealPane]);
+  }, [openPane]);
 
   // ─── Auto-spawn first tab when activating an empty project ────
 
@@ -3282,7 +3329,7 @@ export function App() {
           bringMainForward();
           return;
         }
-        if (await openReminderChat(project, a.message, false)) {
+        if ((await openReminderChat(project, a.message, false)) !== null) {
           pushToast(
             "info",
             `💬 ${a.name ?? "Chat"} ouvert dans ${project.name}`,
@@ -3956,7 +4003,14 @@ export function App() {
           hiddenTabIds={hiddenSidebarTabIds}
           accountMarks={accountMarks}
           remindersPanel={
-            <RemindersButton projects={projects} onLaunch={openReminderChat} />
+            <RemindersButton
+              projects={projects}
+              onLaunch={openReminderChat}
+              openPane={openPane}
+              findLivePane={findLivePane}
+              openSession={openSessionPreview}
+              onToast={pushToast}
+            />
           }
           accountsPanel={
             accounts.state && (
@@ -4212,7 +4266,8 @@ export function App() {
 
       <SessionsOverlay
         open={sessionsOpen}
-        onClose={() => setSessionsOpen(false)}
+        onClose={closeSessions}
+        initialSession={sessionsFocus}
         onResume={resumeSession}
         livePaneBySession={livePaneBySession}
         onFocusPane={revealPane}

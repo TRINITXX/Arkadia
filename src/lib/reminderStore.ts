@@ -1,21 +1,32 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  anchorOf,
   dueReminders,
+  readHistory,
   readReminders,
-  tomorrowAtNine,
+  upcomingReminders,
+  type HistoryEntry,
   type Reminder,
+  type ReminderOutcome,
+  type Repeat,
 } from "@/lib/reminders";
 
 /**
  * The reminders folder as Arkadia reads it: at its start, then every minute
  * (`startReminderPolling`, from App: the sidebar may be folded), Arkadia not
- * being open all the time. The ones due, and those being launched, for the
- * sidebar's « Rappels » and the dot of the folded sidebar's button.
+ * being open all the time. The ones due, those to come and those being
+ * launched, for the sidebar's « Rappels » and the dot of the folded
+ * sidebar's button. The history (`done\`) is read when asked for
+ * (`refreshHistory`), not every minute.
  */
 export interface ReminderView {
   due: readonly Reminder[];
-  /** When `due` was worked out (epoch ms): « prévu à » reads today from it. */
+  /** Alive but not due yet, the soonest first. */
+  upcoming: readonly Reminder[];
+  /** The history, the latest first; empty until `refreshHistory` read it. */
+  history: readonly HistoryEntry[];
+  /** When `due` was worked out (epoch ms). */
   now: number;
   /** Ids « Lancer » is opening: their buttons wait. */
   launching: ReadonlySet<string>;
@@ -24,25 +35,46 @@ export interface ReminderView {
 const POLL_MS = 60_000;
 
 let all: readonly Reminder[] = [];
+let history: readonly HistoryEntry[] = [];
 let launching: ReadonlySet<string> = new Set();
-let view: ReminderView = { due: [], now: Date.now(), launching };
+let view: ReminderView = {
+  due: [],
+  upcoming: [],
+  history,
+  now: Date.now(),
+  launching,
+};
+/** Whether the history was ever asked for: only then do actions read it again. */
+let historyAsked = false;
 const listeners = new Set<() => void>();
 /**
- * Bumped by « Lancer », « Demain » and « × », before and after they write: a read
- * of the folder started before the latest bump may predate them, so it is
- * dropped, never shown over them.
+ * Bumped by every action, before and after it writes: a read of the folder
+ * (or of the history) started before the latest bump may predate it, so it is
+ * dropped, never shown over it.
  */
 let generation = 0;
 
 function recompute(): void {
   const now = Date.now();
-  view = { due: dueReminders(all, now), now, launching };
+  view = {
+    due: dueReminders(all, now),
+    upcoming: upcomingReminders(all, now),
+    history,
+    now,
+    launching,
+  };
   for (const l of listeners) l();
 }
 
 /** The folder's reminders as read (the dev preview gives its own). */
 export function publishReminders(next: readonly Reminder[]): void {
   all = next;
+  recompute();
+}
+
+/** The history as read (the dev preview gives its own). */
+export function publishHistory(next: readonly HistoryEntry[]): void {
+  history = next;
   recompute();
 }
 
@@ -56,6 +88,26 @@ export function refreshReminders(): Promise<void> {
     },
     () => recompute(),
   );
+}
+
+/** Reads `done\` again (the « Faits » tab, when it opens); on a failure the
+ *  history stays. A read an action overtook is dropped and made again. */
+export function refreshHistory(): Promise<void> {
+  historyAsked = true;
+  const started = generation;
+  return invoke<unknown>("reminders_history").then(
+    (raw) => {
+      if (started === generation) publishHistory(readHistory(raw));
+      else return refreshHistory();
+    },
+    (e: unknown) => console.error("[reminders] history", e),
+  );
+}
+
+/** What an action that moves a file into or out of `done\` ends with: the
+ *  history is read again, if it was ever read. */
+function rereadHistory(): Promise<void> {
+  return historyAsked ? refreshHistory() : Promise.resolve();
 }
 
 /** Reads the folder now, then every minute, until the returned stop. */
@@ -88,44 +140,62 @@ function setLaunching(id: string, on: boolean): void {
 
 /**
  * « Lancer »: the reminder is claimed first (its file moves to `done\`, a
- * claim that fails once another took it), then `open` starts its chat. A
- * refused claim opens nothing and reads the folder again; a chat that could
- * not open gives the reminder back.
+ * claim that fails once another took it), then `open` starts its chat and
+ * gives the pane it opened, noted on the history entry. A refused claim opens
+ * nothing and reads the folder again; a chat that could not open (`open`
+ * gives null) gives the reminder back as it was. A series stays, re-armed:
+ * the folder is read again once its chat is open. A reminder not due yet can
+ * be launched: the claim does not look at `at`.
  */
 export async function launchReminder(
   reminder: Reminder,
-  open: () => Promise<boolean>,
+  open: () => Promise<string | null>,
 ): Promise<void> {
   const { id } = reminder;
   if (launching.has(id)) return;
   generation++;
   setLaunching(id, true);
   try {
+    let doneId: string;
     try {
-      await invoke("reminder_claim", { id });
+      doneId = await invoke<string>("reminder_claim", {
+        id,
+        outcome: "launched",
+      });
     } catch (e) {
       console.error("[reminders] claim", e);
       generation++;
       await refreshReminders();
       return;
     }
+    // A read of the folder started during the claim may list it again.
+    generation++;
     all = all.filter((r) => r.id !== id);
-    let opened = false;
+    let paneId: string | null = null;
     try {
-      opened = await open();
+      paneId = await open();
     } catch (e) {
       console.error("[reminders] open", e);
     }
-    if (!opened) {
-      await invoke("reminder_unclaim", { id }).catch((e: unknown) =>
+    if (paneId === null) {
+      await invoke("reminder_unclaim", { doneId }).catch((e: unknown) =>
         console.error("[reminders] unclaim", e),
       );
+      generation++;
+      await refreshReminders();
+      return;
+    }
+    await invoke("reminder_note_pane", { doneId, paneId }).catch((e: unknown) =>
+      console.error("[reminders] note pane", e),
+    );
+    if (reminder.repeat) {
       generation++;
       await refreshReminders();
     }
   } finally {
     generation++;
     setLaunching(id, false);
+    await rereadHistory();
   }
 }
 
@@ -139,7 +209,7 @@ export async function launchReminder(
 let launchingAll = false;
 export async function launchReminders(
   reminders: readonly Reminder[],
-  open: (reminder: Reminder) => (() => Promise<boolean>) | null,
+  open: (reminder: Reminder) => (() => Promise<string | null>) | null,
 ): Promise<void> {
   if (launchingAll) return;
   launchingAll = true;
@@ -156,38 +226,118 @@ export async function launchReminders(
 }
 
 /**
- * « × »: out of the list for good, no chat opened. Its file moves to `done\`
- * as « Lancer » claims it; a refused claim (another took it) reads the
- * folder again.
+ * Out of the list, no chat opened: « × » (`dismissed`) and « Arrêter »
+ * (`stopped`). The file moves to `done\` as « Lancer » claims it; a refused
+ * claim (another took it) reads the folder again. A series that is dismissed
+ * comes back later, re-armed: the folder is read again.
  */
-export async function dismissReminder(reminder: Reminder): Promise<void> {
+async function claimAway(
+  reminder: Reminder,
+  outcome: ReminderOutcome,
+): Promise<void> {
   const { id } = reminder;
   if (launching.has(id)) return;
   generation++;
   publishReminders(all.filter((r) => r.id !== id));
   try {
-    await invoke("reminder_claim", { id });
+    await invoke("reminder_claim", { id, outcome });
     generation++;
-    // A read started during the claim may have listed it again.
-    publishReminders(all.filter((r) => r.id !== id));
+    if (reminder.repeat && outcome !== "stopped") {
+      await refreshReminders();
+    } else {
+      // A read started during the claim may have listed it again.
+      publishReminders(all.filter((r) => r.id !== id));
+    }
   } catch (e) {
-    console.error("[reminders] dismiss", e);
+    console.error(`[reminders] ${outcome}`, e);
+    generation++;
+    await refreshReminders();
+  }
+  await rereadHistory();
+}
+
+/** « × »: this passage is dropped; a series comes back at its next date. */
+export function dismissReminder(reminder: Reminder): Promise<void> {
+  return claimAway(reminder, "dismissed");
+}
+
+/** « Arrêter »: a series ends, a single reminder is dropped for good. */
+export function stopReminder(reminder: Reminder): Promise<void> {
+  return claimAway(reminder, "stopped");
+}
+
+/** « Demain », « Dans une semaine », a picked date: due at `at` (ISO UTC). */
+export async function setReminderAt(
+  reminder: Reminder,
+  at: string,
+): Promise<void> {
+  if (launching.has(reminder.id)) return;
+  generation++;
+  // Rust pins a series' rhythm on the `at` it had: the label keeps its weekday.
+  publishReminders(
+    all.map((r) =>
+      r.id === reminder.id
+        ? {
+            ...r,
+            at,
+            ...(r.repeat ? { anchorAt: r.anchorAt ?? anchorOf(r.at) } : {}),
+          }
+        : r,
+    ),
+  );
+  try {
+    await invoke("reminder_set_at", { id: reminder.id, at });
+    generation++;
+  } catch (e) {
+    console.error("[reminders] set at", e);
     generation++;
     await refreshReminders();
   }
 }
 
-/** « Demain »: due again tomorrow at 9:00, out of the list till then. */
-export async function postponeReminder(reminder: Reminder): Promise<void> {
-  const at = tomorrowAtNine(new Date());
+/** Makes it a series, or (`null`) a single reminder again. */
+export async function setReminderRepeat(
+  reminder: Reminder,
+  repeat: Repeat | null,
+): Promise<void> {
+  if (launching.has(reminder.id)) return;
   generation++;
-  publishReminders(all.map((r) => (r.id === reminder.id ? { ...r, at } : r)));
+  publishReminders(
+    all.map((r) => {
+      if (r.id !== reminder.id) return r;
+      // A new rhythm starts from the date the reminder has now.
+      const { repeat: _old, anchorAt: _anchor, ...rest } = r;
+      return repeat ? { ...rest, repeat } : rest;
+    }),
+  );
   try {
-    await invoke("reminder_postpone", { id: reminder.id, at });
+    await invoke("reminder_set_repeat", { id: reminder.id, repeat });
     generation++;
   } catch (e) {
-    console.error("[reminders] postpone", e);
+    console.error("[reminders] set repeat", e);
     generation++;
     await refreshReminders();
+  }
+}
+
+/**
+ * « Remettre en attente »: the entry leaves the history and is due again at
+ * once. False when it was refused (a reminder already has its id): the
+ * history and the folder are read again.
+ */
+export async function requeueReminder(entry: HistoryEntry): Promise<boolean> {
+  generation++;
+  history = history.filter((h) => h.id !== entry.id);
+  recompute();
+  try {
+    await invoke("reminder_requeue", { doneId: entry.id });
+    generation++;
+    await refreshReminders();
+    return true;
+  } catch (e) {
+    console.error("[reminders] requeue", e);
+    generation++;
+    await Promise.all([refreshReminders(), refreshHistory()]);
+    return false;
   }
 }
