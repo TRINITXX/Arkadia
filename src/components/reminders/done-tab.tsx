@@ -1,16 +1,17 @@
 import { useMemo, useState } from "react";
+import { DayHeading } from "@/components/reminders/day-heading";
 import { DoneLine } from "@/components/reminders/done-line";
 import { EmptyNote } from "@/components/reminders/empty-note";
 import { ProjectCard } from "@/components/reminders/project-card";
-import { isSearching, visibleHistory } from "@/lib/reminderMenu";
+import { historyByDay, isSearching, visibleHistory } from "@/lib/reminderMenu";
 import { requeueReminder } from "@/lib/reminderStore";
-import { groupByProject, type HistoryEntry } from "@/lib/reminders";
+import type { HistoryEntry } from "@/lib/reminders";
 import { useMounted } from "@/lib/useMounted";
 import type { Project } from "@/types";
 
 /**
  * « Faits »: the last 7 days of the history, or all of it for a search; a
- * card per project, the latest first.
+ * day per date, then a card per project, the latest first.
  */
 export function DoneTab({
   history,
@@ -29,8 +30,8 @@ export function DoneTab({
   const [openId, setOpenId] = useState<string | null>(null);
   const mounted = useMounted();
   const [note, setNote] = useState<{ id: string; text: string } | null>(null);
-  const groups = useMemo(
-    () => groupByProject(visibleHistory(history, query, now), projects),
+  const days = useMemo(
+    () => historyByDay(visibleHistory(history, query, now), projects, now),
     [history, query, now, projects],
   );
 
@@ -45,7 +46,7 @@ export function DoneTab({
     setOpenId(entry.id);
   };
 
-  if (groups.length === 0) {
+  if (days.length === 0) {
     return (
       <EmptyNote>
         {isSearching(query)
@@ -54,30 +55,36 @@ export function DoneTab({
       </EmptyNote>
     );
   }
-  const date = new Date(now);
   return (
     <>
-      {groups.map((group) => (
-        <ProjectCard
-          key={group.name}
-          name={group.name}
-          color={group.project?.color}
+      {days.map((day) => (
+        <section
+          key={day.key}
+          className="mt-1.5 flex flex-col gap-2 first:mt-0"
         >
-          {group.items.map((entry) => (
-            <DoneLine
-              key={entry.id}
-              entry={entry}
-              now={date}
-              open={openId === entry.id}
-              note={note?.id === entry.id ? note.text : null}
-              onToggle={() =>
-                setOpenId((id) => (id === entry.id ? null : entry.id))
-              }
-              onOpen={onOpen}
-              onRequeue={(e) => void requeue(e)}
-            />
+          <DayHeading label={day.label} count={day.count} />
+          {day.projects.map((group) => (
+            <ProjectCard
+              key={group.name}
+              name={group.name}
+              color={group.project?.color}
+            >
+              {group.items.map((entry) => (
+                <DoneLine
+                  key={entry.id}
+                  entry={entry}
+                  open={openId === entry.id}
+                  note={note?.id === entry.id ? note.text : null}
+                  onToggle={() =>
+                    setOpenId((id) => (id === entry.id ? null : entry.id))
+                  }
+                  onOpen={onOpen}
+                  onRequeue={(e) => void requeue(e)}
+                />
+              ))}
+            </ProjectCard>
           ))}
-        </ProjectCard>
+        </section>
       ))}
     </>
   );

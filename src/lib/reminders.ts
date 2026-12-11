@@ -194,14 +194,24 @@ const WEEKDAYS = [
   "samedi",
 ];
 
-/** « lun. », « dim. »: the first three letters and a dot. */
-const shortWeekday = (d: Date) => `${WEEKDAYS[d.getDay()].slice(0, 3)}.`;
+const MONTHS = [
+  "janvier",
+  "février",
+  "mars",
+  "avril",
+  "mai",
+  "juin",
+  "juillet",
+  "août",
+  "septembre",
+  "octobre",
+  "novembre",
+  "décembre",
+];
 
-/** « 15/01 ». */
-const dayMonth = (d: Date) => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
-
-/** « 9 h », « 9 h 23 ». */
-function hourLabel(d: Date): string {
+/** « 9 h », « 9 h 23 »: the local time of an ISO date. */
+export function hourLabel(iso: string): string {
+  const d = new Date(iso);
   return d.getMinutes() === 0
     ? `${d.getHours()} h`
     : `${d.getHours()} h ${pad(d.getMinutes())}`;
@@ -236,26 +246,19 @@ export function repeatLabel(repeat: Repeat, at: string): string {
   return `${rhythm} · ${times === 1 ? "dernière fois" : `encore ${times} fois`}`;
 }
 
-/** The day of a reminder « À venir »: « aujourd'hui », « demain », then
- *  « dim. 13 » up to a week away, « 15/01 » beyond. */
-export function upcomingDayLabel(at: string, now: Date): string {
-  const date = new Date(at);
+/** The heading of a day in « À venir » and « Faits »: « Aujourd'hui »,
+ *  « Demain », « Hier », « Avant-hier », else « Dimanche 13 décembre »,
+ *  the year added when it is not `now`'s. */
+export function dayHeading(date: Date, now: Date): string {
   const days = daysBetween(now, date);
-  if (days <= 0) return "aujourd'hui";
-  if (days === 1) return "demain";
-  if (days <= 7) return `${shortWeekday(date)} ${date.getDate()}`;
-  return dayMonth(date);
-}
-
-/** When an entry of the history happened (`doneAt`, else `at`): « 9 h 23 »
- *  today, « hier », « mar. 8 » within a week, « 15/11 » before. */
-export function historyTimeLabel(entry: HistoryEntry, now: Date): string {
-  const date = new Date(entry.doneAt ?? entry.at);
-  const days = daysBetween(date, now);
-  if (days <= 0) return hourLabel(date);
-  if (days === 1) return "hier";
-  if (days <= 7) return `${shortWeekday(date)} ${date.getDate()}`;
-  return dayMonth(date);
+  if (days === 0) return "Aujourd'hui";
+  if (days === 1) return "Demain";
+  if (days === -1) return "Hier";
+  if (days === -2) return "Avant-hier";
+  const weekday = WEEKDAYS[date.getDay()];
+  const year =
+    date.getFullYear() === now.getFullYear() ? "" : ` ${date.getFullYear()}`;
+  return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)} ${date.getDate()} ${MONTHS[date.getMonth()]}${year}`;
 }
 
 /** « Dans une semaine »: 7 days on at 9:00 local time, as ISO UTC. */

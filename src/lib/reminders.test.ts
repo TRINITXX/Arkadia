@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   dueReminders,
+  dayHeading,
   groupByProject,
-  historyTimeLabel,
+  hourLabel,
   inOneWeek,
   readHistory,
   readReminders,
@@ -12,7 +13,6 @@ import {
   repeatLabel,
   rhythmAt,
   tomorrowAtNine,
-  upcomingDayLabel,
   upcomingReminders,
   type HistoryEntry,
   type Reminder,
@@ -264,55 +264,29 @@ describe("repeatLabel with times", () => {
   });
 });
 
-describe("upcomingDayLabel", () => {
-  const now = local(11, 8, 14); // a Sunday
+describe("dayHeading", () => {
+  const now = local(12, 11, 14); // a Friday
 
-  it("says tomorrow, then the weekday and day, then the date past a week", () => {
-    expect(upcomingDayLabel(local(11, 8, 18).toISOString(), now)).toBe(
-      "aujourd'hui",
+  it("names the days around today", () => {
+    expect(dayHeading(local(12, 11, 23), now)).toBe("Aujourd'hui");
+    expect(dayHeading(local(12, 12, 9), now)).toBe("Demain");
+    expect(dayHeading(local(12, 10, 9), now)).toBe("Hier");
+    expect(dayHeading(local(12, 9, 9), now)).toBe("Avant-hier");
+  });
+
+  it("gives the weekday and the date further, the year when it differs", () => {
+    expect(dayHeading(local(12, 13, 9), now)).toBe("Dimanche 13 décembre");
+    expect(dayHeading(local(12, 8, 9), now)).toBe("Mardi 8 décembre");
+    expect(dayHeading(new Date(2027, 0, 4, 9), now)).toBe(
+      "Lundi 4 janvier 2027",
     );
-    expect(upcomingDayLabel(local(11, 9, 9).toISOString(), now)).toBe("demain");
-    expect(upcomingDayLabel(local(11, 13, 9).toISOString(), now)).toBe(
-      "ven. 13",
-    );
-    expect(upcomingDayLabel(local(11, 15, 9).toISOString(), now)).toBe(
-      "dim. 15",
-    );
-    expect(upcomingDayLabel(local(11, 16, 9).toISOString(), now)).toBe("16/11");
-    expect(
-      upcomingDayLabel(local(1, 20, 9).toISOString(), local(1, 2, 9)),
-    ).toBe("20/01");
   });
 });
 
-describe("historyTimeLabel", () => {
-  const now = local(11, 16, 14); // a Monday
-  const entry = (at: Date, doneAt?: Date): HistoryEntry => ({
-    ...reminder("h", at),
-    outcome: "launched",
-    ...(doneAt ? { doneAt: doneAt.toISOString() } : {}),
-  });
-
-  it("gives the hour today, then yesterday, the weekday, the date", () => {
-    expect(
-      historyTimeLabel(entry(local(11, 1, 9), local(11, 16, 9, 23)), now),
-    ).toBe("9 h 23");
-    expect(
-      historyTimeLabel(entry(local(11, 1, 9), local(11, 16, 9)), now),
-    ).toBe("9 h");
-    expect(
-      historyTimeLabel(entry(local(11, 1, 9), local(11, 15, 22)), now),
-    ).toBe("hier");
-    expect(
-      historyTimeLabel(entry(local(11, 1, 9), local(11, 11, 9)), now),
-    ).toBe("mer. 11");
-    expect(historyTimeLabel(entry(local(11, 1, 9), local(11, 3, 9)), now)).toBe(
-      "03/11",
-    );
-  });
-
-  it("falls back on `at` for an entry without doneAt", () => {
-    expect(historyTimeLabel(entry(local(11, 15, 9)), now)).toBe("hier");
+describe("hourLabel", () => {
+  it("drops the minutes on the hour", () => {
+    expect(hourLabel(local(12, 11, 9).toISOString())).toBe("9 h");
+    expect(hourLabel(local(12, 11, 9, 5).toISOString())).toBe("9 h 05");
   });
 });
 

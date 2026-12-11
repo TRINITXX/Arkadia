@@ -11,29 +11,27 @@ import {
   stopReminder,
 } from "@/lib/reminderStore";
 import {
+  hourLabel,
   repeatLabel,
   reminderTitle,
   rhythmAt,
-  upcomingDayLabel,
   type Reminder,
 } from "@/lib/reminders";
 import type { ReminderLauncher } from "@/lib/useReminderLauncher";
 
 /**
- * A reminder to come: its rhythm or its day at the right. Unfolded, a single
- * one offers « Lancer maintenant », a date and « Supprimer »; a series, its
- * rhythms as pills as well, and « Arrêter ».
+ * A reminder to come: its rhythm or its hour at the right (its day heads
+ * it). Unfolded, a single one offers « Lancer maintenant », a date and
+ * « Supprimer »; a series, its rhythms as pills as well, and « Arrêter ».
  */
 export function NextLine({
   reminder,
-  now,
   launcher,
   launching,
   open,
   onToggle,
 }: {
   reminder: Reminder;
-  now: Date;
   launcher: ReminderLauncher;
   launching: boolean;
   open: boolean;
@@ -49,7 +47,7 @@ export function NextLine({
       meta={
         repeat
           ? repeatLabel(repeat, rhythmAt(reminder))
-          : upcomingDayLabel(reminder.at, now)
+          : hourLabel(reminder.at)
       }
       open={open}
       onToggle={onToggle}

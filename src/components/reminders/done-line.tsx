@@ -3,21 +3,17 @@ import { PromptExcerpt } from "@/components/reminders/prompt-excerpt";
 import { ReminderLine } from "@/components/reminders/reminder-line";
 import { KIT } from "@/components/reminders/reminder-kit";
 import { historyOutcomeLabel } from "@/lib/reminderMenu";
-import {
-  historyTimeLabel,
-  reminderTitle,
-  type HistoryEntry,
-} from "@/lib/reminders";
+import { hourLabel, reminderTitle, type HistoryEntry } from "@/lib/reminders";
 import { useMounted } from "@/lib/useMounted";
 
 /**
- * A reminder of the history: its time and « Ouvrir » when it was launched,
- * « écarté » or « série arrêtée » otherwise. Unfolded: « Remettre en
- * attente », « Voir le rappel » (its prompt), and what a refusal said.
+ * A reminder of the history (its day heads it): its hour and « Ouvrir »
+ * when it was launched, « écarté » or « série arrêtée » otherwise. Unfolded:
+ * « Remettre en attente », « Voir le rappel » (its prompt), and what a
+ * refusal said.
  */
 export function DoneLine({
   entry,
-  now,
   open,
   note,
   onToggle,
@@ -25,7 +21,6 @@ export function DoneLine({
   onRequeue,
 }: {
   entry: HistoryEntry;
-  now: Date;
   open: boolean;
   /** Why « Remettre en attente » was refused, if it was. */
   note: string | null;
@@ -40,7 +35,7 @@ export function DoneLine({
   return (
     <ReminderLine
       title={reminderTitle(entry.subject)}
-      meta={historyOutcomeLabel(entry) ?? historyTimeLabel(entry, now)}
+      meta={historyOutcomeLabel(entry) ?? hourLabel(entry.doneAt ?? entry.at)}
       open={open}
       onToggle={onToggle}
       actions={

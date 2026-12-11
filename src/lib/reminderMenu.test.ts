@@ -6,6 +6,7 @@ import {
   defaultTab,
   DOUBLE_CLICK_MS,
   groupUpcoming,
+  historyByDay,
   launchTip,
   historyOutcomeLabel,
   openHistoryEntry,
@@ -14,6 +15,7 @@ import {
   repeatPills,
   searchReminders,
   toDatetimeLocal,
+  upcomingByDay,
   visibleHistory,
   type OpenDeps,
 } from "@/lib/reminderMenu";
@@ -125,6 +127,74 @@ describe("groupUpcoming", () => {
     const groups = groupUpcoming(list, projects);
     expect(groups.map((g) => g.name)).toEqual(["GTA 6", "Arkadia"]);
     expect(groups[0].items.map((r) => r.id)).toEqual(["g2", "g1"]);
+  });
+});
+
+describe("upcomingByDay", () => {
+  const projects = [
+    { name: "Arkadia", path: "C:\\Arkadia" },
+    { name: "GTA 6", path: "C:\\GTA 6" },
+  ];
+  const now = local(12, 11, 14).getTime();
+
+  it("gives a day per date, the soonest first, then its projects", () => {
+    const list = [
+      reminder("a13", local(12, 13, 9)),
+      reminder("g12", local(12, 12, 11), { conversation: "GTA 6" }),
+      reminder("a12", local(12, 12, 9)),
+      reminder("g13", local(12, 13, 8), {
+        conversation: "GTA 6",
+        repeat: { every: 1, unit: "day" },
+      }),
+    ];
+    const days = upcomingByDay(list, projects, now);
+    expect(days.map((d) => [d.label, d.count])).toEqual([
+      ["Demain", 2],
+      ["Dimanche 13 décembre", 2],
+    ]);
+    expect(days[0].projects.map((g) => g.name)).toEqual(["Arkadia", "GTA 6"]);
+    expect(days[1].projects.map((g) => g.name)).toEqual(["GTA 6", "Arkadia"]);
+  });
+
+  it("keeps the series first in a day's card", () => {
+    const list = [
+      reminder("single", local(12, 12, 8)),
+      reminder("series", local(12, 12, 10), {
+        repeat: { every: 1, unit: "week" },
+      }),
+    ];
+    const [day] = upcomingByDay(list, projects, now);
+    expect(day.projects[0].items.map((r) => r.id)).toEqual([
+      "series",
+      "single",
+    ]);
+  });
+});
+
+describe("historyByDay", () => {
+  const projects = [
+    { name: "Arkadia", path: "C:\\Arkadia" },
+    { name: "GTA 6", path: "C:\\GTA 6" },
+  ];
+  const now = local(12, 11, 14).getTime();
+
+  it("gives a day per date, the latest first, by when it was done", () => {
+    const history = [
+      entry("today-gta", local(12, 11, 10), { conversation: "GTA 6" }),
+      entry("today-ark", local(12, 11, 9)),
+      // Done yesterday, though due long before: `doneAt` decides its day.
+      entry("yesterday", local(12, 1, 9), {
+        doneAt: local(12, 10, 18).toISOString(),
+      }),
+      entry("before", local(12, 9, 9)),
+    ];
+    const days = historyByDay(visibleHistory(history, "", now), projects, now);
+    expect(days.map((d) => [d.label, d.count])).toEqual([
+      ["Aujourd'hui", 2],
+      ["Hier", 1],
+      ["Avant-hier", 1],
+    ]);
+    expect(days[0].projects.map((g) => g.name)).toEqual(["GTA 6", "Arkadia"]);
   });
 });
 

@@ -1,4 +1,5 @@
 import {
+  dayHeading,
   groupByProject,
   rhythmLabel,
   reminderTitle,
@@ -71,6 +72,83 @@ export function groupUpcoming<P extends { name: string; path: string }>(
   }));
 }
 
+// ─── By day ─────────────────────────────────────────────────────────
+
+/** A day of « À venir » or « Faits »: its heading, then a card per project. */
+export interface DayGroup<T, P> {
+  /** The local day, « 2026-12-13 ». */
+  key: string;
+  /** `dayHeading`: « Demain », « Dimanche 13 décembre ». */
+  label: string;
+  /** How many items the day holds, all projects together. */
+  count: number;
+  projects: ProjectGroup<T, P>[];
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+const localDay = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+/**
+ * `items` cut into local days, in the order their days first come (pass them
+ * sorted), each day's items grouped by `group`.
+ */
+function splitByDay<T, P>(
+  items: readonly T[],
+  timeOf: (item: T) => number,
+  now: number,
+  group: (items: readonly T[]) => ProjectGroup<T, P>[],
+): DayGroup<T, P>[] {
+  const days = new Map<string, { date: Date; items: T[] }>();
+  for (const item of items) {
+    const date = new Date(timeOf(item));
+    const key = localDay(date);
+    const day = days.get(key);
+    if (day) day.items.push(item);
+    else days.set(key, { date, items: [item] });
+  }
+  const today = new Date(now);
+  return [...days].map(([key, day]) => ({
+    key,
+    label: dayHeading(day.date, today),
+    count: day.items.length,
+    projects: group(day.items),
+  }));
+}
+
+/**
+ * « À venir »: a day per date, the soonest first, then a card per project
+ * (`groupUpcoming`: the series first in a card).
+ */
+export function upcomingByDay<P extends { name: string; path: string }>(
+  items: readonly Reminder[],
+  projects: readonly P[],
+  now: number,
+): DayGroup<Reminder, P>[] {
+  const sorted = [...items].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return splitByDay(
+    sorted,
+    (r) => Date.parse(r.at),
+    now,
+    (dayItems) => groupUpcoming(dayItems, projects),
+  );
+}
+
+/**
+ * « Faits »: a day per date, the latest first, then a card per project, the
+ * project done last first. `entries` come as `visibleHistory` gives them.
+ */
+export function historyByDay<P extends { name: string; path: string }>(
+  entries: readonly HistoryEntry[],
+  projects: readonly P[],
+  now: number,
+): DayGroup<HistoryEntry, P>[] {
+  return splitByDay(entries, historyTime, now, (dayItems) =>
+    groupByProject(dayItems, projects),
+  );
+}
+
 // ─── « Faits » ──────────────────────────────────────────────────────
 
 export const HISTORY_DAYS = 7;
@@ -135,8 +213,6 @@ export function confirmLabel(count: number): string {
 }
 
 // ─── Dates ──────────────────────────────────────────────────────────
-
-const pad = (n: number) => String(n).padStart(2, "0");
 
 /** What an `<input type="datetime-local">` takes: local « 2026-12-12T09:00 ». */
 export function toDatetimeLocal(date: Date): string {
