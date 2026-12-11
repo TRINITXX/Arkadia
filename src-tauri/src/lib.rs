@@ -231,6 +231,9 @@ pub fn run() {
                         }
                     });
                 }
+                // The reminders folder, so a reminder shows up the moment it
+                // is dropped (the daily build only).
+                reminders::spawn_watcher(app_handle.clone());
                 // Claude in Chrome calls of the panes: their Chrome window
                 // goes in the artifact panel (chrome_view).
                 chrome_view::spawn(app_handle.clone());

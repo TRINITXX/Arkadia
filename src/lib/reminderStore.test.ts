@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   dismissReminder,
   launchReminder,
@@ -15,6 +17,7 @@ import {
   requeueReminder,
   setReminderAt,
   setReminderRepeat,
+  startReminderPolling,
   stopReminder,
 } from "@/lib/reminderStore";
 import type { HistoryEntry, Reminder } from "@/lib/reminders";
@@ -407,5 +410,76 @@ describe("reminderStore", () => {
     expect(calls).not.toContain("reminder_set_repeat");
     finishOpen();
     await launch;
+  });
+});
+
+describe("startReminderPolling", () => {
+  const handlers = new Map<string, (e: { payload: void }) => void>();
+  const soon = (ms: number): Reminder => ({
+    ...due,
+    id: "later",
+    at: new Date(Date.now() + ms).toISOString(),
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    handlers.clear();
+    vi.mocked(listen).mockImplementation(((
+      event: string,
+      handler: () => void,
+    ) => {
+      handlers.set(event, handler);
+      return Promise.resolve(() => handlers.delete(event));
+    }) as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads the folder again when Rust says it changed", async () => {
+    await refreshHistory();
+    const stop = startReminderPolling();
+    calls.length = 0;
+    handlers.get("reminders-changed")?.({ payload: undefined });
+    // The history too, since it was asked for.
+    expect(calls).toEqual(["reminders_list", "reminders_history"]);
+    stop();
+  });
+
+  it("reads the folder when the soonest reminder to come falls due", async () => {
+    const stop = startReminderPolling();
+    answerList([soon(5_000)]);
+    await vi.advanceTimersByTimeAsync(0);
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(["reminders_list"]);
+    stop();
+  });
+
+  it("clamps a delay past setTimeout's longest one", async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const stop = startReminderPolling();
+    answerList([soon(40 * 86_400_000)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setTimeoutSpy).toHaveBeenCalledWith(
+      expect.any(Function),
+      2_147_483_647,
+    );
+    stop();
+  });
+
+  it("clears the poll, the timer and the listener when stopped", async () => {
+    const stop = startReminderPolling();
+    answerList([soon(5_000)]);
+    await vi.advanceTimersByTimeAsync(0);
+    stop();
+    calls.length = 0;
+    handlers.get("reminders-changed")?.({ payload: undefined });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -3,7 +3,9 @@
 //! (`{ id, conversation, subject, prompt, at, createdAt, repeat? }`, `at` in
 //! ISO UTC). Arkadia is not open all the time: the page reads the folder at
 //! startup, then every minute, and lists those that fell due beside the
-//! sidebar.
+//! sidebar. The daily instance also watches the folder (`spawn_watcher`) and
+//! tells the page at once when a file comes, goes or changes, so a reminder
+//! dropped by the script does not wait for the next minute.
 //!
 //! « Lancer » first claims a reminder (its file moves to `reminders\done\`,
 //! a claim that fails once the file is gone), then opens its chat, notes the
@@ -32,13 +34,17 @@
 //! instance: they list nothing, so one reminder is never launched twice.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Once;
+use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{
     DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc,
 };
+use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+use tauri::{AppHandle, Emitter};
 
 use crate::sessions::SessionEntry;
 
@@ -755,6 +761,69 @@ pub async fn reminder_find_session(done_id: String) -> Result<Option<SessionEntr
     find_session_in(&reminders_dir(), &projects, &done_id)
 }
 
+/// Whether a changed path is a reminder file: a `.json` straight in the
+/// folder. `done\` (the folder itself or what it holds) and the temp files
+/// (`<id>.json.tmp`, `.<id>.next.tmp`) are left out.
+fn is_reminder_file(dir: &Path, path: &Path) -> bool {
+    path.parent() == Some(dir) && path.extension().is_some_and(|e| e == "json")
+}
+
+/// A burst of changes (a temp file written then renamed, a claim) is one
+/// event: once the first change is seen, the page is told when the folder
+/// has been quiet this long...
+const QUIET: StdDuration = StdDuration::from_millis(80);
+/// ...or when the burst has lasted this long.
+const BURST_MAX: StdDuration = StdDuration::from_millis(250);
+
+/// Tells the page (`reminders-changed`) when the folder changes, for the
+/// app's lifetime. Only the daily build, as the commands: Lab and `tauri dev`
+/// list nothing. On a failure the page's minute poll stays the fallback.
+pub fn spawn_watcher(app: AppHandle) {
+    if !ENABLED {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = run_watcher(&app, &reminders_dir()) {
+            eprintln!("[arkadia reminders] watcher stopped: {e}");
+        }
+    });
+}
+
+fn run_watcher(app: &AppHandle, dir: &Path) -> notify::Result<()> {
+    // Missing on a fresh machine: the watch would fail.
+    std::fs::create_dir_all(dir)?;
+    let (tx, rx) = channel::<notify::Result<Event>>();
+    let mut watcher = RecommendedWatcher::new(tx, Config::default())?;
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    // A watcher error (a full event buffer) may hide a change: read again.
+    let relevant = |event: &notify::Result<Event>| {
+        event.as_ref().map_or(true, |e| {
+            !matches!(e.kind, EventKind::Access(_))
+                && e.paths.iter().any(|p| is_reminder_file(dir, p))
+        })
+    };
+    loop {
+        // Waits for a change that matters, then for the burst to settle.
+        match rx.recv() {
+            Ok(event) if relevant(&event) => {}
+            Ok(_) => continue,
+            Err(_) => return Ok(()),
+        }
+        let started = Instant::now();
+        loop {
+            let Some(left) = BURST_MAX.checked_sub(started.elapsed()) else {
+                break;
+            };
+            match rx.recv_timeout(QUIET.min(left)) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+        let _ = app.emit_to("main", "reminders-changed", ());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,6 +881,17 @@ mod tests {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    #[test]
+    fn watches_only_json_files_at_the_top_of_the_folder() {
+        let dir = Path::new("C:/data/reminders");
+        assert!(is_reminder_file(dir, &dir.join("abc-1.json")));
+        assert!(!is_reminder_file(dir, &dir.join("abc-1.json.tmp")));
+        assert!(!is_reminder_file(dir, &dir.join(".abc-1.next.tmp")));
+        assert!(!is_reminder_file(dir, &dir.join("done")));
+        assert!(!is_reminder_file(dir, &dir.join("done").join("abc-1.json")));
+        assert!(!is_reminder_file(dir, Path::new("C:/data/abc-1.json")));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { subscribeStable } from "@/lib/tauriEvents";
 import {
   anchorOf,
   dueReminders,
@@ -13,9 +15,11 @@ import {
 } from "@/lib/reminders";
 
 /**
- * The reminders folder as Arkadia reads it: at its start, then every minute
- * (`startReminderPolling`, from App: the sidebar may be folded), Arkadia not
- * being open all the time. The ones due, those to come and those being
+ * The reminders folder as Arkadia reads it: at its start, as soon as a file
+ * changes there (`reminders-changed`), when the earliest reminder to come
+ * falls due, and every minute as a fallback (`startReminderPolling`, from
+ * App: the sidebar may be folded), Arkadia not being open all the time. The
+ * ones due, those to come and those being
  * launched, for the sidebar's « Rappels » and the dot of the folded
  * sidebar's button. The history (`done\`) is read when asked for
  * (`refreshHistory`), not every minute.
@@ -33,6 +37,8 @@ export interface ReminderView {
 }
 
 const POLL_MS = 60_000;
+/** The longest delay `setTimeout` takes (2^31 - 1 ms, about 24.8 days). */
+const MAX_TIMER_MS = 2_147_483_647;
 
 let all: readonly Reminder[] = [];
 let history: readonly HistoryEntry[] = [];
@@ -110,11 +116,52 @@ function rereadHistory(): Promise<void> {
   return historyAsked ? refreshHistory() : Promise.resolve();
 }
 
-/** Reads the folder now, then every minute, until the returned stop. */
+/**
+ * Reads the folder now, then when Rust says it changed (`reminders-changed`,
+ * a file came, went or changed), when the soonest reminder to come falls due,
+ * and every minute as the fallback, until the returned stop.
+ */
 export function startReminderPolling(): () => void {
   void refreshReminders();
   const timer = setInterval(() => void refreshReminders(), POLL_MS);
-  return () => clearInterval(timer);
+  const unlisten = subscribeStable<void>(listen, "reminders-changed", () => {
+    void Promise.all([refreshReminders(), rereadHistory()]);
+  });
+  // One timer, on the earliest `at` still ahead: re-armed whenever the list
+  // changes, so a reminder due at 9:00 shows at 9:00, not up to a minute later.
+  let wake: ReturnType<typeof setTimeout> | undefined;
+  let wakeAt: number | undefined;
+  const arm = () => {
+    const now = Date.now();
+    let next: number | undefined;
+    for (const r of all) {
+      const at = Date.parse(r.at);
+      if (at > now && (next === undefined || at < next)) next = at;
+    }
+    if (next === wakeAt) return;
+    clearTimeout(wake);
+    wakeAt = next;
+    wake =
+      next === undefined
+        ? undefined
+        : setTimeout(
+            () => {
+              // Spent: the read re-arms for the next one (or this one, if
+              // the delay was clamped or the timer fired early).
+              wakeAt = undefined;
+              void refreshReminders();
+            },
+            Math.min(Math.max(next - now, 0), MAX_TIMER_MS),
+          );
+  };
+  listeners.add(arm);
+  arm();
+  return () => {
+    clearInterval(timer);
+    unlisten();
+    listeners.delete(arm);
+    clearTimeout(wake);
+  };
 }
 
 export function reminderView(): ReminderView {
