@@ -345,12 +345,12 @@ describe("groupByProject", () => {
   ];
   const item = (id: string, conversation: string) => ({ id, conversation });
 
-  it("groups by project, in the order received", () => {
+  it("groups by project, the projects in alphabetical order", () => {
     const groups = groupByProject(
       [
+        item("c", "VTC"),
         item("a", "arkadia"),
         item("b", "GTA 6"),
-        item("c", "VTC"),
         item("d", "Arkadia"),
         item("e", "gta 6"),
       ],
@@ -367,5 +367,19 @@ describe("groupByProject", () => {
       null,
       projects[1],
     ]);
+  });
+
+  // Bug of 12/12: launching a project's first reminder moved its card down.
+  it("keeps the other cards in place when a reminder leaves", () => {
+    const list = [
+      item("g1", "GTA 6"),
+      item("a1", "Arkadia"),
+      item("g2", "GTA 6"),
+      item("v1", "VTC"),
+    ];
+    const names = (items: typeof list) =>
+      groupByProject(items, projects).map((g) => g.name);
+    expect(names(list)).toEqual(["Arkadia", "GTA 6", "VTC"]);
+    expect(names(list.filter((i) => i.id !== "g1"))).toEqual(names(list));
   });
 });

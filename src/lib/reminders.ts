@@ -320,8 +320,10 @@ export interface ProjectGroup<T, P> {
 }
 
 /**
- * The items by project, the groups in the order their first item comes, the
+ * The items by project, the groups in alphabetical order of their name, the
  * items in the order received. « arkadia » and « Arkadia » are one group.
+ * The groups' order hangs on their names only: launching, putting off or
+ * giving back a reminder never moves the other cards.
  */
 export function groupByProject<
   T extends { conversation: string },
@@ -336,5 +338,7 @@ export function groupByProject<
     if (group) group.items.push(item);
     else groups.set(key, { name, project, items: [item] });
   }
-  return [...groups.values()];
+  return [...groups.values()].sort((a, b) =>
+    a.name.localeCompare(b.name, "fr", { sensitivity: "base", numeric: true }),
+  );
 }

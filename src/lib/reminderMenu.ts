@@ -59,8 +59,8 @@ export function orderUpcoming(items: readonly Reminder[]): Reminder[] {
 }
 
 /**
- * One group per project, the one holding the soonest reminder first (`items`
- * come soonest first), each group's items ordered by `orderUpcoming`.
+ * One group per project (`groupByProject`'s order), each group's items
+ * ordered by `orderUpcoming`.
  */
 export function groupUpcoming<P extends { name: string; path: string }>(
   items: readonly Reminder[],
@@ -136,8 +136,8 @@ export function upcomingByDay<P extends { name: string; path: string }>(
 }
 
 /**
- * « Faits »: a day per date, the latest first, then a card per project, the
- * project done last first. `entries` come as `visibleHistory` gives them.
+ * « Faits »: a day per date, the latest first, then a card per project.
+ * `entries` come as `visibleHistory` gives them.
  */
 export function historyByDay<P extends { name: string; path: string }>(
   entries: readonly HistoryEntry[],

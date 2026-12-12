@@ -115,7 +115,7 @@ describe("groupUpcoming", () => {
     { name: "GTA 6", path: "C:\\GTA 6" },
   ];
 
-  it("keeps the soonest project first and the series first in a card", () => {
+  it("keeps the series first in a card", () => {
     const list = [
       reminder("g1", local(12, 12, 9), { conversation: "GTA 6" }),
       reminder("a1", local(12, 13, 9)),
@@ -125,8 +125,8 @@ describe("groupUpcoming", () => {
       }),
     ];
     const groups = groupUpcoming(list, projects);
-    expect(groups.map((g) => g.name)).toEqual(["GTA 6", "Arkadia"]);
-    expect(groups[0].items.map((r) => r.id)).toEqual(["g2", "g1"]);
+    expect(groups.map((g) => g.name)).toEqual(["Arkadia", "GTA 6"]);
+    expect(groups[1].items.map((r) => r.id)).toEqual(["g2", "g1"]);
   });
 });
 
@@ -153,7 +153,7 @@ describe("upcomingByDay", () => {
       ["Dimanche 13 décembre", 2],
     ]);
     expect(days[0].projects.map((g) => g.name)).toEqual(["Arkadia", "GTA 6"]);
-    expect(days[1].projects.map((g) => g.name)).toEqual(["GTA 6", "Arkadia"]);
+    expect(days[1].projects.map((g) => g.name)).toEqual(["Arkadia", "GTA 6"]);
   });
 
   it("keeps the series first in a day's card", () => {
@@ -194,7 +194,7 @@ describe("historyByDay", () => {
       ["Hier", 1],
       ["Avant-hier", 1],
     ]);
-    expect(days[0].projects.map((g) => g.name)).toEqual(["GTA 6", "Arkadia"]);
+    expect(days[0].projects.map((g) => g.name)).toEqual(["Arkadia", "GTA 6"]);
   });
 });
 

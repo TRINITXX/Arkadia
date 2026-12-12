@@ -7,6 +7,7 @@ import { PillSearch } from "@/components/reminders/pill-search";
 import { PillTabs } from "@/components/reminders/pill-tabs";
 import { defaultTab, type ReminderTab } from "@/lib/reminderMenu";
 import { refreshHistory, useReminders } from "@/lib/reminderStore";
+import { groupByProject } from "@/lib/reminders";
 import {
   useOpenHistoryEntry,
   type OpenTargets,
@@ -59,7 +60,10 @@ export function RemindersMenu({
     if (tab === "done") void refreshHistory();
   }, [tab]);
 
-  const launchable = due.filter((r) => launcher.target(r));
+  // « Tout lancer » opens the chats in the order the cards show.
+  const launchable = groupByProject(due, projects)
+    .flatMap((group) => group.items)
+    .filter((r) => launcher.target(r));
   const searchTab = tab === "due" ? null : tab;
 
   return (
