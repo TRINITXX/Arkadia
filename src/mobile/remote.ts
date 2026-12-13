@@ -8,7 +8,7 @@
  */
 
 import { useSyncExternalStore } from "react";
-import { TransientError, type Bridge } from "@/lib/bridge";
+import type { Bridge } from "@/lib/bridge";
 import type { RemoteAction, RemoteActionResult } from "@/lib/remoteActions";
 import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
 import type { ClaudeSession, SessionMatch } from "@/lib/sessionsIndex";
@@ -22,7 +22,7 @@ import {
   type WakeProgress,
   type WakeRelay,
 } from "@/mobile/wake";
-import type { ClientMsg, ServerMsg } from "@/lib/remoteProtocol";
+import { createRemoteSocket, override } from "@/lib/remoteSocket";
 
 /** `connecting` until the first open, `lost` while retrying after a drop. */
 export type Status = "connecting" | "open" | "lost";
@@ -44,24 +44,15 @@ export interface RemoteView {
   wake: WakeProgress | null;
 }
 
-const RETRY_MAX_MS = 5000;
-const REQUEST_TIMEOUT_MS = 20_000;
 /** A content search reads the whole history: half a minute is common. */
 const SEARCH_TIMEOUT_MS = 90_000;
 /** Arkadia takes a few seconds to start and open its server. */
 const STARTING_GRACE_MS = 30_000;
 /** How often a wake asks the relay, then the gate, how far the PC got. */
 const WAKE_POLL_MS = 2000;
-/**
- * A PC that is off leaves connections hanging instead of refusing them: past
- * these, the socket gives up and the gate counts as silent.
- */
-const CONNECT_TIMEOUT_MS = 5000;
+/** A PC that is off leaves the gate hanging too: past this it counts as silent. */
 const GATE_TIMEOUT_MS = 4000;
 
-let socket: WebSocket | null = null;
-let retryMs = 500;
-let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let view: RemoteView = {
   status: "connecting",
   reach: "unknown",
@@ -75,15 +66,40 @@ let probing = false;
 let watched: string | null = null;
 let frame: RenderPayload | null = null;
 let startingSince = 0;
-let openedBefore = false;
 const viewSubs = new Set<() => void>();
 const frameSubs = new Set<() => void>();
 
-let nextRequestId = 1;
-const pending = new Map<
-  number,
-  { resolve: (value: unknown) => void; reject: (e: Error) => void }
->();
+/** Desktop events relayed to the phones (`agent-state-changed`). */
+const eventSubs = new Map<string, Set<(payload: unknown) => void>>();
+
+const link = createRemoteSocket({
+  onConnecting() {
+    void askRelayEarly();
+  },
+  onOpen(again) {
+    stopWake();
+    setView({ status: "open", reach: "unknown", wake: null });
+    if (watched) send({ t: "watch", pane: watched });
+    // Back after a drop: what changed meanwhile announced itself while we
+    // were away. A bare event makes every open modern view read again.
+    if (again)
+      for (const handler of eventSubs.get("agent-state-changed") ?? [])
+        handler({});
+  },
+  onMessage(msg) {
+    if (msg.t === "state") setView({ snapshot: msg.state });
+    else if (msg.t === "frame" && msg.frame.session_id === watched)
+      setFrame(msg.frame);
+    else if (msg.t === "event") {
+      for (const handler of eventSubs.get(msg.name) ?? []) handler(msg.payload);
+    } else if (msg.t === "wake") saveRelay({ url: msg.url, token: msg.token });
+    else if (msg.t === "error") console.warn("[arkadia]", msg.message);
+  },
+  onClose() {
+    if (view.status === "open") setView({ status: "lost" });
+    void probeGate();
+  },
+});
 
 function setView(next: Partial<RemoteView>) {
   view = { ...view, ...next };
@@ -93,18 +109,6 @@ function setView(next: Partial<RemoteView>) {
 function setFrame(next: RenderPayload | null) {
   frame = next;
   for (const cb of frameSubs) cb();
-}
-
-/** A dev override from the page URL (`?ws=host:port`, `?gate=host:port`). */
-function override(name: string): string | null {
-  return new URLSearchParams(window.location.search).get(name);
-}
-
-function socketUrl(): string {
-  const host = override("ws");
-  if (host) return `ws://${host}/ws`;
-  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${scheme}://${window.location.host}/ws`;
 }
 
 function gateUrl(path: string): string {
@@ -132,7 +136,7 @@ async function probeGateOnce() {
   // A newer probe, an open socket or Arkadia starting: this one is stale.
   const stale = () =>
     run !== probeRun ||
-    socket?.readyState === WebSocket.OPEN ||
+    link.isOpen() ||
     (view.reach === "starting" &&
       Date.now() - startingSince < STARTING_GRACE_MS);
   if (stale()) return;
@@ -163,7 +167,7 @@ async function probeGateOnce() {
 
 /**
  * Asks the relay right away, alongside the socket: it answers in a moment,
- * where a PC that is off leaves the socket hanging for CONNECT_TIMEOUT_MS.
+ * where a PC that is off leaves the socket hanging for its connect timeout.
  * Only ever says « off »; the socket opening still wins.
  */
 async function askRelayEarly() {
@@ -179,7 +183,7 @@ async function askRelayEarly() {
   if (!relay || settled()) return;
   const run = probeRun;
   if ((await pcOnline(relay)) !== false) return;
-  if (run === probeRun && socket?.readyState !== WebSocket.OPEN && !settled())
+  if (run === probeRun && !link.isOpen() && !settled())
     setView({ reach: "off" });
 }
 
@@ -266,105 +270,21 @@ export async function openArkadia(): Promise<void> {
   }
 }
 
-function connect() {
-  if (retryTimer) clearTimeout(retryTimer);
-  retryTimer = null;
-  const ws = new WebSocket(socketUrl());
-  socket = ws;
-  // Closing a socket still connecting fires `onclose`, which asks the gate.
-  const giveUp = setTimeout(() => {
-    if (ws.readyState === WebSocket.CONNECTING) ws.close();
-  }, CONNECT_TIMEOUT_MS);
-  void askRelayEarly();
-  ws.onopen = () => {
-    clearTimeout(giveUp);
-    retryMs = 500;
-    stopWake();
-    setView({ status: "open", reach: "unknown", wake: null });
-    if (watched) send({ t: "watch", pane: watched });
-    // Back after a drop: what changed meanwhile announced itself while we
-    // were away. A bare event makes every open modern view read again.
-    if (openedBefore)
-      for (const handler of eventSubs.get("agent-state-changed") ?? [])
-        handler({});
-    openedBefore = true;
-  };
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(String(e.data)) as ServerMsg;
-    if (msg.t === "state") setView({ snapshot: msg.state });
-    else if (msg.t === "frame" && msg.frame.session_id === watched)
-      setFrame(msg.frame);
-    else if (msg.t === "reply") {
-      const waiting = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error !== undefined) waiting?.reject(new Error(msg.error));
-      else waiting?.resolve(msg.result);
-    } else if (msg.t === "event") {
-      for (const handler of eventSubs.get(msg.name) ?? []) handler(msg.payload);
-    } else if (msg.t === "wake") saveRelay({ url: msg.url, token: msg.token });
-    else if (msg.t === "error") console.warn("[arkadia]", msg.message);
-  };
-  ws.onclose = () => {
-    clearTimeout(giveUp);
-    if (socket !== ws) return;
-    socket = null;
-    for (const p of pending.values())
-      p.reject(new TransientError("connexion perdue"));
-    pending.clear();
-    if (view.status === "open") setView({ status: "lost" });
-    void probeGate();
-    retryTimer = setTimeout(connect, retryMs);
-    retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
-  };
-}
-
 /** Opens the connection and keeps it up (iOS drops it in the background). */
 export function startRemote() {
-  connect();
+  link.connect();
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && !socket) connect();
+    if (document.visibilityState === "visible") link.resume();
   });
 }
 
 /** Retries right away instead of waiting for the next attempt. */
-export function reconnectNow() {
-  retryMs = 500;
-  if (!socket) connect();
-}
+export const reconnectNow = link.reconnectNow;
 
 /** False when the connection is down: the message is dropped, not queued. */
-export function send(msg: ClientMsg): boolean {
-  if (socket?.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(msg));
-  return true;
-}
+export const send = link.send;
 
-function request<T>(
-  build: (id: number) => ClientMsg,
-  timeoutMs = REQUEST_TIMEOUT_MS,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const id = nextRequestId++;
-    if (!send(build(id))) {
-      reject(new TransientError("Arkadia injoignable"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new TransientError("pas de réponse d’Arkadia"));
-    }, timeoutMs);
-    pending.set(id, {
-      resolve: (value) => {
-        clearTimeout(timer);
-        resolve(value as T);
-      },
-      reject: (e) => {
-        clearTimeout(timer);
-        reject(e);
-      },
-    });
-  });
-}
+const request = link.request;
 
 /** Runs an action on the desktop (new tab, button, account…). */
 export async function act(action: RemoteAction): Promise<RemoteActionResult> {
@@ -384,9 +304,6 @@ export function listSessions(): Promise<ClaudeSession[]> {
 export function searchSessions(query: string): Promise<SessionMatch[]> {
   return request((id) => ({ t: "search", id, query }), SEARCH_TIMEOUT_MS);
 }
-
-/** Desktop events relayed to the phones (`agent-state-changed`). */
-const eventSubs = new Map<string, Set<(payload: unknown) => void>>();
 
 /**
  * The phone side of the bridge the modern conversation view talks through

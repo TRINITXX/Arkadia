@@ -1,6 +1,6 @@
 # Relecture : compagnon téléphone (page web et app iPhone)
 
-Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/src/remote/`, `gate.rs` · `src/mobile/`, `mobile.html`, `public/sw.js` · `src/lib/remoteProtocol.ts`, `remoteActions.ts`, `remoteSnapshot.ts`, `phoneScreens.ts`, `touchScroll.ts`, `src/lib/chat/phone*.ts` · `iphone/`.
+Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/src/remote/`, `gate.rs` · `src/mobile/`, `mobile.html`, `public/sw.js` · `src/client/`, `client.html` · `src/lib/remoteProtocol.ts`, `remoteSocket.ts`, `remoteActions.ts`, `remoteSnapshot.ts`, `phoneScreens.ts`, `touchScroll.ts`, `src/lib/chat/phone*.ts` · `iphone/`.
 
 ## Ce qu'est un bug ici
 
@@ -21,3 +21,4 @@ Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/s
 - **Onglets suivis par l'iPhone** (`remote/phone.rs`) : seule une frappe d'Alexis sur le PC rend l'onglet au PC. Une écriture automatique d'Arkadia passe `automatic: true` à `send_input`, et un volet relancé sous un autre id appelle `remote_pane_replaced`. Sinon les notifications s'arrêtent sans raison (relecture du 25/10/2026).
 - **Notifs iPhone selon la maison** (`remote/presence.rs`) : la Livebox décide avant le suivi. Dehors (2 min sans le Wi-Fi), tout onglet sonne. À la maison, rien sur l'iPhone. Si la box ne répond plus pendant 2 min, l'ancienne règle des onglets suivis tient : une panne ne doit jamais couper toutes les notifs. Une panne plus courte garde le mode. Une adresse absente de la liste de la box n'est pas un départ : la box garde un appareil parti (`Active: false`). Le téléphone décide avant la coupure du PC (`mute_self_woken`) avec sa propre règle une-fois-par-onglet, et le retour d'Alexis au PC (`user_is_back`) vide les deux mémoires. L'iPhone n'est reconnu que si son adresse privée Wi-Fi est réglée sur « Fixe » (02/11/2026).
 - **Live Activity retirée** (04/11/2026, choix d'Alexis : les notifications suffisent) : plus de code côté PC (APNs, `follow`, jeton `activity`). L'app ne garde que `use-end-live-activity.ts` et `claude-dots.tsx`, pour fermer celle qu'une ancienne version a laissée : ne pas la recâbler.
+- **Page du client (Mac)** (`client.html`, `src/client/`) : la cale `tauriShim.ts` ne pose jamais `window.isTauri`, pour que les visuels restent en `srcdoc` (jamais `arkvisual`). Les champs du cliché ajoutés pour elle (`tree`, `chatPane`, `activeProjectId`, `activeTabIdByProject`) sont additifs : le téléphone et l'app iPhone ne les lisent pas.

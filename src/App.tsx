@@ -686,6 +686,8 @@ export function App() {
       accounts: accounts.state,
       autoSwitch: autoSwitchOnLimit,
       toolDensity,
+      activeProjectId,
+      activeTabIdByProject,
     }),
     [
       projects,
@@ -702,6 +704,8 @@ export function App() {
       accounts.state,
       autoSwitchOnLimit,
       toolDensity,
+      activeProjectId,
+      activeTabIdByProject,
     ],
   );
   useRemoteSnapshot(loaded, remoteSnapshotInput);

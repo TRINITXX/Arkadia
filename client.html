@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <title>Arkadia</title>
+    <!-- Dark before the bundle loads: a page stuck there reads as such, not as a blank screen. -->
+    <style>
+      html,
+      body {
+        background: #0a0a0a;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <p
+        style="
+          margin-top: 45vh;
+          text-align: center;
+          font:
+            14px -apple-system,
+            system-ui,
+            sans-serif;
+          color: #71717a;
+        "
+      >
+        Chargement…
+      </p>
+    </div>
+    <script type="module" src="/src/client/main.tsx"></script>
+  </body>
+</html>

@@ -11,11 +11,11 @@
 //! fail closed.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::Message;
+use axum::extract::ws::{CloseFrame, Message};
 use base64::Engine as _;
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -502,6 +502,9 @@ struct Frames {
     wake: Notify,
 }
 
+/// Close code of a replaced client session (4000-4999: the app's own).
+const REPLACED_CODE: u16 = 4001;
+
 /// Ends a client session from outside its loop: a newer client session, or a
 /// peer that stopped answering pings. The writer goes first: a loop stuck on
 /// a full outbox (a peer gone without a FIN) gets its send refused, then
@@ -510,13 +513,18 @@ struct Frames {
 pub(super) struct Cut {
     notify: Arc<Notify>,
     writer: tokio::task::AbortHandle,
+    /// The session's priority outbox, for `replace`'s last words.
+    out: mpsc::Sender<Message>,
+    replaced: Arc<AtomicBool>,
 }
 
 impl Cut {
-    pub fn new(writer: tokio::task::AbortHandle) -> Self {
+    pub fn new(writer: tokio::task::AbortHandle, out: mpsc::Sender<Message>) -> Self {
         Self {
             notify: Arc::new(Notify::new()),
             writer,
+            out,
+            replaced: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -524,6 +532,34 @@ impl Cut {
         self.writer.abort();
         // Kept as a permit when the loop is not waiting yet.
         self.notify.notify_one();
+    }
+
+    /// A newer client session took this one's place: its page hears it
+    /// (`replaced`, then a close the writer stops after) and waits to be used
+    /// again before reconnecting, or two pages would cut each other forever.
+    /// The writer lives on to send them; with the outbox full (a peer that
+    /// stopped reading) nothing would reach the page anyway: a plain cut.
+    pub fn replace(&self) {
+        let close = Message::Close(Some(CloseFrame {
+            code: REPLACED_CODE,
+            reason: "replaced".into(),
+        }));
+        let queued = self
+            .out
+            .try_send(Message::Text(r#"{"t":"replaced"}"#.into()))
+            .and_then(|()| self.out.try_send(close))
+            .is_ok();
+        if !queued {
+            return self.cut();
+        }
+        self.replaced.store(true, Ordering::Relaxed);
+        self.notify.notify_one();
+    }
+
+    /// Whether `replace` ended the session: its writer gets a moment to send
+    /// the last words before going.
+    pub fn replaced(&self) -> bool {
+        self.replaced.load(Ordering::Relaxed)
     }
 
     pub async fn wait(&self) {
@@ -535,12 +571,30 @@ impl Cut {
 /// so a second one's `set_shown_panes` would wipe the first's panes. A new
 /// client socket cuts the previous one: the last one wins (the Mac's page
 /// reloaded, or a socket left half-open by a network change).
-static CURRENT: Mutex<Option<(u64, Cut)>> = Mutex::new(None);
+/// The client session in use: its turn, the page that opened it, its cut.
+static CURRENT: Mutex<Option<(u64, Option<String>, Cut)>> = Mutex::new(None);
 
 fn is_current_session(session: u64) -> bool {
-    CURRENT.lock().as_ref().is_some_and(|(s, _)| *s == session)
+    CURRENT
+        .lock()
+        .as_ref()
+        .is_some_and(|(s, _, _)| *s == session)
 }
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+/// Whether a session opened by `previous` must be told it was replaced by one
+/// from `next`: not when both come from the same page load.
+fn replaced_by_other_page(previous: Option<&str>, next: Option<&str>) -> bool {
+    !matches!((previous, next), (Some(a), Some(b)) if a == b)
+}
+
+/// The page id a client socket sends (`/ws?page=`), kept only when it looks
+/// like one: a few letters, digits and dashes.
+pub(super) fn page_id(raw: Option<String>) -> Option<String> {
+    raw.filter(|id| {
+        (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
 
 /// One client session's subscriptions. Dropped with the socket: every
 /// listener goes with it.
@@ -557,23 +611,31 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    /// The client session in use from now on: the previous one is cut, and
-    /// the client webview starts with no pane shown.
+    /// The client session in use from now on: the previous one is replaced
+    /// (`Cut::replace`), and the client webview starts with no pane shown.
     pub fn new(
         app: AppHandle,
         events: mpsc::UnboundedSender<Message>,
         frames_out: mpsc::Sender<Message>,
         cut: Cut,
+        page: Option<String>,
     ) -> Self {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let previous = {
             let mut current = CURRENT.lock();
             crate::terminal::forget_window_panes(&app, CLIENT_LABEL);
-            current.replace((session, cut))
+            current.replace((session, page.clone(), cut))
         };
-        if let Some((_, previous)) = previous {
+        if let Some((_, previous_page, previous)) = previous {
             crate::popup::log_line("[remote] a newer client session replaces the previous one");
-            previous.cut();
+            if replaced_by_other_page(previous_page.as_deref(), page.as_deref()) {
+                previous.replace();
+            } else {
+                // The same page's own abandoned socket (a handshake that
+                // outlived its timeout): told "replaced", the page's live
+                // socket would hold for nothing.
+                previous.cut();
+            }
         }
         Self {
             app,
@@ -663,7 +725,7 @@ impl Drop for Relay {
         }
         // Replaced meanwhile: the panes shown are the newer session's.
         let mut current = CURRENT.lock();
-        if current.as_ref().is_some_and(|(s, _)| *s == self.session) {
+        if current.as_ref().is_some_and(|(s, _, _)| *s == self.session) {
             *current = None;
             crate::terminal::forget_window_panes(&self.app, CLIENT_LABEL);
         }
@@ -979,5 +1041,60 @@ mod tests {
             serde_json::from_str::<Value>(&err).unwrap(),
             json!({"t": "reply", "id": 9, "error": "nope"})
         );
+    }
+
+    /// A writer that never ends on its own, as the session's.
+    fn idle_writer() -> tokio::task::JoinHandle<()> {
+        tokio::spawn(std::future::pending())
+    }
+
+    #[tokio::test]
+    async fn a_replaced_session_tells_its_page_before_closing() {
+        let (out, mut rx) = mpsc::channel(4);
+        let writer = idle_writer();
+        let cut = Cut::new(writer.abort_handle(), out);
+        cut.replace();
+        assert!(cut.replaced());
+        let Some(Message::Text(said)) = rx.try_recv().ok() else {
+            panic!("no replaced message");
+        };
+        assert_eq!(said.as_str(), r#"{"t":"replaced"}"#);
+        let Some(Message::Close(Some(frame))) = rx.try_recv().ok() else {
+            panic!("no close frame");
+        };
+        assert_eq!(frame.code, REPLACED_CODE);
+        // The writer lives on to send them, and the loop hears the end.
+        cut.wait().await;
+        assert!(!writer.is_finished());
+        writer.abort();
+    }
+
+    #[tokio::test]
+    async fn a_replaced_session_with_a_full_outbox_is_cut() {
+        let (out, _rx) = mpsc::channel(1);
+        out.try_send(Message::Ping(Vec::new().into())).unwrap();
+        let writer = idle_writer();
+        let cut = Cut::new(writer.abort_handle(), out);
+        cut.replace();
+        assert!(!cut.replaced());
+        cut.wait().await;
+        assert!(writer.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn only_another_page_is_told_it_was_replaced() {
+        assert!(replaced_by_other_page(Some("a"), Some("b")));
+        assert!(replaced_by_other_page(None, Some("a")));
+        assert!(replaced_by_other_page(None, None));
+        assert!(!replaced_by_other_page(Some("a"), Some("a")));
+    }
+
+    #[test]
+    fn a_page_id_is_kept_only_when_it_looks_like_one() {
+        assert_eq!(page_id(Some("3f2a-9c".into())).as_deref(), Some("3f2a-9c"));
+        assert_eq!(page_id(None), None);
+        assert_eq!(page_id(Some(String::new())), None);
+        assert_eq!(page_id(Some("a b".into())), None);
+        assert_eq!(page_id(Some("x".repeat(65))), None);
     }
 }

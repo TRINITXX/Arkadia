@@ -78,4 +78,11 @@ export type ServerMsg =
    * phone alone (`to`: its replay, the answer to its own read).
    */
   | { t: "chat"; event: ChatEvent & { to?: string } }
-  | { t: "error"; message: string };
+  | { t: "error"; message: string }
+  /**
+   * A client device's session, cut because a newer one took its place (one
+   * client session at a time, src-tauri `remote::client`). Sent last: the
+   * page waits to be used again before reconnecting, or two client pages
+   * would cut each other forever. Never sent to a phone.
+   */
+  | { t: "replaced" };

@@ -21,7 +21,9 @@ import {
 import { collectPaneIds } from "@/lib/paneTree";
 import { paneTabTitle } from "@/lib/paneTitle";
 import type {
+  PaneChat,
   PaneState,
+  PaneTree,
   Project,
   Tab,
   TerminalPalette,
@@ -68,6 +70,10 @@ export interface RemotePane {
    *  one). A client device's commands run on it, never on the one the
    *  client sends (src-tauri `remote::client`). Absent on a terminal pane. */
   chatAccount?: string | null;
+  /** A chat's `PaneChat` as the desktop holds it (folder, session to resume,
+   *  continue, asleep, kept account): what a client device's `ChatPane`
+   *  mounts on. Absent on a terminal pane. */
+  chatPane?: PaneChat;
 }
 
 export interface RemoteTab {
@@ -79,6 +85,9 @@ export interface RemoteTab {
   activePaneId: string;
   /** In split order (left/top first). */
   panes: RemotePane[];
+  /** The tab's split layout, for a client device that draws it as the
+   *  desktop does. Its leaves may name a pane `panes` leaves out. */
+  tree: PaneTree;
   /** The account the tab runs on; null while there is a single account. */
   account: AccountMark | null;
 }
@@ -122,6 +131,10 @@ export interface RemoteSnapshot {
   autoSwitch: boolean;
   /** How the modern view opens tool cards (the desktop setting). */
   toolDensity: ToolDensity;
+  /** The project on screen on the desktop (null: none), and its tab per
+   *  project: the brain's choice, which a client device shows too. */
+  activeProjectId: string | null;
+  activeTabIdByProject: Record<string, string>;
 }
 
 export interface RemoteSnapshotInput {
@@ -139,6 +152,8 @@ export interface RemoteSnapshotInput {
   accounts: AccountsState | null;
   autoSwitch: boolean;
   toolDensity: ToolDensity;
+  activeProjectId: string | null;
+  activeTabIdByProject: Record<string, string>;
 }
 
 export function badgeOf(state: AgentStateValue | undefined): RemoteBadge {
@@ -191,6 +206,23 @@ function keepLock(pane: PaneState): boolean | undefined {
   return isPseudoAccount(pane.accountId) ? undefined : false;
 }
 
+/**
+ * The tab's tree with each split's ratio to a tenth: a drag of the split moves
+ * it on every mousemove (`PaneTreeView`), and an exact copy would publish the
+ * snapshot as often. A client device draws the split close enough.
+ */
+export function roughTree(tree: PaneTree): PaneTree {
+  if (tree.kind === "leaf") return tree;
+  return {
+    ...tree,
+    // Kept inside the drag's own bounds (0.05 to 0.95): 0.95 rounds to 1,
+    // which would leave the second pane no room.
+    ratio: Math.min(0.9, Math.max(0.1, Math.round(tree.ratio * 10) / 10)),
+    first: roughTree(tree.first),
+    second: roughTree(tree.second),
+  };
+}
+
 function remoteTab(
   tab: Tab,
   { paneStates, claudePaneIds, accountMarks }: RemoteSnapshotInput,
@@ -205,6 +237,7 @@ function remoteTab(
     badge: badgeOf(tabState),
     question: questionOf(tabState),
     activePaneId: tab.activePaneId,
+    tree: roughTree(tab.tree),
     panes: paneIds.map((id) => ({
       id,
       title: plainTitle(paneTabTitle(tab.panes[id])),
@@ -218,7 +251,10 @@ function remoteTab(
         ? { pseudo: pseudoAccountKind(tab.panes[id].accountId)! }
         : {}),
       ...(tab.panes[id].chat
-        ? { chatAccount: tab.panes[id].accountId ?? null }
+        ? {
+            chatAccount: tab.panes[id].accountId ?? null,
+            chatPane: tab.panes[id].chat,
+          }
         : {}),
     })),
     account: accountMarks[tab.id] ?? null,
@@ -281,5 +317,7 @@ export function buildRemoteSnapshot(
     accounts: input.accounts,
     autoSwitch: input.autoSwitch,
     toolDensity: input.toolDensity,
+    activeProjectId: input.activeProjectId,
+    activeTabIdByProject: input.activeTabIdByProject,
   };
 }

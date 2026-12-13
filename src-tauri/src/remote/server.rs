@@ -1,5 +1,5 @@
-//! HTTP side: serves the phone page from the app's embedded frontend and runs
-//! one WebSocket session per connected phone.
+//! HTTP side: serves the phone and client pages from the app's embedded
+//! frontend and runs one WebSocket session per connected phone or client.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -35,6 +35,9 @@ use crate::terminal::{self, SessionMap};
 const FRAME_GAP: Duration = Duration::from_millis(33);
 /// Keeps the socket alive through proxies and the phone's network.
 const PING_EVERY: Duration = Duration::from_secs(25);
+/// How long a replaced client session's writer may take to send its last
+/// words (`Cut::replace`) before it is aborted.
+const REPLACED_FLUSH: Duration = Duration::from_secs(2);
 const BIND_RETRY: Duration = Duration::from_secs(3);
 /// Bounds of one `Inputs` sequence: enough to clear a long prompt
 /// (`promptClear`, 21 writes 20 ms apart), never a stall of the socket.
@@ -128,16 +131,11 @@ async fn static_route(
         p => p.trim_start_matches('/'),
     };
     // Never the desktop page: it only works inside Tauri.
-    // sw.js: the phone's offline cache of this page (see public/sw.js).
-    let servable = path == "mobile.html"
-        || path == "sw.js"
-        || path.starts_with("assets/")
-        || path.starts_with("mobile/");
-    let asset = servable
+    let asset = servable(path)
         .then(|| ctx.app.asset_resolver().get(path.to_string()))
         .flatten();
     // A missing file comes back as the desktop index.html (Tauri's fallback).
-    let asset = asset.filter(|a| path == "mobile.html" || !a.mime_type.starts_with("text/html"));
+    let asset = asset.filter(|a| is_page(path) || !a.mime_type.starts_with("text/html"));
     let Some(asset) = asset else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -155,6 +153,18 @@ async fn static_route(
         asset.bytes,
     )
         .into_response()
+}
+
+/// The pages served: the phone's and the client's (`client.html`, whose
+/// socket only a client device may use: `may_send`).
+fn is_page(path: &str) -> bool {
+    path == "mobile.html" || path == "client.html"
+}
+
+/// Whether `path` is a file of the frontend this server hands out.
+/// sw.js: the phone's offline cache of its page (see public/sw.js).
+fn servable(path: &str) -> bool {
+    is_page(path) || path == "sw.js" || path.starts_with("assets/") || path.starts_with("mobile/")
 }
 
 /// An image the modern view shows (pasted, screenshot, path in a message),
@@ -327,9 +337,17 @@ async fn video_route(
     }
 }
 
+/// `/ws?page=`: the client page's load id, which tells its own abandoned
+/// socket from another page's (`client::Relay::new`). The phone sends none.
+#[derive(Deserialize)]
+struct WsQuery {
+    page: Option<String>,
+}
+
 async fn ws_route(
     ws: WebSocketUpgrade,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<WsQuery>,
     headers: HeaderMap,
     AxState(ctx): AxState<Ctx>,
 ) -> Response {
@@ -353,7 +371,7 @@ async fn ws_route(
     };
     ws.on_upgrade(move |socket| async move {
         log_line(&format!("[remote] {kind} connected ({who})"));
-        session(socket, ctx, device, role).await;
+        session(socket, ctx, device, role, client::page_id(query.page)).await;
         log_line(&format!("[remote] {kind} left ({who})"));
     })
 }
@@ -489,7 +507,13 @@ fn text(json: String) -> Message {
 /// One phone's session. `device` (its Tailscale IP) is re-checked against the
 /// allowlist at every ping: removing a device, or changing its `role`, cuts
 /// it off within `PING_EVERY`.
-async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>, role: Role) {
+async fn session(
+    socket: WebSocket,
+    ctx: Ctx,
+    device: Option<IpAddr>,
+    role: Role,
+    page: Option<String>,
+) {
     let (mut sink, mut stream) = socket.split();
     // Two outboxes: frames only ever wait for their own (small) queue, so on a
     // slow link a busy pane cannot crowd out replies, the snapshot or pings,
@@ -502,7 +526,7 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>, role: Role
     // took. `watch_pongs` reads it for client devices only.
     let last_alive = Arc::new(Mutex::new(Instant::now()));
     let writer_alive = last_alive.clone();
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         loop {
             let msg = tokio::select! {
                 biased;
@@ -511,7 +535,9 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>, role: Role
                 Some(frame) = frames_rx.recv() => frame,
                 else => break,
             };
-            if sink.send(msg).await.is_err() {
+            // A close is the last word (a replaced client session's).
+            let closing = matches!(msg, Message::Close(_));
+            if sink.send(msg).await.is_err() || closing {
                 break;
             }
             // A slow link still drains: its pong may wait behind megabytes of
@@ -528,7 +554,7 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>, role: Role
     let client = ctx.hub.add_client(out.clone());
     // Client devices only: a newer client session, or a peer silent past
     // `watch_pongs`, ends this one. A phone's is never cut so.
-    let cut = Cut::new(writer.abort_handle());
+    let cut = Cut::new(writer.abort_handle(), out.clone());
     // A client device's events share the chat queue: none may be dropped.
     let mut relay = (role == Role::Client).then(|| {
         Relay::new(
@@ -536,6 +562,7 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>, role: Role
             chat_out.clone(),
             frames_out.clone(),
             cut.clone(),
+            page,
         )
     });
     let watchdog =
@@ -715,6 +742,11 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>, role: Role
     if let Some(task) = frames {
         task.abort();
     }
+    // Replaced: the writer sends the page its last words, then stops on its
+    // own. Aborted at once, it would lose them and the page would reconnect.
+    if cut.replaced() {
+        let _ = tokio::time::timeout(REPLACED_FLUSH, &mut writer).await;
+    }
     writer.abort();
 }
 
@@ -869,6 +901,17 @@ mod tests {
 
     fn msg(json: &str) -> ClientMsg {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn serves_the_phone_and_client_pages_never_the_desktop_one() {
+        for path in ["mobile.html", "client.html", "sw.js", "assets/index-1.js"] {
+            assert!(servable(path), "{path}");
+        }
+        for path in ["index.html", "popup.html", "", "../index.html"] {
+            assert!(!servable(path), "{path}");
+        }
+        assert!(is_page("client.html") && !is_page("sw.js"));
     }
 
     /// The phone keeps today's protocol: the client messages are refused to it.

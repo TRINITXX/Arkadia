@@ -12,6 +12,7 @@ import {
   badgeOf,
   buildRemoteSnapshot,
   plainTitle,
+  roughTree,
   type RemoteBadge,
   type RemoteSnapshotInput,
 } from "./remoteSnapshot";
@@ -110,6 +111,8 @@ function input(extra: Partial<RemoteSnapshotInput>): RemoteSnapshotInput {
     accounts: null,
     autoSwitch: true,
     toolDensity: "preview",
+    activeProjectId: null,
+    activeTabIdByProject: {},
     ...extra,
   };
 }
@@ -134,6 +137,13 @@ describe("buildRemoteSnapshot", () => {
         badge: "waiting-shell",
         question: false,
         activePaneId: "t1-p1",
+        tree: {
+          kind: "split",
+          direction: "horizontal",
+          ratio: 0.5,
+          first: { kind: "leaf", paneId: "t1-p0" },
+          second: { kind: "leaf", paneId: "t1-p1" },
+        },
         panes: [
           {
             id: "t1-p0",
@@ -231,6 +241,107 @@ describe("buildRemoteSnapshot", () => {
         x.panes.map((p) => ("chatAccount" in p ? p.chatAccount : "absent")),
       ),
     ).toEqual([null, "1e37cada", "absent"]);
+  });
+
+  it("sends a chat's PaneChat for a client device to mount it, none for a terminal", () => {
+    const t = tab("t1", "arkadia", ["Reprise", "Endormi"]);
+    const term = tab("t2", "arkadia", ["pwsh"]);
+    t.panes["t1-p0"].chat = {
+      cwd: "C:/a",
+      resume: "s-1",
+      continue: true,
+      keepAccount: "main",
+    };
+    t.panes["t1-p1"].chat = { cwd: "C:/b", asleep: true };
+    const snap = buildRemoteSnapshot(
+      input({
+        projects: [project("arkadia")],
+        tabs: [t, term],
+        activeProjectIds: new Set(["arkadia"]),
+      }),
+    );
+    expect(
+      snap.active[0].tabs.flatMap((x) => x.panes.map((p) => p.chatPane)),
+    ).toEqual([
+      { cwd: "C:/a", resume: "s-1", continue: true, keepAccount: "main" },
+      { cwd: "C:/b", asleep: true },
+      undefined,
+    ]);
+  });
+
+  it("sends each tab's pane tree, groups' tabs included", () => {
+    const solo = tab("t1", "arkadia", ["pwsh"]);
+    const split = tab("t2", "site", ["a", "b"]);
+    const snap = buildRemoteSnapshot(
+      input({
+        projects: [project("arkadia"), project("site", { rootOrder: 0 })],
+        tabs: [solo, split],
+        activeProjectIds: new Set(["arkadia"]),
+      }),
+    );
+    expect(snap.active[0].tabs[0].tree).toEqual(solo.tree);
+    expect(snap.groups[0].projects[0].tabs[0].tree).toEqual(split.tree);
+  });
+
+  it("rounds each split's ratio to a tenth, the brain's tree untouched", () => {
+    const t = tab("t1", "arkadia", ["a", "b"]);
+    t.tree = {
+      kind: "split",
+      direction: "vertical",
+      ratio: 0.437,
+      first: { kind: "leaf", paneId: "t1-p0" },
+      second: {
+        kind: "split",
+        direction: "horizontal",
+        ratio: 0.651,
+        first: { kind: "leaf", paneId: "t1-p1" },
+        second: { kind: "leaf", paneId: "t1-p2" },
+      },
+    };
+    const before = structuredClone(t.tree);
+    const snap = buildRemoteSnapshot(
+      input({
+        projects: [project("arkadia")],
+        tabs: [t],
+        activeProjectIds: new Set(["arkadia"]),
+      }),
+    );
+    expect(snap.active[0].tabs[0].tree).toEqual({
+      kind: "split",
+      direction: "vertical",
+      ratio: 0.4,
+      first: { kind: "leaf", paneId: "t1-p0" },
+      second: {
+        kind: "split",
+        direction: "horizontal",
+        ratio: 0.7,
+        first: { kind: "leaf", paneId: "t1-p1" },
+        second: { kind: "leaf", paneId: "t1-p2" },
+      },
+    });
+    expect(t.tree).toEqual(before);
+    // A drag inside the same tenth publishes nothing new.
+    const at = (ratio: number) =>
+      roughTree({ ...before, ratio } as Tab["tree"]);
+    expect(at(0.41)).toEqual(at(0.43));
+    // A divider dragged to either end keeps both panes on screen.
+    expect((at(0.95) as { ratio: number }).ratio).toBe(0.9);
+    expect((at(0.05) as { ratio: number }).ratio).toBe(0.1);
+  });
+
+  it("sends the brain's project and tab on screen", () => {
+    const snap = buildRemoteSnapshot(
+      input({
+        projects: [project("arkadia")],
+        tabs: [tab("t1", "arkadia", ["pwsh"]), tab("t2", "arkadia", ["pwsh"])],
+        activeProjectIds: new Set(["arkadia"]),
+        activeProjectId: "arkadia",
+        activeTabIdByProject: { arkadia: "t2" },
+      }),
+    );
+    expect(snap.activeProjectId).toBe("arkadia");
+    expect(snap.activeTabIdByProject).toEqual({ arkadia: "t2" });
+    expect(buildRemoteSnapshot(input({})).activeProjectId).toBeNull();
   });
 
   it("sends a chat's lock as the desktop input shows it", () => {
