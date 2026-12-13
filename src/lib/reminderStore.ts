@@ -192,14 +192,15 @@ function setLaunching(id: string, on: boolean): void {
  * nothing and reads the folder again; a chat that could not open (`open`
  * gives null) gives the reminder back as it was. A series stays, re-armed:
  * the folder is read again once its chat is open. A reminder not due yet can
- * be launched: the claim does not look at `at`.
+ * be launched: the claim does not look at `at`. Gives true once its chat is
+ * open, false when nothing opened.
  */
 export async function launchReminder(
   reminder: Reminder,
   open: () => Promise<string | null>,
-): Promise<void> {
+): Promise<boolean> {
   const { id } = reminder;
-  if (launching.has(id)) return;
+  if (launching.has(id)) return false;
   generation++;
   setLaunching(id, true);
   try {
@@ -213,7 +214,7 @@ export async function launchReminder(
       console.error("[reminders] claim", e);
       generation++;
       await refreshReminders();
-      return;
+      return false;
     }
     // A read of the folder started during the claim may list it again.
     generation++;
@@ -230,7 +231,7 @@ export async function launchReminder(
       );
       generation++;
       await refreshReminders();
-      return;
+      return false;
     }
     await invoke("reminder_note_pane", { doneId, paneId }).catch((e: unknown) =>
       console.error("[reminders] note pane", e),
@@ -239,6 +240,7 @@ export async function launchReminder(
       generation++;
       await refreshReminders();
     }
+    return true;
   } finally {
     generation++;
     setLaunching(id, false);
@@ -251,22 +253,28 @@ export async function launchReminder(
  * `open` gives null for a reminder no project fits: it stays in the list.
  * One run at a time, the sidebar folded and unfolded meanwhile included.
  * Each reminder is checked against the list as it is now: one put off or
- * launched by its own row while the others open is left alone.
+ * launched by its own row while the others open is left alone. Gives true
+ * when it opened chats and none failed.
  */
 let launchingAll = false;
 export async function launchReminders(
   reminders: readonly Reminder[],
   open: (reminder: Reminder) => (() => Promise<string | null>) | null,
-): Promise<void> {
-  if (launchingAll) return;
+): Promise<boolean> {
+  if (launchingAll) return false;
   launchingAll = true;
+  let opened = 0;
+  let failed = false;
   try {
     for (const reminder of reminders) {
       if (!view.due.some((r) => r.id === reminder.id)) continue;
       if (launching.has(reminder.id)) continue;
       const opener = open(reminder);
-      if (opener) await launchReminder(reminder, opener);
+      if (!opener) continue;
+      if (await launchReminder(reminder, opener)) opened++;
+      else failed = true;
     }
+    return opened > 0 && !failed;
   } finally {
     launchingAll = false;
   }

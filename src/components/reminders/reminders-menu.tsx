@@ -52,7 +52,7 @@ export function RemindersMenu({
   const { due, upcoming, history, now, launching } = useReminders();
   const [tab, setTab] = useState<ReminderTab>(() => defaultTab(due.length));
   const [queries, setQueries] = useState({ next: "", done: "" });
-  const launcher = useReminderLauncher(projects, onLaunch);
+  const launcher = useReminderLauncher(projects, onLaunch, onClose);
   const openEntry = useOpenHistoryEntry(targets, onClose);
 
   // The history is read each time its tab opens, never by the polling.
@@ -72,7 +72,7 @@ export function RemindersMenu({
     // translucent.
     <div
       ref={menuRef}
-      className="fixed z-40 w-[440px] overflow-y-auto rounded-2xl border border-white/[0.08] bg-zinc-900 p-2.5 pt-0 text-xs shadow-2xl"
+      className="scrollbar-dark fixed z-40 w-[440px] overflow-y-auto rounded-2xl border border-white/[0.08] bg-zinc-900 p-2.5 pt-0 text-xs shadow-2xl"
       style={{
         left: place.left,
         bottom: place.bottom,

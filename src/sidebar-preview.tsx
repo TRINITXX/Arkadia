@@ -492,7 +492,8 @@ function Preview() {
         remindersPanel={
           <RemindersButton
             projects={projects}
-            onLaunch={async () => null}
+            // A pretend chat: with the IPC mocked, « Lancer » goes through.
+            onLaunch={async () => "preview-pane"}
             openPane={(paneId) => tabs.some((t) => paneId in t.panes)}
             findLivePane={async () => null}
             openSession={noop}

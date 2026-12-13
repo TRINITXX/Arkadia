@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  closesAfterLaunch,
   CONFIRM_MS,
   confirmClick,
   confirmLabel,
@@ -464,5 +465,25 @@ describe("launchTip", () => {
     expect(launchTip("Inconnu", null)).toBe(
       "Projet « Inconnu » introuvable, et pas de projet « Claude Desktop »",
     );
+  });
+});
+
+describe("closesAfterLaunch", () => {
+  const due = [reminder("a", local(12, 13, 9))];
+  const none = new Set<string>();
+
+  it("closes once the last due reminder is launched", () => {
+    expect(closesAfterLaunch(true, { due: [], launching: none })).toBe(true);
+  });
+
+  it("stays while one is still due or still opening", () => {
+    expect(closesAfterLaunch(true, { due, launching: none })).toBe(false);
+    expect(
+      closesAfterLaunch(true, { due: [], launching: new Set(["b"]) }),
+    ).toBe(false);
+  });
+
+  it("stays after a failed launch or one before its date", () => {
+    expect(closesAfterLaunch(false, { due: [], launching: none })).toBe(false);
   });
 });

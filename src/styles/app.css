@@ -100,3 +100,9 @@ body,
   height: 0;
   display: none;
 }
+
+/* The chat view's scrollbar: thin, dark thumb, no track nor arrows. */
+.scrollbar-dark {
+  scrollbar-width: thin;
+  scrollbar-color: #31353b transparent;
+}

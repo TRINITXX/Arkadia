@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { closesAfterLaunch } from "@/lib/reminderMenu";
 import { reminderProject, type Reminder } from "@/lib/reminders";
 import {
   launchReminder,
@@ -14,15 +15,23 @@ export type LaunchChat = (
   prompt: string,
 ) => Promise<string | null>;
 
+/** Whether one of `reminders` is due now: read before its launch. */
+function anyDue(reminders: readonly Reminder[]): boolean {
+  const { due } = reminderView();
+  return reminders.some((r) => due.some((d) => d.id === r.id));
+}
+
 /**
  * « Lancer » for the reminders menu: where a reminder opens (its project,
  * else « Claude Desktop », else nowhere), one launch, and a run of several
  * (`running` while it lasts). A run goes on past the menu's closing: no state
- * is set once it is gone.
+ * is set once it is gone. `onCleared` closes the menu once a launch leaves
+ * « À lancer » empty (`closesAfterLaunch`).
  */
 export function useReminderLauncher(
   projects: readonly Project[],
   onLaunch: LaunchChat,
+  onCleared: () => void,
 ) {
   const [running, setRunning] = useState(false);
   const mounted = useRef(true);
@@ -46,28 +55,43 @@ export function useReminderLauncher(
     [target, onLaunch],
   );
 
-  const launchOne = useCallback(
-    (reminder: Reminder) => {
-      const open = opener(reminder);
-      if (open) void launchReminder(reminder, open);
+  /** After a launch, unless the menu is already gone. */
+  const closeIfCleared = useCallback(
+    (launchedDue: boolean) => {
+      if (mounted.current && closesAfterLaunch(launchedDue, reminderView()))
+        onCleared();
     },
-    [opener],
+    [onCleared],
+  );
+
+  const launchOne = useCallback(
+    async (reminder: Reminder) => {
+      const open = opener(reminder);
+      if (!open) return;
+      const wasDue = anyDue([reminder]);
+      const opened = await launchReminder(reminder, open);
+      closeIfCleared(wasDue && opened);
+    },
+    [opener, closeIfCleared],
   );
 
   const launchMany = useCallback(
     async (reminders: readonly Reminder[]) => {
       const { launching } = reminderView();
+      const wasDue = anyDue(reminders);
+      let opened = false;
       setRunning(true);
       try {
-        await launchReminders(
+        opened = await launchReminders(
           reminders.filter((r) => !launching.has(r.id)),
           opener,
         );
       } finally {
         if (mounted.current) setRunning(false);
       }
+      closeIfCleared(wasDue && opened);
     },
-    [opener],
+    [opener, closeIfCleared],
   );
 
   return { target, launchOne, launchMany, running };

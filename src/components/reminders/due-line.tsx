@@ -45,7 +45,7 @@ export function DueLine({
           <button
             type="button"
             disabled={!target || launching}
-            onClick={() => launcher.launchOne(reminder)}
+            onClick={() => void launcher.launchOne(reminder)}
             title={launchTip(reminder.conversation, target)}
             className={KIT.launch}
           >

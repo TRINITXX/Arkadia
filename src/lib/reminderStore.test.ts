@@ -126,9 +126,21 @@ describe("reminderStore", () => {
     // r2 waits for r1's chat to be open.
     expect(calls.filter((c) => c === "reminder_claim")).toHaveLength(1);
     finishFirst();
-    await run;
+    expect(await run).toBe(true);
     expect(opened).toEqual(["r1", "r2"]);
     expect(ids()).toEqual(["r3"]);
+  });
+
+  it("« Tout lancer » says when one of its chats could not open", async () => {
+    const other: Reminder = { ...due, id: "r2" };
+    publishReminders([due, other]);
+    const run = launchReminders(
+      [due, other],
+      (reminder) => () => Promise.resolve(reminder.id === "r1" ? null : "p"),
+    );
+    await vi.waitFor(() => expect(calls).toContain("reminders_list"));
+    answerList([due]);
+    expect(await run).toBe(false);
   });
 
   it("« Tout lancer » leaves alone a reminder put off while the others open", async () => {
@@ -157,7 +169,7 @@ describe("reminderStore", () => {
     });
     await vi.waitFor(() => expect(calls).toContain("reminders_list"));
     answerList([due]);
-    await launch;
+    expect(await launch).toBe(false);
     expect(calls).toEqual([
       "reminder_claim",
       "open",
@@ -170,10 +182,11 @@ describe("reminderStore", () => {
   });
 
   it("notes the pane its chat opened on the history entry", async () => {
-    await launchReminder(due, () => {
+    const opened = await launchReminder(due, () => {
       calls.push("open");
       return Promise.resolve("pane-9");
     });
+    expect(opened).toBe(true);
     expect(calls).toEqual(["reminder_claim", "open", "reminder_note_pane"]);
     expect(argsOf("reminder_note_pane")).toEqual({
       doneId: "done-1",
@@ -334,7 +347,7 @@ describe("reminderStore", () => {
     replies.reminders_history = () => Promise.resolve([]);
     await refreshHistory();
     const historyReads = () => calls.filter((c) => c === "reminders_history");
-    const actions: [string, () => Promise<void>][] = [
+    const actions: [string, () => Promise<unknown>][] = [
       ["launch", () => launchReminder(due, () => Promise.resolve("p1"))],
       ["dismiss", () => dismissReminder(due)],
       ["stop", () => stopReminder(due)],

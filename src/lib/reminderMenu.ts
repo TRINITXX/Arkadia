@@ -8,6 +8,7 @@ import {
   type Reminder,
   type Repeat,
 } from "@/lib/reminders";
+import type { ReminderView } from "@/lib/reminderStore";
 import type { ClaudeSession } from "@/lib/sessionsIndex";
 import { matchesAllTerms, queryTerms } from "@/lib/searchTerms";
 
@@ -323,4 +324,19 @@ export function launchTip(
   if (target.fallback)
     return `Projet « ${conversation} » introuvable : nouvelle conversation dans ${target.project.name}`;
   return `Nouvelle conversation dans ${target.project.name}, le rappel en premier message`;
+}
+
+// ─── Closing once « À lancer » is empty ─────────────────────────────
+
+/**
+ * Whether the menu closes after a launch: `launchedDue`, the chat of a due
+ * reminder (one, or each of a run's) opened, and « À lancer » is now empty
+ * with nothing still opening. A failed launch, or a reminder launched before
+ * its date (« À venir »), never closes it.
+ */
+export function closesAfterLaunch(
+  launchedDue: boolean,
+  view: Pick<ReminderView, "due" | "launching">,
+): boolean {
+  return launchedDue && view.due.length === 0 && view.launching.size === 0;
 }
