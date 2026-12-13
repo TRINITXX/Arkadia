@@ -109,23 +109,30 @@ pub fn parse_status(json: &str, allowed: &[String], clients: &[String]) -> Optio
     let (wanted, wanted_clients) = (lower(allowed), lower(clients));
     let mut allowed_ips = HashSet::new();
     let mut client_ips = HashSet::new();
-    if let Some(peers) = v.get("Peer").and_then(|p| p.as_object()) {
-        for peer in peers.values() {
-            let Some(name) = dns(peer) else { continue };
-            let machine = name.split('.').next().unwrap_or_default();
-            let (phone, client) = (wanted.contains(machine), wanted_clients.contains(machine));
-            if !phone && !client {
-                continue;
-            }
-            let ips = peer.get("TailscaleIPs").and_then(|i| i.as_array());
-            for ip in ips.into_iter().flatten() {
-                if let Some(ip) = ip.as_str().and_then(|s| s.parse::<IpAddr>().ok()) {
-                    if phone {
-                        allowed_ips.insert(ip);
-                    }
-                    if client {
-                        client_ips.insert(ip);
-                    }
+    let peers = v
+        .get("Peer")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flat_map(|p| p.values());
+    // pc1 itself too, when a list names it: its own browser then opens the
+    // client page through `tailscale serve`, to test it without the Mac. Any
+    // local account of pc1 then gets the client role, not only Alexis's
+    // processes: list "pc1" only while testing.
+    for peer in peers.chain(v.get("Self")) {
+        let Some(name) = dns(peer) else { continue };
+        let machine = name.split('.').next().unwrap_or_default();
+        let (phone, client) = (wanted.contains(machine), wanted_clients.contains(machine));
+        if !phone && !client {
+            continue;
+        }
+        let ips = peer.get("TailscaleIPs").and_then(|i| i.as_array());
+        for ip in ips.into_iter().flatten() {
+            if let Some(ip) = ip.as_str().and_then(|s| s.parse::<IpAddr>().ok()) {
+                if phone {
+                    allowed_ips.insert(ip);
+                }
+                if client {
+                    client_ips.insert(ip);
                 }
             }
         }
@@ -324,6 +331,15 @@ mod tests {
         let broken = config(r#"{"allowedDevices": ["a"], "wake": "https://vps2.tail.ts.net"}"#);
         assert_eq!(broken.wake_relay(), None);
         assert_eq!(broken.allowed_devices, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn pc1_itself_is_a_client_only_when_named() {
+        let pc1: IpAddr = "100.88.83.28".parse().unwrap();
+        assert!(!net().client_ips.contains(&pc1));
+        assert!(!net().allowed_ips.contains(&pc1));
+        let named = parse_status(STATUS, &[], &["pc1".to_string()]).unwrap();
+        assert_eq!(role(&named, pc1), Some(Role::Client));
     }
 
     #[test]

@@ -21,7 +21,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 ## pc1 avant le départ
 
 - Alexis : régler le BIOS pour redémarrer après une coupure de courant (carte Gigabyte Z790 D AX, réglage de retour du courant à passer sur « toujours allumé »), taper son mot de passe pour l'ouverture de session automatique.
-- Moi : activer l'ouverture de session automatique, suspendre les mises à jour de Windows pendant le voyage, ajouter le Mac aux appareils autorisés (`%LOCALAPPDATA%\Arkadia\remote.json`, `allowedDevices`).
+- Moi : activer l'ouverture de session automatique, suspendre les mises à jour de Windows pendant le voyage, mettre le Mac dans `clientDevices` (`%LOCALAPPDATA%\Arkadia\remote.json`) et en retirer `pc1`, inscrit seulement pour les essais depuis le navigateur de pc1 (tout compte local de pc1 aurait sinon le rôle client).
 
 ## Architecture (choisie le 13/12/2026)
 
