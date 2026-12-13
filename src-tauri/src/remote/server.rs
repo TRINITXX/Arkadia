@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State as AxState};
@@ -12,11 +12,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
-use super::access::{decide, wake_relay, Access, RequestInfo};
+use super::access::{self, decide, wake_relay, Access, RequestInfo, Role};
+use super::client::{self, Cut, Relay};
 use super::peer::is_tailscale_daemon;
 use super::phone::{save_push_token, FOLLOW};
 use super::{RemoteHub, PORT};
@@ -38,6 +40,8 @@ const BIND_RETRY: Duration = Duration::from_secs(3);
 /// (`promptClear`, 21 writes 20 ms apart), never a stall of the socket.
 const MAX_INPUT_PARTS: usize = 64;
 const MAX_INPUT_GAP_MS: u64 = 200;
+/// The answer to a client message from a device that is not one.
+const CLIENT_ONLY: &str = "client devices only";
 
 #[derive(Clone)]
 struct Ctx {
@@ -332,11 +336,25 @@ async fn ws_route(
     let Ok(device) = ctx.check(peer, &headers, true) else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    // Fixed for the session: a change of list cuts it at the next ping. The
+    // dev server's direct connection is a phone.
+    let role = match device {
+        Some(ip) => match access::role(&ctx.access.tailnet(), ip) {
+            Some(role) => role,
+            None => return StatusCode::FORBIDDEN.into_response(),
+        },
+        None => Role::Phone,
+    };
     let who = device.map_or("local".to_string(), |ip| ip.to_string());
+    let kind = if role == Role::Client {
+        "client"
+    } else {
+        "phone"
+    };
     ws.on_upgrade(move |socket| async move {
-        log_line(&format!("[remote] phone connected ({who})"));
-        session(socket, ctx, device).await;
-        log_line(&format!("[remote] phone left ({who})"));
+        log_line(&format!("[remote] {kind} connected ({who})"));
+        session(socket, ctx, device, role).await;
+        log_line(&format!("[remote] {kind} left ({who})"));
     })
 }
 
@@ -429,6 +447,31 @@ enum ClientMsg {
     Push {
         token: String,
     },
+    /// Client devices only: a desktop command run on this PC as the client
+    /// webview (`client::COMMANDS`), answered by `reply`.
+    Invoke {
+        id: u64,
+        cmd: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Client devices only: forward this desktop event (`client::EVENTS`).
+    Listen {
+        event: String,
+    },
+    Unlisten {
+        event: String,
+    },
+}
+
+/// Whether a device of `role` may send `msg`: the client messages need a
+/// client device, the rest is the phone's protocol.
+fn may_send(role: Role, msg: &ClientMsg) -> bool {
+    let client_only = matches!(
+        msg,
+        ClientMsg::Invoke { .. } | ClientMsg::Listen { .. } | ClientMsg::Unlisten { .. }
+    );
+    role == Role::Client || !client_only
 }
 
 /// `remote-action` payload: which phone asked, its request id, the action.
@@ -444,8 +487,9 @@ fn text(json: String) -> Message {
 }
 
 /// One phone's session. `device` (its Tailscale IP) is re-checked against the
-/// allowlist at every ping: removing a device cuts it off within `PING_EVERY`.
-async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
+/// allowlist at every ping: removing a device, or changing its `role`, cuts
+/// it off within `PING_EVERY`.
+async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>, role: Role) {
     let (mut sink, mut stream) = socket.split();
     // Two outboxes: frames only ever wait for their own (small) queue, so on a
     // slow link a busy pane cannot crowd out replies, the snapshot or pings,
@@ -454,6 +498,10 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
     let (frames_out, mut frames_rx) = mpsc::channel::<Message>(2);
     // A chat's events: every one counts (its state is built from them all).
     let (chat_out, mut chat_rx) = mpsc::unbounded_channel::<Message>();
+    // The last sign the peer is there: a message from it, or a write the link
+    // took. `watch_pongs` reads it for client devices only.
+    let last_alive = Arc::new(Mutex::new(Instant::now()));
+    let writer_alive = last_alive.clone();
     let writer = tokio::spawn(async move {
         loop {
             let msg = tokio::select! {
@@ -466,6 +514,9 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
             if sink.send(msg).await.is_err() {
                 break;
             }
+            // A slow link still drains: its pong may wait behind megabytes of
+            // frames and replays, the session is alive all the same.
+            *writer_alive.lock() = Instant::now();
         }
     });
 
@@ -475,6 +526,20 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
         let _ = out.send(text(msg.to_string())).await;
     }
     let client = ctx.hub.add_client(out.clone());
+    // Client devices only: a newer client session, or a peer silent past
+    // `watch_pongs`, ends this one. A phone's is never cut so.
+    let cut = Cut::new(writer.abort_handle());
+    // A client device's events share the chat queue: none may be dropped.
+    let mut relay = (role == Role::Client).then(|| {
+        Relay::new(
+            ctx.app.clone(),
+            chat_out.clone(),
+            frames_out.clone(),
+            cut.clone(),
+        )
+    });
+    let watchdog =
+        (role == Role::Client).then(|| tokio::spawn(watch_pongs(last_alive.clone(), cut.clone())));
     ctx.hub.add_chat_outbox(client, chat_out);
     let mut state_rx = ctx.hub.watch_state();
     state_rx.mark_changed();
@@ -484,6 +549,9 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
     loop {
         tokio::select! {
             incoming = stream.next() => {
+                if let Some(Ok(_)) = incoming {
+                    *last_alive.lock() = Instant::now();
+                }
                 let raw = match incoming {
                     Some(Ok(Message::Text(raw))) => raw,
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -496,6 +564,16 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
                         continue;
                     }
                 };
+                if !may_send(role, &msg) {
+                    let refusal = match &msg {
+                        ClientMsg::Invoke { id, .. } => {
+                            text(reply::<()>(*id, Err(CLIENT_ONLY.into())).to_string())
+                        }
+                        _ => error(CLIENT_ONLY),
+                    };
+                    let _ = out.send(refusal).await;
+                    continue;
+                }
                 match msg {
                     ClientMsg::Watch { pane } => {
                         FOLLOW.set_watching(client, pane.clone());
@@ -557,6 +635,36 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
                         });
                     }
                     ClientMsg::Push { token } => save_push_token(&token),
+                    ClientMsg::Invoke { .. } | ClientMsg::Listen { .. }
+                        if !relay.as_ref().is_some_and(Relay::is_current) =>
+                    {
+                        // Replaced by a newer client session: its cut is on
+                        // the way, nothing more runs for this one.
+                        break;
+                    }
+                    ClientMsg::Invoke { id, cmd, args } => {
+                        // In order, as on the desktop's main thread: a sync
+                        // command (a keystroke) runs before the next message.
+                        let app = ctx.app.clone();
+                        let out = out.clone();
+                        let snapshot = ctx.hub.snapshot();
+                        let session = relay.as_ref().map_or(0, Relay::session);
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            client::invoke(&app, snapshot, client, session, id, cmd, args, out)
+                        })
+                        .await;
+                    }
+                    ClientMsg::Listen { event } => {
+                        let listened = relay.as_mut().map(|r| r.listen(&event));
+                        if let Some(Err(e)) = listened {
+                            let _ = out.send(error(&e)).await;
+                        }
+                    }
+                    ClientMsg::Unlisten { event } => {
+                        if let Some(r) = relay.as_mut() {
+                            r.unlisten(&event);
+                        }
+                    }
                     ClientMsg::Sessions { .. } | ClientMsg::Search { .. } => {
                         // A full scan can take seconds: off the socket loop.
                         let app = ctx.app.clone();
@@ -585,16 +693,22 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
                 }
             }
             _ = ping.tick() => {
-                if device.is_some_and(|ip| !ctx.access.tailnet().allowed_ips.contains(&ip)) {
-                    log_line("[remote] device no longer allowed, closing its session");
+                if device.is_some_and(|ip| access::role(&ctx.access.tailnet(), ip) != Some(role)) {
+                    log_line("[remote] device no longer allowed as it was, closing its session");
                     break;
                 }
                 if out.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
             }
+            _ = cut.wait() => break,
         }
     }
+    if let Some(task) = watchdog {
+        task.abort();
+    }
+    // Every relayed listener goes with the socket.
+    drop(relay);
     FOLLOW.set_watching(client, None);
     ctx.hub.remove_client(client);
     evict_phone_cache(&ctx.app.state::<ConvCacheMap>(), client, None);
@@ -602,6 +716,24 @@ async fn session(socket: WebSocket, ctx: Ctx, device: Option<IpAddr>) {
         task.abort();
     }
     writer.abort();
+}
+
+/// Client devices only: a peer gone without a FIN (hotel wifi) fails no write
+/// in time, while its relay files every chat's events in an unbounded queue.
+/// Two ping periods with neither a message from the peer nor a write the link
+/// took cut the session; the page reconnects and resyncs. A slow but working
+/// link keeps draining, so it is never cut for a late pong. Its own task: the
+/// session's loop may be stuck on a full outbox.
+async fn watch_pongs(last_alive: Arc<Mutex<Instant>>, cut: Cut) {
+    let mut every = tokio::time::interval(PING_EVERY);
+    loop {
+        every.tick().await;
+        if last_alive.lock().elapsed() > PING_EVERY * 2 {
+            log_line("[remote] client silent past two pings, closing its session");
+            cut.cut();
+            return;
+        }
+    }
 }
 
 /// Answers a `Sessions` or `Search` request with the matching list.
@@ -662,7 +794,10 @@ fn run(app: &AppHandle, msg: ClientMsg) -> Result<(), String> {
         | ClientMsg::Conv { .. }
         | ClientMsg::Files { .. }
         | ClientMsg::Code { .. }
-        | ClientMsg::Push { .. } => Ok(()),
+        | ClientMsg::Push { .. }
+        | ClientMsg::Invoke { .. }
+        | ClientMsg::Listen { .. }
+        | ClientMsg::Unlisten { .. } => Ok(()),
         ClientMsg::Input { pane, data } => {
             FOLLOW.phone_input(&pane);
             terminal::write_input(pane, data.into_bytes(), sessions)
@@ -726,4 +861,31 @@ fn reply<T: Serialize>(id: u64, result: Result<T, String>) -> serde_json::Value 
 
 fn error(message: &str) -> Message {
     text(serde_json::json!({ "t": "error", "message": message }).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(json: &str) -> ClientMsg {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// The phone keeps today's protocol: the client messages are refused to it.
+    #[test]
+    fn only_a_client_device_may_relay_commands_and_events() {
+        let client_msgs = [
+            msg(r#"{"t":"invoke","id":1,"cmd":"send_input","args":{"sessionId":"a"}}"#),
+            msg(r#"{"t":"invoke","id":2,"cmd":"list_live_panes"}"#),
+            msg(r#"{"t":"listen","event":"terminal-render"}"#),
+            msg(r#"{"t":"unlisten","event":"terminal-render"}"#),
+        ];
+        for m in &client_msgs {
+            assert!(!may_send(Role::Phone, m));
+            assert!(may_send(Role::Client, m));
+        }
+        let phone_msg = msg(r#"{"t":"input","pane":"a","data":"x"}"#);
+        assert!(may_send(Role::Phone, &phone_msg));
+        assert!(may_send(Role::Client, &phone_msg));
+    }
 }

@@ -34,7 +34,15 @@ export type ClientMsg =
   /** The last code block Claude wrote in the pane. */
   | { t: "code"; id: number; pane: string }
   /** The iPhone app's push token, for the panes it drives. */
-  | { t: "push"; token: string };
+  | { t: "push"; token: string }
+  /** Client devices only (`clientDevices`): a desktop command run on the PC
+   *  as its hidden `client` webview (src-tauri `remote::client::COMMANDS`),
+   *  answered by `reply`. `args` as `invoke` takes them. */
+  | { t: "invoke"; id: number; cmd: string; args?: Record<string, unknown> }
+  /** Client devices only: forward this desktop event as `event`
+   *  (`remote::client::EVENTS`), until `unlisten` or the socket closes. */
+  | { t: "listen"; event: string }
+  | { t: "unlisten"; event: string };
 
 export type FileSource = "photos" | "downloads";
 
@@ -54,7 +62,15 @@ export interface RemoteFile {
 export type ServerMsg =
   | { t: "state"; state: RemoteSnapshot }
   | { t: "frame"; frame: RenderPayload }
-  | { t: "reply"; id: number; result?: unknown; error?: string }
+  /** `encoding: "base64"`: `result` is a raw body (an `invoke` answered with
+   *  bytes: an image, a font) as base64. */
+  | {
+      t: "reply";
+      id: number;
+      result?: unknown;
+      error?: string;
+      encoding?: "base64";
+    }
   | { t: "event"; name: string; payload: unknown }
   | ({ t: "wake" } & WakeRelay)
   /**

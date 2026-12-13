@@ -480,9 +480,11 @@ pub fn run() {
                 popup::log_line(&format!("[run] window destroyed: {label}"));
                 terminal::forget_window_panes(app, label);
                 // Arkadia closed, not rebuilt: the hidden notification window
-                // must not keep the process alive (`popup::close_with_main`).
+                // must not keep the process alive (`popup::close_with_main`),
+                // nor the remote client's webview.
                 if label == "main" && !rebuilding && app.get_webview_window("main").is_none() {
                     popup::close_with_main(app);
+                    remote::client::close_with_main(app);
                 }
             }
             tauri::RunEvent::WindowEvent {

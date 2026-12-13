@@ -211,6 +211,28 @@ describe("buildRemoteSnapshot", () => {
     ]);
   });
 
+  it("sends a chat's account for a client device's relay, none for a terminal", () => {
+    const t = tab("t1", "arkadia", ["Principal", "Autre"]);
+    t.panes["t1-p0"].chat = { cwd: "C:/a" };
+    t.panes["t1-p1"].chat = { cwd: "C:/a" };
+    t.panes["t1-p1"].accountId = "1e37cada";
+    const term = tab("t2", "arkadia", ["pwsh"]);
+    term.panes["t2-p0"].accountId = "1e37cada";
+    const snap = buildRemoteSnapshot(
+      input({
+        projects: [project("arkadia")],
+        tabs: [t, term],
+        activeProjectIds: new Set(["arkadia"]),
+      }),
+    );
+    // Null: the main account. Absent: no chat to run a command on.
+    expect(
+      snap.active[0].tabs.flatMap((x) =>
+        x.panes.map((p) => ("chatAccount" in p ? p.chatAccount : "absent")),
+      ),
+    ).toEqual([null, "1e37cada", "absent"]);
+  });
+
   it("sends a chat's lock as the desktop input shows it", () => {
     const t = tab("t1", "arkadia", ["Gardé", "Libre"]);
     t.panes["t1-p0"].chat = { cwd: "C:/a", keepAccount: "main" };

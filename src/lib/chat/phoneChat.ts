@@ -136,6 +136,12 @@ export function phoneChatCommand(
   to: string,
   cwd: string,
 ): ChatCommand | null {
+  // An address the phone set itself never goes through: only the desktop
+  // decides who a line goes to (another phone, a client device).
+  const { to: _phoneTo, ...rest } = command as PhoneChatCommand & {
+    to?: unknown;
+  };
+  command = rest as PhoneChatCommand;
   if (DOING.has(command.type)) return { ...command, chatId } as ChatCommand;
   if (command.type === "agent_history") return { ...command, chatId, to, cwd };
   if (READS.has(command.type)) return { ...command, chatId, to } as ChatCommand;

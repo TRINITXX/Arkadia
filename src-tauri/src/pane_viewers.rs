@@ -40,6 +40,14 @@ impl PaneViewers {
         union(&map)
     }
 
+    /// Whether `window` itself shows `pane` (the remote client's frame filter).
+    pub fn shows(&self, window: &str, pane: &str) -> bool {
+        self.by_window
+            .lock()
+            .get(window)
+            .is_some_and(|panes| panes.contains(pane))
+    }
+
     /// Drops a destroyed window's panes; returns the panes still shown.
     pub fn forget(&self, window: &str) -> HashSet<String> {
         let mut map = self.by_window.lock();
@@ -78,6 +86,16 @@ mod tests {
         let shown = v.set("popup-x", set(&["c"]));
         assert_eq!(shown, set(&["a", "b", "c"]));
         assert_eq!(v.set("main", set(&["b"])), set(&["b", "c"]));
+    }
+
+    #[test]
+    fn a_window_shows_only_its_own_panes() {
+        let v = PaneViewers::default();
+        v.set("main", set(&["a"]));
+        v.set("client", set(&["b"]));
+        assert!(v.shows("client", "b"));
+        assert!(!v.shows("client", "a"));
+        assert!(!v.shows("popup-x", "b"));
     }
 
     #[test]

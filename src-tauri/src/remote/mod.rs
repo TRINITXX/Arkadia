@@ -9,6 +9,7 @@
 //! `remote-action` event; it answers with `remote_reply`.
 
 pub(crate) mod access;
+pub(crate) mod client;
 pub(crate) mod peer;
 pub(crate) mod phone;
 pub(crate) mod presence;
@@ -110,6 +111,11 @@ impl RemoteHub {
             .subscribe()
     }
 
+    /// The desktop's latest snapshot, if it published one.
+    fn snapshot(&self) -> Option<Arc<str>> {
+        self.state.borrow().clone()
+    }
+
     fn watch_state(&self) -> watch::Receiver<Option<Arc<str>>> {
         self.state.subscribe()
     }
@@ -142,10 +148,13 @@ impl RemoteHub {
 
     /// A line of a chat server, for the phones: an event of a chat a phone
     /// shows goes to it too, and one addressed to a phone (`to`: its replay,
-    /// its own reads) to that phone alone. Returns whether the page gets the
-    /// line as well. Read only when a phone shows a chat or the line names one.
+    /// its own reads) to that phone alone. One addressed to a client device
+    /// (`client:<n>`, `client::chat_command`) goes to that socket alone, as
+    /// its relay sends a `chat-event`. Returns whether the page gets the line
+    /// as well: never an addressed one, so no relay hears it either. Read
+    /// only when a phone shows a chat or the line names one.
     pub fn chat_line(&self, line: &str) -> bool {
-        let addressed = line.contains(r#""to":"phone:"#);
+        let addressed = line.contains(r#""to":"phone:"#) || line.contains(r#""to":"client:"#);
         if !addressed && !self.chats.lock().values().any(|p| p.chat.is_some()) {
             return true;
         }
@@ -154,12 +163,15 @@ impl RemoteHub {
         };
         let chats = self.chats.lock();
         if let Some(to) = head.to {
-            let phone = to
-                .strip_prefix(PHONE_PREFIX)
-                .and_then(|id| id.parse::<u64>().ok())
-                .and_then(|id| chats.get(&id));
-            if let Some(phone) = phone {
+            let socket = |prefix: &str| {
+                to.strip_prefix(prefix)
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .and_then(|id| chats.get(&id))
+            };
+            if let Some(phone) = socket(PHONE_PREFIX) {
                 let _ = phone.out.send(chat_message(line));
+            } else if let Some(client) = socket(client::CLIENT_PREFIX) {
+                let _ = client.out.send(client::chat_event_message(line));
             }
             return false;
         }
@@ -310,6 +322,31 @@ mod tests {
         // Left the chat: nothing more.
         assert_eq!(hub.show_chat(1, None).as_deref(), Some("c1"));
         assert!(hub.chat_line(live));
+        assert!(texts(&mut a).is_empty());
+    }
+
+    /// A client's replay (`client:<n>`) reaches that socket alone, as the
+    /// `chat-event` its relay sends, never the page (so no other relay) nor
+    /// a phone, even with no phone showing a chat.
+    #[test]
+    fn a_client_s_replay_goes_to_that_client_alone() {
+        let hub = RemoteHub::default();
+        let (a_tx, mut a) = mpsc::unbounded_channel();
+        let (b_tx, mut b) = mpsc::unbounded_channel();
+        hub.add_chat_outbox(1, a_tx);
+        hub.add_chat_outbox(2, b_tx);
+        let replay = r#"{"type":"attached","chatId":"c1","to":"client:2"}"#;
+        assert!(!hub.chat_line(replay), "never the page");
+        assert!(texts(&mut a).is_empty());
+        let got = texts(&mut b);
+        assert_eq!(got.len(), 1);
+        let msg: serde_json::Value = serde_json::from_str(&got[0]).unwrap();
+        assert_eq!(msg["t"], "event");
+        assert_eq!(msg["name"], "chat-event");
+        assert_eq!(msg["payload"], replay);
+        // Its socket gone: nobody, still not the page.
+        hub.remove_client(2);
+        assert!(!hub.chat_line(replay));
         assert!(texts(&mut a).is_empty());
     }
 

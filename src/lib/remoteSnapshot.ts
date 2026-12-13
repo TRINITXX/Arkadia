@@ -64,6 +64,10 @@ export interface RemotePane {
   keep?: boolean;
   /** Pseudo-account kind for chats (`credits`, `local`, `antigravity`). */
   pseudo?: PseudoAccountKind;
+  /** A chat's account, as its `chat_command` names it (null: the main
+   *  one). A client device's commands run on it, never on the one the
+   *  client sends (src-tauri `remote::client`). Absent on a terminal pane. */
+  chatAccount?: string | null;
 }
 
 export interface RemoteTab {
@@ -212,6 +216,9 @@ function remoteTab(
       keep: keepLock(tab.panes[id]),
       ...(tab.panes[id].chat && pseudoAccountKind(tab.panes[id].accountId)
         ? { pseudo: pseudoAccountKind(tab.panes[id].accountId)! }
+        : {}),
+      ...(tab.panes[id].chat
+        ? { chatAccount: tab.panes[id].accountId ?? null }
         : {}),
     })),
     account: accountMarks[tab.id] ?? null,

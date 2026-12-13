@@ -80,8 +80,14 @@ struct TitleChanged {
 /// `capabilities/default.json`, which load Arkadia's own pages. Plugins are
 /// already refused to any other window, but Tauri checks app commands only
 /// when the app ships an ACL manifest, which Arkadia does not.
+///
+/// The remote client's webview (`remote::client`) too: it only ever shows
+/// `about:blank` and is never navigated, so no page can run in it. Commands
+/// reach it from the remote server alone, after its own allowlist.
 pub fn ipc_allowed(webview_label: &str) -> bool {
-    webview_label == "main" || webview_label.starts_with("popup-")
+    webview_label == "main"
+        || webview_label.starts_with("popup-")
+        || webview_label == crate::remote::client::CLIENT_LABEL
 }
 
 /// Wraps the app's command handler: a call from a webview `ipc_allowed`
@@ -601,6 +607,8 @@ mod tests {
     fn only_arkadia_own_windows_may_call_app_commands() {
         assert!(ipc_allowed("main"));
         assert!(ipc_allowed("popup-12"));
+        assert!(ipc_allowed("client"));
+        assert!(!ipc_allowed("client-2"));
         assert!(!ipc_allowed("artifact-view-3"));
         assert!(!ipc_allowed("any-future-window"));
     }

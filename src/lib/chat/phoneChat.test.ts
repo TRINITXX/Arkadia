@@ -54,6 +54,22 @@ describe("phoneChatCommand", () => {
     expect(phoneDrives("mcp_status")).toBe(false);
   });
 
+  it("never keeps an address the phone set itself", () => {
+    const forged = { type: "send", text: "hi", to: "client:7" } as never;
+    expect(phoneChatCommand("c", forged, to, "C:/p")).toEqual({
+      type: "send",
+      chatId: "c",
+      text: "hi",
+    });
+    const read = { type: "visual_html", toolUseId: "t", to: "phone:9" };
+    expect(phoneChatCommand("c", read as never, to, "C:/p")).toEqual({
+      type: "visual_html",
+      chatId: "c",
+      toolUseId: "t",
+      to,
+    });
+  });
+
   it("refuses what only the desktop sends", () => {
     for (const command of [
       { type: "close" },

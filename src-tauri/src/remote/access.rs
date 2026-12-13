@@ -30,6 +30,11 @@ struct RemoteConfig {
     /// Tailscale machine names, as `tailscale status` prints them.
     #[serde(default)]
     allowed_devices: Vec<String>,
+    /// Machines that run an Arkadia client (the Mac): on top of what a phone
+    /// may do, they run listed desktop commands and hear listed events
+    /// (`client`). Matched like `allowed_devices`; listing one here is enough.
+    #[serde(default)]
+    client_devices: Vec<String>,
     /// The relay that wakes this PC when it is off (see `Wake-on-LAN/`). Kept
     /// raw: a malformed one must not take the allowlist down with it.
     #[serde(default)]
@@ -59,36 +64,68 @@ pub fn wake_relay() -> Option<WakeRelay> {
 }
 
 /// What the server knows about the tailnet: its own HTTPS name and the IPs of
-/// the allowed devices.
+/// the allowed devices and of the client devices.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Tailnet {
     /// e.g. `pc1.tailc880c9.ts.net` (lowercase, no trailing dot).
     pub self_dns: Option<String>,
     pub allowed_ips: HashSet<IpAddr>,
+    pub client_ips: HashSet<IpAddr>,
+}
+
+/// What a connected device may do, fixed when its socket opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Today's phone protocol only.
+    Phone,
+    /// The phone protocol plus the relayed commands and events (`client`).
+    Client,
+}
+
+/// The role of the device at `ip`, `None` when neither list has it. A device
+/// in both lists is a client.
+pub fn role(net: &Tailnet, ip: IpAddr) -> Option<Role> {
+    if net.client_ips.contains(&ip) {
+        Some(Role::Client)
+    } else if net.allowed_ips.contains(&ip) {
+        Some(Role::Phone)
+    } else {
+        None
+    }
 }
 
 /// Parses `tailscale status --json`, keeping the IPs of the peers whose machine
 /// name (first label of `DNSName`; `HostName` is "localhost" on an iPhone) is
-/// in `allowed`.
-pub fn parse_status(json: &str, allowed: &[String]) -> Option<Tailnet> {
+/// in `allowed`, and apart those in `clients`.
+pub fn parse_status(json: &str, allowed: &[String], clients: &[String]) -> Option<Tailnet> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let dns = |node: &serde_json::Value| -> Option<String> {
         let name = node.get("DNSName")?.as_str()?.trim_end_matches('.');
         (!name.is_empty()).then(|| name.to_ascii_lowercase())
     };
-    let wanted: HashSet<String> = allowed.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let lower = |names: &[String]| -> HashSet<String> {
+        names.iter().map(|a| a.to_ascii_lowercase()).collect()
+    };
+    let (wanted, wanted_clients) = (lower(allowed), lower(clients));
     let mut allowed_ips = HashSet::new();
+    let mut client_ips = HashSet::new();
     if let Some(peers) = v.get("Peer").and_then(|p| p.as_object()) {
         for peer in peers.values() {
             let Some(name) = dns(peer) else { continue };
             let machine = name.split('.').next().unwrap_or_default();
-            if !wanted.contains(machine) {
+            let (phone, client) = (wanted.contains(machine), wanted_clients.contains(machine));
+            if !phone && !client {
                 continue;
             }
             let ips = peer.get("TailscaleIPs").and_then(|i| i.as_array());
             for ip in ips.into_iter().flatten() {
-                if let Some(ip) = ip.as_str().and_then(|s| s.parse().ok()) {
-                    allowed_ips.insert(ip);
+                if let Some(ip) = ip.as_str().and_then(|s| s.parse::<IpAddr>().ok()) {
+                    if phone {
+                        allowed_ips.insert(ip);
+                    }
+                    if client {
+                        client_ips.insert(ip);
+                    }
                 }
             }
         }
@@ -96,6 +133,7 @@ pub fn parse_status(json: &str, allowed: &[String]) -> Option<Tailnet> {
     Some(Tailnet {
         self_dns: v.get("Self").and_then(dns),
         allowed_ips,
+        client_ips,
     })
 }
 
@@ -134,7 +172,7 @@ pub fn decide(
         if !req.via_tailscale {
             return Err("forwarded header from another program");
         }
-        if !net.allowed_ips.contains(&ip) {
+        if role(net, ip).is_none() {
             return Err("device not allowed");
         }
         let self_dns = net.self_dns.as_deref().ok_or("tailnet name unknown")?;
@@ -177,8 +215,8 @@ impl Access {
             let mut cur = access.tailnet.lock();
             if *cur != fresh {
                 crate::popup::log_line(&format!(
-                    "[remote] tailnet: name={:?} allowed={:?}",
-                    fresh.self_dns, fresh.allowed_ips
+                    "[remote] tailnet: name={:?} allowed={:?} clients={:?}",
+                    fresh.self_dns, fresh.allowed_ips, fresh.client_ips
                 ));
                 *cur = fresh;
             }
@@ -220,7 +258,13 @@ fn load_tailnet() -> Tailnet {
     cmd.output()
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| parse_status(&String::from_utf8_lossy(&o.stdout), &config.allowed_devices))
+        .and_then(|o| {
+            parse_status(
+                &String::from_utf8_lossy(&o.stdout),
+                &config.allowed_devices,
+                &config.client_devices,
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -239,7 +283,7 @@ mod tests {
     }"#;
 
     fn net() -> Tailnet {
-        parse_status(STATUS, &["iPhone-15-Pro-Max".to_string()]).unwrap()
+        parse_status(STATUS, &["iPhone-15-Pro-Max".to_string()], &[]).unwrap()
     }
 
     fn via_tailscale<'a>(
@@ -295,6 +339,29 @@ mod tests {
         assert!(!net
             .allowed_ips
             .contains(&"100.112.61.4".parse::<IpAddr>().unwrap()));
+    }
+
+    /// A client device gets its own role; the phone stays a phone, and a
+    /// device in neither list has none.
+    #[test]
+    fn a_client_device_is_told_from_the_phone() {
+        let net = parse_status(
+            STATUS,
+            &["iphone-15-pro-max".to_string()],
+            &["VPS1".to_string()],
+        )
+        .unwrap();
+        let phone: IpAddr = "100.69.88.112".parse().unwrap();
+        let client: IpAddr = "100.112.61.4".parse().unwrap();
+        assert_eq!(role(&net, phone), Some(Role::Phone));
+        assert_eq!(role(&net, client), Some(Role::Client));
+        assert_eq!(role(&net, "100.1.2.3".parse().unwrap()), None);
+        let req = via_tailscale("100.112.61.4", Some("https://pc1.tail.ts.net"), true);
+        assert_eq!(decide(&req, &net, false, 47600), Ok(Some(client)));
+        assert_eq!(
+            config(r#"{"clientDevices": ["mac"]}"#).client_devices,
+            vec!["mac".to_string()]
+        );
     }
 
     #[test]
