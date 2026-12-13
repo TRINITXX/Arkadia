@@ -1,6 +1,6 @@
 # Arkadia sur Mac : mode client (plan validé le 13/12/2026)
 
-Chantier en attente : il commence à l'arrivée du MacBook (choix d'Alexis : ne rien commencer avant). Départ en Thaïlande prévu moins d'un mois après le 13/12/2026, pour quelques semaines. Le Bureau à distance vers pc1 est écarté (environ 200 ms depuis la Thaïlande), le portage complet aussi (annexe plus bas).
+Chantier lancé le 13/12/2026 au soir, sans attendre le MacBook (acheté le 14/12). Départ en Thaïlande prévu début janvier 2027, pour quelques semaines. Le Bureau à distance vers pc1 est écarté (environ 200 ms depuis la Thaïlande), le portage complet aussi (annexe plus bas).
 
 ## Le principe
 
@@ -23,16 +23,33 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 - Alexis : régler le BIOS pour redémarrer après une coupure de courant (carte Gigabyte Z790 D AX, réglage de retour du courant à passer sur « toujours allumé »), taper son mot de passe pour l'ouverture de session automatique.
 - Moi : activer l'ouverture de session automatique, suspendre les mises à jour de Windows pendant le voyage, ajouter le Mac aux appareils autorisés (`%LOCALAPPDATA%\Arkadia\remote.json`, `allowedDevices`).
 
-## Ordre des lots (environ 12 à 18 lots, estimation)
+## Architecture (choisie le 13/12/2026)
 
-1. Socle : appli Mac en mode client, Touch ID, sessions et conversations.
-2. Quotidien : notifications et leur bascule avec l'iPhone, boutons de la barre, terminaux.
-3. Confort : fichiers envoyés à pc1, artefacts, rappels, comptes et quota.
-4. Chrome du Mac : interrupteur, profils.
-5. Atelier iPhone : SSH, Xcode, compilations locales.
-6. Secours : Claude Code et projets sur le Mac.
+- Un seul cerveau : la fenêtre principale de pc1 garde onglets, projets, `store.json` et automatismes, comme pour le téléphone. Le Mac ferme ou en veille ne change rien sur pc1. Le Mac montre les mêmes onglets que pc1.
+- La page du client (`client.html`, nouvelle entrée Vite comme `mobile.html`) est servie par le serveur distant de pc1 : même origine, donc les contrôles d'Origin et `Sec-Fetch-Site` passent, et la page a toujours la version du moteur de pc1. Une retouche de l'interface du client ne demande pas de recompiler l'appli Mac.
+- Les composants du bureau (vue chat, terminal, sessions, rappels) gardent leurs appels `invoke`/`listen`. La page installe une cale de `window.__TAURI_INTERNALS__` qui les envoie par le WebSocket.
+- Côté pc1, le serveur exécute ces appels comme de vraies commandes Tauri (`Webview::on_message` sur une webview cachée d'étiquette propre, `AppHandle::invoke_key`), avec une liste blanche de commandes et d'événements, réservée aux appareils de `clientDevices` (le téléphone n'y a pas accès). Les événements passent par `listen_any`. Les trames de terminal ne partent que pour les volets affichés sur le Mac, fusionnées à 30 par seconde au plus.
+- Les actions du cerveau (ouvrir, fermer un onglet, lancer un bouton, changer de compte, ouvrir un chat, reprendre une session) passent par le chemin `action` existant.
+- L'appli Mac est une coquille Tauri qui ouvre la page de pc1 et apporte le natif : Touch ID, notifications, pastille du Dock, raccourcis Cmd, fichiers glissés.
+- Modèle repéré sur GitHub : `DraviaVemal/tauri-remote-ui` (AGPL, non utilisé).
 
-Risque connu : avec un départ dans moins d'un mois, les étapes 5 et 6 peuvent ne pas être prêtes avant le départ.
+## Ordre des lots (environ 12 lots, estimation)
+
+1. Relais sur pc1 : commandes et événements pour `clientDevices`.
+2. Page du client : cale `__TAURI_INTERNALS__`, barre latérale tirée de pc1, vue chat.
+3. Terminaux, boutons de la barre, ouvrir et fermer un onglet.
+4. Notifications et bascule avec l'iPhone.
+5. Sessions récentes, rappels, comptes et quota.
+6. Fichiers envoyés à pc1, images et vidéos.
+7. Artefacts ouverts sur le Mac.
+8. Coquille macOS (Touch ID, notifications, Dock, Cmd), compilée sur le Mac par SSH.
+9. Chrome du Mac : interrupteur, profils.
+10. Atelier iPhone : SSH, Xcode, compilations locales.
+11. Secours : Claude Code et projets sur le Mac.
+
+Les lots 1 à 7 se construisent et se testent sur pc1 (page ouverte dans un navigateur), avant l'arrivée du Mac.
+
+Risque connu : avec un départ dans moins d'un mois, les lots 10 et 11 peuvent ne pas être prêts avant le départ.
 
 Mac envisagé le 13/12/2026 : MacBook Air 13″ M5 en 24 Go, le calcul restant sur pc1. Vérifier le modèle reçu.
 
