@@ -132,6 +132,7 @@ import {
   withBackgroundTasks,
   withOpenArtifact,
   withPendingQuestion,
+  withSessionDone,
   type AgentStateValue,
   type PaneBackground,
 } from "@/lib/agentState";
@@ -410,12 +411,15 @@ export function App() {
         const fromTitle = stateFromTitle(pane.title);
         if (fromTitle) {
           const bg = pane.chat ? chatRings[paneId] : backgroundTasks[paneId];
-          merged[paneId] = withPendingQuestion(
-            withBackgroundShells(
-              withBackgroundTasks(fromTitle, bg?.count ?? 0),
-              bg?.shells ?? 0,
+          merged[paneId] = withSessionDone(
+            withPendingQuestion(
+              withBackgroundShells(
+                withBackgroundTasks(fromTitle, bg?.count ?? 0),
+                bg?.shells ?? 0,
+              ),
+              bg?.question ?? false,
             ),
-            bg?.question ?? false,
+            bg?.done ?? false,
           );
         }
       }

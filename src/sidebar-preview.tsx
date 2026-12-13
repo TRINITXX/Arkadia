@@ -101,7 +101,7 @@ const states: Record<string, AgentStateValue> = {
   "t1-p": busy,
   "t2-p": { kind: "waiting", session_id: "s2", questionPending: true },
   "t3-p": busy,
-  "t4-p": { kind: "waiting", session_id: "s4" },
+  "t4-p": { kind: "waiting", session_id: "s4", sessionDone: true },
   "t5-p": busy,
   "t7-p": { kind: "waiting", session_id: "s7" },
 };

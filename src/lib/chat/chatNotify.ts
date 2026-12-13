@@ -77,6 +77,9 @@ export interface ChatNotifyTrack {
   /** The ❓ round the sheet shows waits for the user, from a turn's end
    *  until his next message (`roundAsked`, no `replyError`). */
   roundPending: boolean;
+  /** Claude's last turn ended on the 🏁 line (`isSessionDoneText`), and the
+   *  user sent nothing since: the badge's checkered flag. */
+  sessionDone: boolean;
   /** Open AskUserQuestion requests. */
   asks: string[];
   /** Non-persistent Monitors, by task id: when each times out (epoch ms). */
@@ -96,6 +99,7 @@ export const EMPTY_TRACK: ChatNotifyTrack = {
   limited: false,
   silenced: false,
   roundPending: false,
+  sessionDone: false,
   asks: [],
   monitors: {},
 };
@@ -136,6 +140,24 @@ export function isNoReplyText(text: string | null): boolean {
   const last = lines[lines.length - 1];
   if (last === undefined) return false;
   return last.replace(/️/g, "").replace(/^[` ]+|[` ]+$/g, "") === WAIT_MARK;
+}
+
+const DONE_MARK = "🏁";
+
+/**
+ * A reply that closes the session: its last line starts with 🏁 (« 🏁 Cette
+ * session est finie, tu peux la fermer. », the rule of Alexis's CLAUDE.md,
+ * maybe written as inline code).
+ */
+export function isSessionDoneText(text: string | null): boolean {
+  if (text === null) return false;
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const last = lines[lines.length - 1];
+  if (last === undefined) return false;
+  return last.replace(/^[`* ]+/, "").startsWith(DONE_MARK);
 }
 
 const obj = (v: unknown): JsonObject =>
@@ -282,6 +304,31 @@ function historyRound(
   return { roundAsked: false, replyError: replyError ?? false };
 }
 
+/**
+ * A resumed session closed by Claude (🏁) and not written to since: its
+ * latest reply of the main loop, after the user's last message, is the
+ * 🏁 text alone, as a live turn's `endText` reads it.
+ */
+function historyDone(messages: JsonObject[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.parent_tool_use_id) continue;
+    if (m.type === "user" && typedByUser(m)) return false;
+    if (m.type !== "assistant") continue;
+    const message = obj(m.message);
+    const blocks = arr(message.content)
+      .map(obj)
+      .filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking");
+    if (blocks.length === 0) continue;
+    const texts = textsOf(message);
+    // The stand-in alone is never Claude's reply (`addAssistant`).
+    if (texts.length === 0 && blocks.every((b) => b.type === "text")) continue;
+    if (typeof m.error === "string" || blocks.length !== 1) return false;
+    return isSessionDoneText(texts[0] ?? null);
+  }
+  return false;
+}
+
 /** Background work Claude will resume on: subagents and workflows, and
  *  Monitors until their timeout. Shells never. */
 function awaited(
@@ -332,18 +379,22 @@ function endTurn(
     // `lastReplyRound`: the round stays until the user answers, whatever
     // later turns say (its questions may span several replies).
     roundPending: t.roundAsked && !t.replyError,
+    // Every end says it anew: a later turn that ends otherwise clears it.
+    sessionDone: !t.replyError && isSessionDoneText(t.endText),
     // Those that ended are gone from the shells.
     monitors: Object.fromEntries(
       Object.entries(t.monitors).filter(([id]) => activity.shells.includes(id)),
     ),
   };
   if (stoppedByUser(m, t.interrupted)) return quiet(ended);
+  // Neither Claude's reply nor the user's message: the 🏁 stays as it was.
+  const kept = { ...ended, sessionDone: t.sessionDone };
   // A compaction the chat server started itself (`autoCompact`): nobody's
   // turn, even when it fails.
-  if (m.autoCompact !== undefined) return quiet(ended);
+  if (m.autoCompact !== undefined) return quiet(kept);
   // A local command's answer (no model, `endCommandTurn`): typed just now.
   if (m.num_turns === 0 && m.subtype === "success" && m.is_error !== true)
-    return quiet(ended);
+    return quiet(kept);
   const told = { ...ended, silenced: false };
   if (round)
     return {
@@ -391,6 +442,7 @@ function addSdk(
         roundAsked: false,
         endText: null,
         roundPending: false,
+        sessionDone: false,
       });
     case "result":
       return endTurn(t, m, activity, now);
@@ -434,6 +486,7 @@ function step(
         turnRound: false,
         roundAsked: false,
         roundPending: false,
+        sessionDone: false,
       };
       if (!t.busy) return quiet({ ...sent, opener: "user" });
       // Mid-turn, Claude Code takes it now or after the turn (`takeMessages`).
@@ -473,6 +526,7 @@ function step(
         ...t,
         ...past,
         roundPending: past.roundAsked && !past.replyError,
+        sessionDone: historyDone(event.messages),
       });
     }
     case "sdk": {
@@ -508,8 +562,9 @@ export function stepChatNotify(
 /**
  * A chat pane's badge rings, from its own state (the hook writes no pane map
  * for a chat): blue while a background shell runs, green while a ❓ round
- * or an AskUserQuestion waits. Busy (amber) is already in its title
- * (`chatTitle`): no count here.
+ * or an AskUserQuestion waits, and the checkered flag once Claude closed the
+ * session (🏁). Busy (amber) is already in its title (`chatTitle`): no count
+ * here.
  */
 export function chatRing(
   track: ChatNotifyTrack,
@@ -520,5 +575,6 @@ export function chatRing(
     shells: activity.shells.length,
     question:
       track.roundPending || (activity.pending > 0 && track.asks.length > 0),
+    done: track.sessionDone,
   };
 }

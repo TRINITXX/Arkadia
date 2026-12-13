@@ -15,6 +15,8 @@ export type AgentStateValue =
       shellRunning?: boolean;
       artifactOpen?: boolean;
       questionPending?: boolean;
+      /** Claude's last reply closed the session (🏁): it needs nothing more. */
+      sessionDone?: boolean;
     };
 
 export interface AgentEventPayload {
@@ -93,6 +95,8 @@ export interface PaneBackground {
   count: number;
   shells: number;
   question: boolean;
+  /** Claude ended its last reply with 🏁: chat panes only (`chatRing`). */
+  done?: boolean;
 }
 
 // A hook write that didn't recount (prompt submitted) or didn't check the
@@ -120,6 +124,17 @@ export function withPendingQuestion(
   return { ...state, questionPending: true };
 }
 
+// Claude's last reply says the session is over (🏁 last line) and the user
+// sent nothing since: the waiting badge turns into a checkered flag. Only a
+// waiting pane: a busy one is at work again.
+export function withSessionDone(
+  state: AgentStateValue,
+  sessionDone: boolean,
+): AgentStateValue {
+  if (state.kind !== "waiting" || !sessionDone) return state;
+  return { ...state, sessionDone: true };
+}
+
 const hasShellRing = (s: AgentStateValue) =>
   s.kind === "waiting" && !!s.shellRunning;
 const hasArtifactRing = (s: AgentStateValue) =>
@@ -130,16 +145,20 @@ const hasQuestionRing = (s: AgentStateValue) =>
 export function aggregate(states: AgentStateValue[]): AgentStateValue {
   // waiting outranks busy because it requires user action (AskUserQuestion,
   // ExitPlanMode) — it must be surfaced even when other agents are working.
+  // A finished session (🏁) waits for nothing: below busy, above idle, so
+  // the checkered flag shows only when no pane works or waits on the user.
   const order: Record<AgentStateValue["kind"], number> = {
-    waiting: 4,
-    busy: 3,
+    waiting: 5,
+    busy: 4,
     idle: 2,
     none: 1,
   };
+  const level = (s: AgentStateValue) =>
+    s.kind === "waiting" && s.sessionDone ? 3 : order[s.kind];
   // Between two panes of the same kind, the one with more rings (shell open,
   // artifact open, question pending) wins.
   const rank = (s: AgentStateValue) =>
-    order[s.kind] * 4 +
+    level(s) * 4 +
     Number(hasShellRing(s)) +
     Number(hasArtifactRing(s)) +
     Number(hasQuestionRing(s));
@@ -148,7 +167,8 @@ export function aggregate(states: AgentStateValue[]): AgentStateValue {
     { kind: "none" },
   );
   // Rings are independent: the badge carries every ring found among the panes
-  // of its kind, even when no single pane has them all.
+  // of its kind, even when no single pane has them all. A finished pane is
+  // its own kind: best only when every waiting pane is finished.
   const peers = states.filter((s) => s.kind === best.kind);
   const shell = peers.some(hasShellRing);
   const artifact = peers.some(hasArtifactRing);

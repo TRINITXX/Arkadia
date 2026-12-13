@@ -8,6 +8,7 @@ import {
   withBackgroundTasks,
   withOpenArtifact,
   withPendingQuestion,
+  withSessionDone,
   type AgentStateValue,
 } from "@/lib/agentState";
 
@@ -118,6 +119,26 @@ describe("aggregate", () => {
         { kind: "busy", questionPending: true },
       ]),
     ).toEqual({ kind: "busy", artifactOpen: true, questionPending: true });
+  });
+});
+
+describe("a finished session (🏁)", () => {
+  const done = { kind: "waiting", session_id: "a", sessionDone: true } as const;
+
+  it("flags a waiting pane only", () => {
+    const waiting = { kind: "waiting", session_id: "a" } as const;
+    expect(withSessionDone(waiting, true)).toEqual(done);
+    expect(withSessionDone(waiting, false)).toBe(waiting);
+    const busy = { kind: "busy" } as const;
+    expect(withSessionDone(busy, true)).toBe(busy);
+  });
+
+  it("ranks below a pane that works or waits on the user, above idle", () => {
+    const waiting = { kind: "waiting", session_id: "b" } as const;
+    expect(aggregate([done, waiting])).toBe(waiting);
+    expect(aggregate([done, { kind: "busy" }]).kind).toBe("busy");
+    expect(aggregate([{ kind: "idle", session_id: "c" }, done])).toBe(done);
+    expect(aggregate([done, done])).toBe(done);
   });
 });
 

@@ -35,6 +35,14 @@ const RING_COLORS: Record<Ring, string[]> = {
   ],
 };
 
+// A checkered flag: 2 × 2 squares per tile, the tile a quarter of the dot,
+// so the dot reads as 4 × 4 checks.
+const checkered = (size: number) => ({
+  backgroundImage: "repeating-conic-gradient(#f4f4f5 0 25%, #18181b 0 50%)",
+  // Whole pixels: an odd size's half would blur the checks.
+  backgroundSize: `${Math.round(size / 2)}px ${Math.round(size / 2)}px`,
+});
+
 export function AgentBadge({
   state,
   size = 8,
@@ -54,16 +62,22 @@ export function AgentBadge({
   const ringCls = rings
     .map((ring, layer) => RING_LAYERS[layer] + RING_COLORS[ring][layer])
     .join("");
+  // Claude closed the session (🏁) and nothing was sent since.
+  const done = state.kind === "waiting" && !!state.sessionDone;
   const cls =
     state.kind === "busy"
       ? `bg-amber-500 agent-badge-busy${ringCls}`
-      : `bg-emerald-500${ringCls}`;
+      : done
+        ? ringCls
+        : `bg-emerald-500${ringCls}`;
   const tooltip = [
     state.kind === "busy"
       ? state.tool
         ? `Claude bosse: ${state.tool}…`
         : "Claude bosse…"
-      : "Claude attend une réponse",
+      : done
+        ? "Session finie, tu peux la fermer"
+        : "Claude attend une réponse",
     ...(question ? ["des questions t'attendent"] : []),
     ...(shell ? ["un shell tourne en arrière-plan"] : []),
     ...(artifact ? ["un artefact est ouvert"] : []),
@@ -74,8 +88,14 @@ export function AgentBadge({
   return (
     <span
       title={tooltip}
-      className={`${positionCls} rounded-full ring-1 ring-zinc-900/50 ${cls}`}
-      style={{ width: size, height: size }}
+      className={`${positionCls} rounded-full ring-1 ${
+        done ? "ring-zinc-400/70" : "ring-zinc-900/50"
+      } ${cls}`}
+      style={{
+        width: size,
+        height: size,
+        ...(done ? checkered(size) : {}),
+      }}
     />
   );
 }

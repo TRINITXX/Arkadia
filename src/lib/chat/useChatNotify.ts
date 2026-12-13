@@ -38,7 +38,12 @@ export function watchChatNotify(
       chatActivity(chatId),
     );
     const last = rings.get(chatId);
-    if (last?.shells === next.shells && last.question === next.question) return;
+    if (
+      last?.shells === next.shells &&
+      last.question === next.question &&
+      last.done === next.done
+    )
+      return;
     rings.set(chatId, next);
     onRing(chatId, next);
   };

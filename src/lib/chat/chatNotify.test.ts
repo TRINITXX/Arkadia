@@ -6,6 +6,7 @@ import {
   FRESH_MS,
   isLiveEvent,
   isNoReplyText,
+  isSessionDoneText,
   stepChatNotify,
   type ChatSignal,
 } from "@/lib/chat/chatNotify";
@@ -485,5 +486,74 @@ describe("chatRing", () => {
       history([asked, reply("API Error: 500", { error: "server_error" })]),
     ]);
     expect(chatRing(failed.track, failed.activity).question).toBe(false);
+  });
+});
+
+describe("a session Claude closed (🏁)", () => {
+  const closing =
+    "C'est fait.\n\n🏁 Cette session est finie, tu peux la fermer.";
+  const history = (messages: JsonObject[]): ChatEvent => ({
+    type: "history",
+    chatId: "c",
+    messages,
+    truncated: false,
+  });
+  const reply = (text: string, extra: JsonObject = {}) => ({
+    type: "assistant",
+    message: { content: [{ type: "text", text }] },
+    ...extra,
+  });
+
+  it("reads the 🏁 last line, inline code or bold included, never a 🏁 elsewhere", () => {
+    expect(isSessionDoneText(closing)).toBe(true);
+    expect(isSessionDoneText("Fait.\n`🏁 Cette session est finie.`")).toBe(
+      true,
+    );
+    expect(isSessionDoneText("**🏁 Session finie.**")).toBe(true);
+    expect(isSessionDoneText("🏁 au début\nmais une suite")).toBe(false);
+    expect(isSessionDoneText(null)).toBe(false);
+  });
+
+  it("flags the end of a turn that closes, until the user writes or a later turn ends otherwise", () => {
+    const closed = run([sent(), said(closing), result()]);
+    expect(chatRing(closed.track, closed.activity).done).toBe(true);
+    const written = run([sent(), said(closing), result(), sent()]);
+    expect(chatRing(written.track, written.activity).done).toBe(false);
+    const woken = run([
+      sent(),
+      said(closing),
+      result(),
+      report,
+      said("Le rapport est arrivé."),
+      result(),
+    ]);
+    expect(chatRing(woken.track, woken.activity).done).toBe(false);
+    // The 🏁 text followed by a tool call: the turn went on.
+    const goneOn = run([sent(), said(closing), toolCall, result()]);
+    expect(chatRing(goneOn.track, goneOn.activity).done).toBe(false);
+  });
+
+  it("keeps the flag through a compaction the chat server started", () => {
+    const compacted = run([
+      sent(),
+      said(closing),
+      result(),
+      result({ num_turns: 0, autoCompact: "turn" }),
+    ]);
+    expect(chatRing(compacted.track, compacted.activity).done).toBe(true);
+  });
+
+  it("flags a resumed session closed and not written to since", () => {
+    const closed = run([history([reply(closing)])]);
+    expect(chatRing(closed.track, closed.activity).done).toBe(true);
+    const written = run([
+      history([
+        reply(closing),
+        { type: "user", message: { content: "Et X ?" } },
+      ]),
+    ]);
+    expect(chatRing(written.track, written.activity).done).toBe(false);
+    const failed = run([history([reply(closing, { error: "server_error" })])]);
+    expect(chatRing(failed.track, failed.activity).done).toBe(false);
   });
 });
