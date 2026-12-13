@@ -116,6 +116,18 @@ pub async fn serve(app: AppHandle, hub: Arc<RemoteHub>, access: Arc<Access>) {
     }
 }
 
+/// Whether `path` stays inside the frontend. A debug build's asset resolver
+/// reads `dist/` + path from the disk without filtering `..`: refused here,
+/// along with a backslash and the escapes that would spell one of them.
+fn inside_frontend(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    !path.contains('\\')
+        && !path.split('/').any(|segment| segment == "..")
+        && !["%2e", "%2f", "%5c", "%25"]
+            .iter()
+            .any(|e| lower.contains(e))
+}
+
 /// The phone page and its files, from the frontend bundled in the exe.
 async fn static_route(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -130,6 +142,9 @@ async fn static_route(
         "/" => "mobile.html",
         p => p.trim_start_matches('/'),
     };
+    if !inside_frontend(path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     // Never the desktop page: it only works inside Tauri.
     let asset = servable(path)
         .then(|| ctx.app.asset_resolver().get(path.to_string()))
@@ -930,5 +945,30 @@ mod tests {
         let phone_msg = msg(r#"{"t":"input","pane":"a","data":"x"}"#);
         assert!(may_send(Role::Phone, &phone_msg));
         assert!(may_send(Role::Client, &phone_msg));
+    }
+
+    #[test]
+    fn a_static_path_never_leaves_the_frontend() {
+        for path in [
+            "mobile.html",
+            "assets/index-1.js",
+            "mobile/icon.png",
+            "assets/a..b.js",
+        ] {
+            assert!(inside_frontend(path), "{path}");
+        }
+        for path in [
+            "assets/../../src-tauri/Cargo.toml",
+            "..",
+            "mobile/..",
+            "assets\\..\\index.html",
+            "assets/%2e%2e/index.html",
+            "assets/%2E%2E/index.html",
+            "assets%2f..%2findex.html",
+            "assets/..%5Cindex.html",
+            "assets/%252e%252e/index.html",
+        ] {
+            assert!(!inside_frontend(path), "{path}");
+        }
     }
 }
