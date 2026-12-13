@@ -1,8 +1,46 @@
-# Portage d'Arkadia sur macOS : inventaire du 13/12/2026
+# Arkadia sur Mac : mode client (plan validé le 13/12/2026)
 
-Chantier en attente : à lancer seulement si Alexis achète le Mac (MacBook Pro 14″ M5 Pro envisagé, 48 Go). Inventaire fait en lecture seule, sans compilation macOS. Page de décision pour Alexis : https://claude.ai/artifact/VVR9G3UhnQ1WHi4ZtoG6BY
+Chantier en attente : il commence à l'arrivée du MacBook (choix d'Alexis : ne rien commencer avant). Départ en Thaïlande prévu moins d'un mois après le 13/12/2026, pour quelques semaines. Le Bureau à distance vers pc1 est écarté (environ 200 ms depuis la Thaïlande), le portage complet aussi (annexe plus bas).
 
-Avant de commencer : revérifier chaque point contre le code du jour (l'inventaire date du commit `1d3a162`), puis découper en lots de constructeur selon le plan en bas.
+## Le principe
+
+Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les commandes, les automatismes de `~/.claude` et Playwright tournent sur pc1, comme aujourd'hui. Le Mac parle au serveur distant d'Arkadia (`src-tauri/src/remote/`, WebSocket par Tailscale), celui de l'appli iPhone. Le protocole sait déjà lancer un bouton de la barre (`runButton`, `src/lib/remoteActions.ts`), servir conversations, images et vidéos.
+
+## Décisions d'Alexis (grilling du 13/12/2026)
+
+- Appli Mac tirée du code d'Arkadia (notifications, Dock, raccourcis Cmd), pas une page web. Touch ID à l'ouverture. Le Mac doit pouvoir être coupé de Tailscale à distance en cas de vol.
+- Contenu : conversations, sessions, notifications, panneau des artefacts, rappels, boutons de la barre exécutés sur pc1 (EAS Update All compris), comptes et quota, terminaux où l'on peut taper (environ 0,4 s par touche, accepté).
+- Un fichier glissé dans une conversation sur le Mac part vers pc1.
+- Notifications sur le Mac quand le client est ouvert. L'iPhone ne sonne que si le Mac est fermé ou en veille.
+- Chrome tourne sur le Mac, dans sa propre fenêtre (pas de collage à côté d'Arkadia au départ). Claude sur pc1 le pilote par le relais d'Anthropic (`bridge.claudeusercontent.com`, doc officielle de Claude in Chrome). Même table compte vers profil qu'à la maison, chaque profil créé la première fois qu'une session du compte demande Chrome. Interrupteur « Chrome : Mac / pc1 » : dès que le Mac est connecté, Arkadia oriente Claude vers le Chrome du Mac (`chromeExtension.pairedDeviceId`).
+- Atelier iPhone : Claude sur pc1 pilote Xcode sur le Mac par SSH (Tailscale), y compris en voyage. Le Mac compile les versions iOS sur place, EAS en ligne reste en secours.
+- Secours si pc1 tombe : Claude Code sur le Mac avec instructions, skills et mémoires (dépôt privé de sauvegarde de `~/.claude`), sans les automatismes Windows, plus les projets actifs clonés.
+- Je compile le client Mac à distance après chaque changement qui le touche, comme pour le Lab.
+- Pendant le voyage : pas de mise à jour d'Arkadia sur pc1 sauf correction urgente.
+
+## pc1 avant le départ
+
+- Alexis : régler le BIOS pour redémarrer après une coupure de courant (carte Gigabyte Z790 D AX, réglage de retour du courant à passer sur « toujours allumé »), taper son mot de passe pour l'ouverture de session automatique.
+- Moi : activer l'ouverture de session automatique, suspendre les mises à jour de Windows pendant le voyage, ajouter le Mac aux appareils autorisés (`%LOCALAPPDATA%\Arkadia\remote.json`, `allowedDevices`).
+
+## Ordre des lots (environ 12 à 18 lots, estimation)
+
+1. Socle : appli Mac en mode client, Touch ID, sessions et conversations.
+2. Quotidien : notifications et leur bascule avec l'iPhone, boutons de la barre, terminaux.
+3. Confort : fichiers envoyés à pc1, artefacts, rappels, comptes et quota.
+4. Chrome du Mac : interrupteur, profils.
+5. Atelier iPhone : SSH, Xcode, compilations locales.
+6. Secours : Claude Code et projets sur le Mac.
+
+Risque connu : avec un départ dans moins d'un mois, les étapes 5 et 6 peuvent ne pas être prêtes avant le départ.
+
+Mac envisagé le 13/12/2026 : MacBook Air 13″ M5 en 24 Go, le calcul restant sur pc1. Vérifier le modèle reçu.
+
+---
+
+# Annexe : inventaire du portage complet (écarté le 13/12/2026)
+
+Inventaire fait en lecture seule, sans compilation macOS, au commit `1d3a162`. Page montrée à Alexis : https://claude.ai/artifact/VVR9G3UhnQ1WHi4ZtoG6BY. Utile si le mode client doit un jour laisser place à un vrai portage, et pour les pièges macOS communs (chemins, raccourcis, barre de titre, CSP, signature).
 
 ## Chiffres
 
