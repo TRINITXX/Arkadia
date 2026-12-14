@@ -3,7 +3,12 @@ import { DayHeading } from "@/components/reminders/day-heading";
 import { DoneLine } from "@/components/reminders/done-line";
 import { EmptyNote } from "@/components/reminders/empty-note";
 import { ProjectCard } from "@/components/reminders/project-card";
-import { historyByDay, isSearching, visibleHistory } from "@/lib/reminderMenu";
+import {
+  historyByDay,
+  isSearching,
+  REQUEUE_REFUSED,
+  visibleHistory,
+} from "@/lib/reminderMenu";
 import { requeueReminder } from "@/lib/reminderStore";
 import type { HistoryEntry } from "@/lib/reminders";
 import { useMounted } from "@/lib/useMounted";
@@ -41,7 +46,7 @@ export function DoneTab({
     if (!mounted.current) return;
     setNote({
       id: entry.id,
-      text: "Impossible de le remettre en attente : un rappel attend déjà sous cet identifiant, ou son fichier a disparu.",
+      text: REQUEUE_REFUSED,
     });
     setOpenId(entry.id);
   };

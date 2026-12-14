@@ -344,6 +344,14 @@ describe("buildRemoteSnapshot", () => {
     expect(buildRemoteSnapshot(input({})).activeProjectId).toBeNull();
   });
 
+  it("carries the « Rappels » signal as it is, and none when there is none", () => {
+    const reminders = { due: 2, stamp: "1a2b3c4d" };
+    expect(buildRemoteSnapshot(input({ reminders })).reminders).toEqual(
+      reminders,
+    );
+    expect(buildRemoteSnapshot(input({})).reminders).toBeUndefined();
+  });
+
   it("sends a chat's lock as the desktop input shows it", () => {
     const t = tab("t1", "arkadia", ["Gardé", "Libre"]);
     t.panes["t1-p0"].chat = { cwd: "C:/a", keepAccount: "main" };

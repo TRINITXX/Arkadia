@@ -168,13 +168,14 @@ export function reminderView(): ReminderView {
   return view;
 }
 
-function subscribe(cb: () => void): () => void {
+/** Calls `cb` whenever the view changes (what `useReminders` hooks onto). */
+export function subscribeReminders(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
 
 export function useReminders(): ReminderView {
-  return useSyncExternalStore(subscribe, reminderView);
+  return useSyncExternalStore(subscribeReminders, reminderView);
 }
 
 function setLaunching(id: string, on: boolean): void {
@@ -257,6 +258,12 @@ export async function launchReminder(
  * when it opened chats and none failed.
  */
 let launchingAll = false;
+
+/** Whether a « Tout lancer » run is opening its chats: a second waits. */
+export function launchRunInProgress(): boolean {
+  return launchingAll;
+}
+
 export async function launchReminders(
   reminders: readonly Reminder[],
   open: (reminder: Reminder) => (() => Promise<string | null>) | null,

@@ -12,6 +12,8 @@ import type {
 } from "@/lib/chat/chatProtocol";
 import type { McpAction, PagePanel } from "@/lib/chat/chatSlash";
 import type { RewindMode } from "@/lib/chat/useSlashActions";
+import type { Repeat } from "@/lib/reminders";
+import type { PhoneReminders } from "@/lib/remoteReminders";
 import type { ClaudeSession } from "@/lib/sessionsIndex";
 import { findItem } from "@/lib/toolbarTree";
 import type { ActionButton, ToolbarButton } from "@/types";
@@ -90,7 +92,32 @@ export type RemoteAction =
       paneId: string;
       server: string;
       action: McpAction;
-    };
+    }
+  /**
+   * The iPhone's « Rappels » tab (`remoteReminders`), run by the desktop's
+   * own reminder functions. The list: `history` reads « Faits » first, as
+   * its tab opening does on the desktop; `query` filters « À venir » and
+   * « Faits » (`searchReminders`).
+   */
+  | { kind: "remindersList"; history: boolean; query?: string }
+  /** « Lancer » (one id, due or to come) or « Tout lancer » (several, due
+   *  ones only, in order): the chats open on the PC behind the tab Alexis
+   *  left there, the phone stays on its list. */
+  | { kind: "reminderLaunch"; ids: string[] }
+  /** « Demain », « Dans une semaine » or a picked date: due at `at` (ISO
+   *  UTC, worked out on the phone with `tomorrowAtNine` / `inOneWeek`). */
+  | { kind: "reminderAt"; id: string; at: string }
+  /** A series' rhythm (a `repeatPills` pill), null: a single one again. */
+  | { kind: "reminderRepeat"; id: string; repeat: Repeat | null }
+  /** « Supprimer », « Sauter cette fois » (`dismissed`), « Arrêter » (`stopped`). */
+  | { kind: "reminderDrop"; id: string; outcome: "dismissed" | "stopped" }
+  /** « Remettre en attente »: `doneId`, the history entry's id. */
+  | { kind: "reminderRequeue"; doneId: string }
+  /** « Ouvrir »: the tab of the chat it launched (`tabId`), its conversation
+   *  resumed as a chat when no tab runs it any more. */
+  | { kind: "reminderOpen"; doneId: string }
+  /** « Voir tout »: the whole prompt (`text`); `done`, of a history entry. */
+  | { kind: "reminderPrompt"; id: string; done: boolean };
 
 /** `tabId`: the tab the phone should open next (new or reused). */
 export interface RemoteActionResult {
@@ -107,6 +134,9 @@ export interface RemoteActionResult {
   authUrl?: string;
   /** A chat's prompt button for /resume, /rewind or /mcp: the phone's sheet. */
   panel?: { name: PagePanel; query: string };
+  /** `remindersList`: the menu, display-ready. A desktop built before
+   *  14/12/2026 answers without it: the phone asks for its rebuild. */
+  reminders?: PhoneReminders;
 }
 
 /** `remote-action` event payload (see src-tauri `remote::server`). */

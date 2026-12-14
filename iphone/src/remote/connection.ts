@@ -441,6 +441,23 @@ export function useRemoteView(): RemoteView {
   );
 }
 
+/**
+ * One value out of the view, re-rendering only when it changes: for a
+ * component that reads a primitive (a badge's count) and must not redraw
+ * with every snapshot. `select` returns a primitive, never a fresh object.
+ */
+export function useRemoteSelect<T extends string | number | boolean | null>(
+  select: (view: RemoteView) => T,
+): T {
+  return useSyncExternalStore(
+    (cb) => {
+      viewSubs.add(cb);
+      return () => viewSubs.delete(cb);
+    },
+    () => select(view),
+  );
+}
+
 export function useWatchedFrame(): RenderPayload | null {
   return useSyncExternalStore(
     (cb) => {

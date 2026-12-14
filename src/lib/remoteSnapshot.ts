@@ -20,6 +20,7 @@ import {
 } from "@/lib/pseudoAccounts";
 import { collectPaneIds } from "@/lib/paneTree";
 import { paneTabTitle } from "@/lib/paneTitle";
+import type { RemoteRemindersSignal } from "@/lib/remoteReminders";
 import type {
   PaneChat,
   PaneState,
@@ -135,6 +136,10 @@ export interface RemoteSnapshot {
    *  project: the brain's choice, which a client device shows too. */
   activeProjectId: string | null;
   activeTabIdByProject: Record<string, string>;
+  /** The iPhone's « Rappels » tab: its badge, and when to read the list
+   *  again (`remoteReminders`). Absent from a desktop built before
+   *  14/12/2026: no badge, the screen asks for the PC's rebuild. */
+  reminders?: RemoteRemindersSignal;
 }
 
 export interface RemoteSnapshotInput {
@@ -154,6 +159,7 @@ export interface RemoteSnapshotInput {
   toolDensity: ToolDensity;
   activeProjectId: string | null;
   activeTabIdByProject: Record<string, string>;
+  reminders?: RemoteRemindersSignal;
 }
 
 export function badgeOf(state: AgentStateValue | undefined): RemoteBadge {
@@ -319,5 +325,6 @@ export function buildRemoteSnapshot(
     toolDensity: input.toolDensity,
     activeProjectId: input.activeProjectId,
     activeTabIdByProject: input.activeTabIdByProject,
+    reminders: input.reminders,
   };
 }

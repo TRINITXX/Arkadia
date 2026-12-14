@@ -156,6 +156,10 @@ import { forgetDictationPane } from "@/lib/dictationMute";
 import { useRemoteSnapshot } from "@/lib/useRemoteSnapshot";
 import { useRemoteActions } from "@/lib/useRemoteActions";
 import {
+  runReminderAction,
+  useRemindersSignal,
+} from "@/lib/useRemoteReminders";
+import {
   actionButton,
   type RemoteAction,
   type RemoteActionResult,
@@ -669,6 +673,10 @@ export function App() {
     return merged ?? effectivePaneStates;
   }, [tabs, artifacts, effectivePaneStates]);
 
+  // The « Rappels » tab's badge and stamp: a new object only when the menu
+  // would show something else, not every minute.
+  const remindersSignal = useRemindersSignal(projects);
+
   // Phone companion: the Rust server relays this picture of the desktop.
   const remoteSnapshotInput = useMemo(
     () => ({
@@ -688,6 +696,7 @@ export function App() {
       toolDensity,
       activeProjectId,
       activeTabIdByProject,
+      reminders: remindersSignal,
     }),
     [
       projects,
@@ -706,6 +715,7 @@ export function App() {
       toolDensity,
       activeProjectId,
       activeTabIdByProject,
+      remindersSignal,
     ],
   );
   useRemoteSnapshot(loaded, remoteSnapshotInput);
@@ -2943,16 +2953,19 @@ export function App() {
   // sign, seen from Arkadia, that the click worked (without it, the chat out
   // of sight looked like a failed click). A failure there would only toast in
   // a window left behind, gone unseen after 8 s: `surface` brings the window
-  // forward, on the tab if it exists. Gives the id of the pane it opened, or
-  // null when the chat could not open.
+  // forward, on the tab if it exists. From the iPhone (`from` "phone"), the
+  // window stays where it is, the phone says the failure, and the prompt goes
+  // out as the phone's (a local model's refusal is not put back on the PC).
+  // Gives the id of the pane it opened, or null when the chat could not open.
   const openReminderChat = useCallback(
     async (
       project: Project,
       prompt: string,
       shown = true,
+      from: "desktop" | "phone" = "desktop",
     ): Promise<string | null> => {
       const surface = (paneId = "") => {
-        if (!shown) bringMainForward(paneId);
+        if (!shown && from === "desktop") bringMainForward(paneId);
       };
       const spawned = await spawnTabFor(
         project,
@@ -2995,7 +3008,7 @@ export function App() {
           spawned.paneId,
           paneAccount,
           { type: "send", chatId: spawned.paneId, text: prompt, images: [] },
-          "desktop",
+          from,
         );
       } catch (e) {
         pushToast("error", `Prompt non envoyé : ${String(e)}`);
@@ -3695,6 +3708,38 @@ export function App() {
     [activePaneIdOfActiveTab, focusActivePane],
   );
 
+  // The phone's « resume » (and « Ouvrir » on a launched reminder, when no tab
+  // runs its conversation any more). Already running in a tab: show that one,
+  // never a second Claude on the same transcript (the desktop overlay does the
+  // same). A chat's pane map names its old terminal's session, not its own:
+  // `resumeSession` finds a chat by its own session.
+  const resumeForPhone = useCallback(
+    async (
+      session: ClaudeSession,
+      chat: boolean,
+    ): Promise<RemoteActionResult> => {
+      const panes = tabs.flatMap((t) =>
+        Object.values(t.panes)
+          .filter((p) => !p.chat)
+          .map((p) => ({ tabId: t.id, paneId: p.id })),
+      );
+      const owners = await Promise.all(
+        panes.map(({ paneId }) =>
+          invoke<string | null>("pane_session_id", { paneId }).catch(
+            () => null,
+          ),
+        ),
+      );
+      const live = panes.find((_, i) => owners[i] === session.id);
+      if (live) return { tabId: live.tabId };
+      const spawned = await resumeSession(session, false, chat);
+      return spawned
+        ? { tabId: spawned.tabId }
+        : { error: "session non reprise" };
+    },
+    [tabs, resumeSession],
+  );
+
   // Phone companion: actions relayed by the Rust server, run with the same
   // functions as the desktop UI. The desktop view never jumps to their tab.
   const handleRemoteAction = useCallback(
@@ -3780,34 +3825,27 @@ export function App() {
           await runPromptAction(button, action.paneId);
           return {};
         }
-        case "resume": {
-          // Already running in a tab: show that one, never a second Claude
-          // on the same transcript (the desktop overlay does the same). A
-          // chat's pane map names its old terminal's session, not its own:
-          // `resumeSession` finds a chat by its own session.
-          const panes = tabs.flatMap((t) =>
-            Object.values(t.panes)
-              .filter((p) => !p.chat)
-              .map((p) => ({ tabId: t.id, paneId: p.id })),
-          );
-          const owners = await Promise.all(
-            panes.map(({ paneId }) =>
-              invoke<string | null>("pane_session_id", { paneId }).catch(
-                () => null,
-              ),
-            ),
-          );
-          const live = panes.find((_, i) => owners[i] === action.session.id);
-          if (live) return { tabId: live.tabId };
-          const spawned = await resumeSession(
-            action.session,
-            false,
-            action.chat === true,
-          );
-          return spawned
-            ? { tabId: spawned.tabId }
-            : { error: "session non reprise" };
-        }
+        case "resume":
+          return resumeForPhone(action.session, action.chat === true);
+        // The « Rappels » tab: the reminder store's own functions
+        // (`runReminderAction`). A launch opens its chat behind the tab
+        // Alexis is on.
+        case "remindersList":
+        case "reminderLaunch":
+        case "reminderAt":
+        case "reminderRepeat":
+        case "reminderDrop":
+        case "reminderRequeue":
+        case "reminderOpen":
+        case "reminderPrompt":
+          return runReminderAction(action, {
+            projects,
+            launch: (project, prompt) =>
+              openReminderChat(project, prompt, false, "phone"),
+            tabOfPane: (paneId) => paneToTab.current.get(paneId) ?? null,
+            findLivePane,
+            resumeAsChat: (session) => resumeForPhone(session, true),
+          });
         case "setAccount":
           await accounts.setCurrent(action.accountId);
           return {};
@@ -3922,7 +3960,6 @@ export function App() {
     },
     [
       projects,
-      tabs,
       spawnTabFor,
       startChat,
       markProjectInput,
@@ -3931,7 +3968,9 @@ export function App() {
       runToolbarAction,
       promptButtons,
       runPromptAction,
-      resumeSession,
+      resumeForPhone,
+      openReminderChat,
+      findLivePane,
       accounts,
       chatHandlers,
     ],

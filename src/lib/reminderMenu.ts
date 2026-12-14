@@ -183,6 +183,10 @@ export function historyOutcomeLabel(entry: HistoryEntry): string | null {
   return null;
 }
 
+/** What « Remettre en attente » says when it is refused. */
+export const REQUEUE_REFUSED =
+  "Impossible de le remettre en attente : un rappel attend déjà sous cet identifiant, ou son fichier a disparu.";
+
 // ─── Two clicks to launch several ───────────────────────────────────
 
 /** How long the first click keeps the button armed. */
