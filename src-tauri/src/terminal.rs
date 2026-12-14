@@ -61,6 +61,8 @@ pub struct Session {
     /// Some window shows this pane: full frame rate (see `pane_viewers`).
     shown: Arc<AtomicBool>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// The Claude account the pane was launched on, None for the main one.
+    account: Option<String>,
 }
 
 impl Drop for Session {
@@ -75,6 +77,18 @@ pub struct SessionMap {
 }
 
 impl SessionMap {
+    /// The accounts that have a pane open (`accounts::MAIN_ID` for the main
+    /// one), pane `except` aside: whose Chrome profile stays loaded
+    /// (`chrome_view::keep_needed`).
+    pub(crate) fn accounts(&self, except: Option<&str>) -> HashSet<String> {
+        self.sessions
+            .lock()
+            .iter()
+            .filter(|(id, _)| Some(id.as_str()) != except)
+            .map(|(_, s)| s.account.clone().unwrap_or_else(|| crate::accounts::MAIN_ID.into()))
+            .collect()
+    }
+
     /// Whether this Arkadia runs the pane `id` (another instance may).
     pub fn has_session(&self, id: &str) -> bool {
         self.sessions.lock().contains_key(id)
@@ -728,6 +742,7 @@ pub fn spawn_terminal(
             dirty,
             shown,
             child,
+            account: account_id,
         },
     );
 

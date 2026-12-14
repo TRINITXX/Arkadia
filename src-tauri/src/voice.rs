@@ -24,6 +24,13 @@ const SETTINGS_FILE: &str = "settings.json";
 #[derive(Default)]
 pub struct VoicePane(Mutex<Option<String>>);
 
+impl VoicePane {
+    /// The hidden pane's id: no tab of Alexis's, it counts for no account.
+    pub(crate) fn pane_id(&self) -> Option<String> {
+        self.0.lock().clone()
+    }
+}
+
 /// Per instance: the settings name this exe as the hook, and the hidden
 /// `claude` runs here (its transcripts stay out of real projects).
 fn voice_dir() -> PathBuf {

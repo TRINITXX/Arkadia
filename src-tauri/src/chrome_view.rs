@@ -424,6 +424,10 @@ struct Inner {
     /// Arkadia does not run (a scheduled task, another terminal) go there
     /// too: nothing shows (`prepare_outside`).
     spares: HashMap<String, Win>,
+    /// Profile folders a session Arkadia does not run asked for
+    /// (`prepare_outside`): their anchor may hold its tabs, and nothing says
+    /// when it ends, so it stays loaded (`keep_needed`).
+    outside: HashSet<String>,
     /// The panel's place, last time a window was laid there: a window of
     /// Alexis's opened at it (`copies_laid`) is moved and maximized.
     last_laid: Option<Layout>,
@@ -681,8 +685,9 @@ fn ensure(
         }
     }
     // The profile's anchor first (`Inner::spares`), never taken by a
-    // session: the profile is never left with no window (Chrome closing the
-    // session's last tab, the pane closing), so the session's window opens
+    // session: while a pane of its account is open (`keep_needed`) the
+    // profile is never left with no window (Chrome closing the session's
+    // last tab, the pane closing), so the session's window opens
     // next to a parked one, in the corner. And launched last, the session's
     // window is the profile's last focused one, where Claude's tabs go: a
     // spare launched after it took them (05/11/2026).
@@ -895,17 +900,7 @@ fn keep_left_behind(app: &AppHandle) {
     for raw in extra {
         win::close(raw);
     }
-    // A held profile's anchor still on its launch page closes: the profile
-    // unloads (`held_now`). Tabs in it are a session's: it stays. Never
-    // OpenCLI's profile, which no account holds.
-    let held = if crate::lab::LAB { HashMap::new() } else { held_now() };
     for (dir, raw) in anchors {
-        let idle = left.iter().any(|w| w.hwnd == raw && w.launch_page);
-        if idle && held.contains_key(&dir) && opencli.as_deref() != Some(dir.as_str()) {
-            win::close(raw);
-            log(&format!("anchor of {dir} closed: its account runs no session"));
-            continue;
-        }
         win::adopt(raw);
         win::park(raw);
         win::watch_process(raw);
@@ -1024,11 +1019,180 @@ fn start_when_free(app: AppHandle, dir: String, at: f64) {
     });
 }
 
+/// How often the keeper looks at the panes' accounts.
+const KEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A profile no pane needs keeps its anchor this long: a profile started
+/// ahead finishes loading (its extensions, ~30 s), and a tab closed then
+/// opened again does not restart it.
+const KEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// How long the pairing read stands before it is read again (a profile
+/// paired in the settings since).
+const KEEP_READ_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// A profile whose anchor did not come is left alone this long: each launch
+/// borrows the foreground, and a Chrome that fails keeps failing.
+const KEEP_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// What the keeper does now. `needed`: the profiles of the accounts that have
+/// a pane. `anchors`: each anchor's profile, and whether it may close (no
+/// window of a pane's, no tab but its launch page, not OpenCLI's nor a
+/// session's outside Arkadia). `since`: when each anchor was first seen
+/// unneeded. Returns the profiles to start and the anchors to close.
+fn keeper_plan(
+    needed: &HashSet<String>,
+    anchors: &[(String, bool)],
+    since: &mut HashMap<String, std::time::Instant>,
+    now: std::time::Instant,
+) -> (Vec<String>, Vec<String>) {
+    let mut start: Vec<String> = needed
+        .iter()
+        .filter(|dir| !anchors.iter().any(|(d, _)| d == *dir))
+        .cloned()
+        .collect();
+    start.sort();
+    since.retain(|dir, _| !needed.contains(dir) && anchors.iter().any(|(d, _)| d == dir));
+    let mut close = Vec::new();
+    for (dir, closable) in anchors {
+        if needed.contains(dir) {
+            continue;
+        }
+        let seen = *since.entry(dir.clone()).or_insert(now);
+        if *closable && now.duration_since(seen) >= KEEP_GRACE {
+            close.push(dir.clone());
+        }
+    }
+    // One anchor always stays: the next window is sized on it (`launch`,
+    // else a full-screen flash), and it keeps the Chrome Arkadia started,
+    // with its options, running.
+    if close.len() == anchors.len() {
+        close.pop();
+    }
+    (start, close)
+}
+
+/// The profile folders of the accounts that have a pane (the hidden
+/// dictation pane aside), and OpenCLI's. None when a file cannot say
+/// (Chrome's `Local State`, the table, an account's `.claude.json` being
+/// rewritten): nothing is closed on a guess, the next round reads again.
+fn needed_profiles(accounts: &HashSet<String>) -> Option<(HashSet<String>, Option<String>)> {
+    crate::chrome_profile::paired_profile_dirs()?;
+    let opencli = crate::chrome_profile::opencli_profile().ok()?;
+    let mut dirs = HashSet::new();
+    for id in accounts {
+        // No email read: its profile is unknown, not absent.
+        crate::accounts::account_email(id)?;
+        dirs.extend(crate::chrome_profile::profile_dir_for_account(id));
+    }
+    Some((dirs, opencli))
+}
+
+/// Each account's Chrome profile is loaded while one of its panes is open,
+/// and unloads `KEEP_GRACE` after the last one closed: a loaded profile holds
+/// ~300 MB, and seven stayed loaded all day for one to three in use (Alexis,
+/// 14/12/2026). `prestart` still starts each once at launch, so the cold
+/// start that freezes Chrome (see `keep_left_behind`) is paid then: started
+/// again the same day, a profile came back in under a second (measured 15 and
+/// 18/11/2026). A session that asks for Chrome before the keeper saw its pane
+/// gets its anchor as before (`ensure`).
+fn keep_needed(app: AppHandle) {
+    let mut since: HashMap<String, std::time::Instant> = HashMap::new();
+    let mut seen: Option<HashSet<String>> = None;
+    let mut read: Option<(HashSet<String>, Option<String>)> = None;
+    let mut retry_at: HashMap<String, std::time::Instant> = HashMap::new();
+    let mut read_at = std::time::Instant::now();
+    loop {
+        std::thread::sleep(KEEP_EVERY);
+        let voice = app.state::<crate::voice::VoicePane>().pane_id();
+        let accounts = app
+            .state::<crate::terminal::SessionMap>()
+            .accounts(voice.as_deref());
+        // The pairing is read again when the accounts change, and now and
+        // then (a profile paired in the settings since).
+        if seen.as_ref() != Some(&accounts) || read_at.elapsed() >= KEEP_READ_EVERY {
+            read = needed_profiles(&accounts);
+            // Unread: asked again next round.
+            seen = read.is_some().then_some(accounts);
+            read_at = std::time::Instant::now();
+        }
+        let Some((needed, opencli)) = read.as_ref() else {
+            continue;
+        };
+        let state = app.state::<ChromeView>();
+        let anchors: Vec<(String, bool)> = {
+            let Ok(inner) = state.inner.lock() else {
+                continue;
+            };
+            inner
+                .spares
+                .iter()
+                .filter(|(_, anchor)| win::alive(anchor.hwnd))
+                .map(|(dir, anchor)| {
+                    let closable = opencli.as_ref() != Some(dir)
+                        && !inner.outside.contains(dir)
+                        && !inner.windows.values().any(|w| &w.profile_dir == dir)
+                        && on_launch_page(&win::window_title(anchor.hwnd));
+                    (dir.clone(), closable)
+                })
+                .collect()
+        };
+        let now = std::time::Instant::now();
+        let (start, close) = keeper_plan(needed, &anchors, &mut since, now);
+        retry_at.retain(|_, at| *at > now);
+        for dir in start {
+            // A launch that gave up still waits for its window (`catch_late`),
+            // and one that failed is not tried every round.
+            if late_pending(&dir) || retry_at.contains_key(&dir) {
+                continue;
+            }
+            log(&format!("anchor of {dir}: a pane of its account is open"));
+            start_ahead(&state, &dir);
+            let came = state
+                .inner
+                .lock()
+                .is_ok_and(|inner| inner.spares.get(&dir).is_some_and(|a| win::alive(a.hwnd)));
+            if !came {
+                retry_at.insert(dir, now + KEEP_RETRY);
+            }
+        }
+        for dir in close {
+            close_unneeded(&state, &dir);
+        }
+    }
+}
+
+/// Closes profile `dir`'s anchor, checked again under the launch lock: a
+/// session may have asked for its Chrome meanwhile (`ensure`, `prepare_outside`).
+fn close_unneeded(state: &ChromeView, dir: &str) {
+    let Ok(_launch) = state.launching.lock() else {
+        return;
+    };
+    let anchor = state.inner.lock().ok().and_then(|mut inner| {
+        let busy = inner.outside.contains(dir) || inner.windows.values().any(|w| w.profile_dir == dir);
+        if busy {
+            return None;
+        }
+        inner.spares.remove(dir)
+    });
+    let Some(anchor) = anchor else { return };
+    if !on_launch_page(&win::window_title(anchor.hwnd)) {
+        // A tab came since: it stays.
+        if let Ok(mut inner) = state.inner.lock() {
+            inner.spares.insert(dir.to_string(), anchor);
+        }
+        return;
+    }
+    win::close(anchor.hwnd);
+    log(&format!("anchor of {dir} closed: no pane of its account is open"));
+}
+
 /// At startup: the profiles paired with a Claude account, and OpenCLI's,
 /// that have no anchor start now, parked, rather than cold when a session first needs
 /// one, maybe while Alexis browses (see `keep_left_behind`). After a reboot
 /// Arkadia starts before he opens his Chrome. Not the profile of an account
 /// that runs no session (`held_now`): it starts when its week comes back.
+/// Those no pane needs close again after `KEEP_GRACE` (`keep_needed`).
 fn prestart(app: &AppHandle) {
     let state = app.state::<ChromeView>();
     let mut dirs = crate::chrome_profile::paired_profile_dirs().unwrap_or_default();
@@ -1077,6 +1241,10 @@ fn prepare_outside(state: &ChromeView, email: &str, id: &str) -> Result<Prepared
     }
     let (anchor, created, profile_started) = {
         let _launch = state.launching.lock().map_err(|e| e.to_string())?;
+        // Under the lock: the keeper closes no anchor it is about to use.
+        if let Ok(mut inner) = state.inner.lock() {
+            inner.outside.insert(dir.clone());
+        }
         anchor_of(state, &dir)?
     };
     let steered = steer(state, &anchor, created);
@@ -2361,6 +2529,7 @@ pub fn spawn(app: AppHandle) {
         keep_left_behind(&start_app);
         if !crate::lab::LAB {
             prestart(&start_app);
+            keep_needed(start_app);
         }
     });
     std::thread::spawn(move || {
@@ -4335,6 +4504,41 @@ mod tests {
         assert_eq!(profile_dir_of_app_id("Chrome.UserData.GuestProfile"), None);
         assert_eq!(profile_dir_of_app_id("Chrome.UserData.Profile"), None);
         assert_eq!(profile_dir_of_app_id("Msedge"), None);
+    }
+
+    #[test]
+    fn keeper_starts_what_a_pane_needs_and_closes_the_rest_after_a_while() {
+        let dirs = |list: &[&str]| list.iter().map(|d| d.to_string()).collect::<HashSet<_>>();
+        let t0 = std::time::Instant::now();
+        let mut since = HashMap::new();
+        let anchors = vec![
+            ("Profile 3".to_string(), true),
+            ("Profile 4".to_string(), true),
+            // A session's tabs in it: never closed.
+            ("Profile 7".to_string(), false),
+        ];
+        // Profile 3's account has a pane, Profile 8's too and no anchor yet.
+        let needed = dirs(&["Profile 3", "Profile 8"]);
+        let (start, close) = keeper_plan(&needed, &anchors, &mut since, t0);
+        assert_eq!(start, vec!["Profile 8".to_string()]);
+        assert!(close.is_empty());
+        // Past the grace, the idle unneeded one closes, not the busy one.
+        let later = t0 + KEEP_GRACE;
+        let (_, close) = keeper_plan(&needed, &anchors, &mut since, later);
+        assert_eq!(close, vec!["Profile 4".to_string()]);
+        // A pane of its account opened meanwhile: its wait starts over.
+        let (_, close) = keeper_plan(&dirs(&["Profile 3", "Profile 4"]), &anchors, &mut since, later);
+        assert!(close.is_empty());
+        let (_, close) = keeper_plan(&needed, &anchors, &mut since, later);
+        assert!(close.is_empty());
+        let (_, close) = keeper_plan(&needed, &anchors, &mut since, later + KEEP_GRACE);
+        assert_eq!(close, vec!["Profile 4".to_string()]);
+        // No pane at all: one anchor stays, the next window is sized on it.
+        let idle = vec![("Profile 3".to_string(), true), ("Profile 4".to_string(), true)];
+        let mut since = HashMap::new();
+        keeper_plan(&HashSet::new(), &idle, &mut since, t0);
+        let (_, close) = keeper_plan(&HashSet::new(), &idle, &mut since, t0 + KEEP_GRACE);
+        assert_eq!(close, vec!["Profile 3".to_string()]);
     }
 
     #[test]
