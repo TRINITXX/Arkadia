@@ -895,7 +895,17 @@ fn keep_left_behind(app: &AppHandle) {
     for raw in extra {
         win::close(raw);
     }
+    // A held profile's anchor still on its launch page closes: the profile
+    // unloads (`held_now`). Tabs in it are a session's: it stays. Never
+    // OpenCLI's profile, which no account holds.
+    let held = if crate::lab::LAB { HashMap::new() } else { held_now() };
     for (dir, raw) in anchors {
+        let idle = left.iter().any(|w| w.hwnd == raw && w.launch_page);
+        if idle && held.contains_key(&dir) && opencli.as_deref() != Some(dir.as_str()) {
+            win::close(raw);
+            log(&format!("anchor of {dir} closed: its account runs no session"));
+            continue;
+        }
         win::adopt(raw);
         win::park(raw);
         win::watch_process(raw);
@@ -932,26 +942,116 @@ fn keep_left_behind(app: &AppHandle) {
     }
 }
 
+/// The profiles not started ahead, each with when it is (None: never): one
+/// whose every account is held (`accounts::AheadHold`), until the first of
+/// them has a week again. `accounts`: each account's profile folder and hold.
+fn held_profiles(
+    accounts: &[(Option<String>, Option<crate::accounts::AheadHold>)],
+) -> HashMap<String, Option<f64>> {
+    use crate::accounts::AheadHold;
+    let mut held: HashMap<String, Option<f64>> = HashMap::new();
+    let mut wanted: HashSet<&str> = HashSet::new();
+    for (dir, hold) in accounts {
+        let Some(dir) = dir else { continue };
+        match hold {
+            None => {
+                wanted.insert(dir);
+            }
+            Some(hold) => {
+                let until = match hold {
+                    AheadHold::Never => None,
+                    AheadHold::Until(at) => Some(*at),
+                };
+                let first = held.entry(dir.clone()).or_insert(until);
+                *first = match (*first, until) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+    }
+    held.retain(|dir, _| !wanted.contains(dir.as_str()));
+    held
+}
+
+/// The paired profiles held back now. A session of a held account still gets
+/// its Chrome when it asks (`ensure`), started cold.
+fn held_now() -> HashMap<String, Option<f64>> {
+    let accounts: Vec<_> = crate::accounts::ahead_holds()
+        .into_iter()
+        .map(|(id, hold)| (crate::chrome_profile::profile_dir_for_account(&id), hold))
+        .collect();
+    held_profiles(&accounts)
+}
+
+/// Starts profile `dir`'s anchor, if it has none.
+fn start_ahead(state: &ChromeView, dir: &str) {
+    let Ok(_launch) = state.launching.lock() else {
+        return;
+    };
+    match anchor_of(state, dir) {
+        Ok((_, true, _)) => log(&format!("anchor of {dir} started ahead")),
+        Ok(_) => {}
+        Err(e) => log(&format!("anchor of {dir} not started ahead: {e}")),
+    }
+}
+
+/// A held profile's turn comes `HELD_MARGIN` after its account's reset: the
+/// usage file says the new week by then.
+const HELD_MARGIN: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Waits for `at` (Unix seconds) by the wall clock (a sleeping PC stops the
+/// other one), then starts `dir`'s anchor unless it is held again.
+fn start_when_free(app: AppHandle, dir: String, at: f64) {
+    std::thread::spawn(move || {
+        // A reset no clock can hold (a corrupt usage file): nothing to wait for.
+        let Some(due) = std::time::Duration::try_from_secs_f64(at)
+            .ok()
+            .and_then(|d| std::time::UNIX_EPOCH.checked_add(d + HELD_MARGIN))
+        else {
+            return;
+        };
+        while std::time::SystemTime::now() < due {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        match held_now().get(&dir) {
+            None => start_ahead(&app.state::<ChromeView>(), &dir),
+            Some(None) => {}
+            // The new week spent already: its next reset.
+            Some(Some(next)) if *next > at => start_when_free(app, dir, *next),
+            Some(Some(_)) => {}
+        }
+    });
+}
+
 /// At startup: the profiles paired with a Claude account, and OpenCLI's,
 /// that have no anchor start now, parked, rather than cold when a session first needs
 /// one, maybe while Alexis browses (see `keep_left_behind`). After a reboot
-/// Arkadia starts before he opens his Chrome.
+/// Arkadia starts before he opens his Chrome. Not the profile of an account
+/// that runs no session (`held_now`): it starts when its week comes back.
 fn prestart(app: &AppHandle) {
     let state = app.state::<ChromeView>();
     let mut dirs = crate::chrome_profile::paired_profile_dirs().unwrap_or_default();
+    let opencli = crate::chrome_profile::opencli_profile_dir();
+    let held = held_now();
+    dirs.retain(|dir| match held.get(dir) {
+        None => true,
+        // OpenCLI's extension needs its window, whatever the account's week.
+        Some(_) if opencli.as_ref() == Some(dir) => true,
+        Some(until) => {
+            log(&format!("anchor of {dir} not started ahead: its account runs no session"));
+            if let Some(at) = until {
+                start_when_free(app.clone(), dir.clone(), *at);
+            }
+            false
+        }
+    });
     // OpenCLI's too: its extension only runs while a window of it is open.
-    if let Some(dir) = crate::chrome_profile::opencli_profile_dir().filter(|d| !dirs.contains(d)) {
+    if let Some(dir) = opencli.filter(|d| !dirs.contains(d)) {
         dirs.push(dir);
     }
     for dir in dirs {
-        let Ok(_launch) = state.launching.lock() else {
-            return;
-        };
-        match anchor_of(&state, &dir) {
-            Ok((_, true, _)) => log(&format!("anchor of {dir} started ahead")),
-            Ok(_) => {}
-            Err(e) => log(&format!("anchor of {dir} not started ahead: {e}")),
-        }
+        start_ahead(&state, &dir);
     }
 }
 
@@ -4235,6 +4335,38 @@ mod tests {
         assert_eq!(profile_dir_of_app_id("Chrome.UserData.GuestProfile"), None);
         assert_eq!(profile_dir_of_app_id("Chrome.UserData.Profile"), None);
         assert_eq!(profile_dir_of_app_id("Msedge"), None);
+    }
+
+    #[test]
+    fn holds_a_profile_only_when_all_its_accounts_are_held() {
+        use crate::accounts::AheadHold::{Never, Until};
+        let p = |n: u8| Some(format!("Profile {n}"));
+        let held = held_profiles(&[
+            (p(1), None),
+            (p(2), Some(Never)),
+            (p(3), Some(Until(500.0))),
+            // Two accounts on one profile: the first free week counts.
+            (p(4), Some(Until(900.0))),
+            (p(4), Some(Until(700.0))),
+            (p(5), Some(Never)),
+            (p(5), Some(Until(800.0))),
+            // One of its accounts runs sessions: started ahead.
+            (p(6), Some(Never)),
+            (p(6), None),
+            // No profile paired: nothing to hold.
+            (None, Some(Never)),
+        ]);
+        let mut got: Vec<_> = held.into_iter().collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got,
+            vec![
+                ("Profile 2".to_string(), None),
+                ("Profile 3".to_string(), Some(500.0)),
+                ("Profile 4".to_string(), Some(700.0)),
+                ("Profile 5".to_string(), Some(800.0)),
+            ]
+        );
     }
 
     #[test]

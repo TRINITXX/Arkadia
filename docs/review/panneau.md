@@ -14,4 +14,5 @@ Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/s
 ## Décisions à ne pas signaler
 
 - Fermer un artefact (son onglet, le X du panneau, « ouvrir dans le navigateur ») le garde chargé et caché, son de la page compris : choix d'Alexis du 21/10/2026, pour un retour instantané.
+- Le profil Chrome d'un compte hors rotation, ou dont la semaine est épuisée, n'est pas ouvert d'avance (`held_now`) : il démarre à froid à la demande, ou à l'heure où son quota revient. Choix d'Alexis du 14/12/2026, 300 Mo par profil.
 - Le panneau d'artefacts est une fenêtre séparée posée sur le panneau React, et non une vue enfant : voulu, voir « Fonctions `unstable` ».

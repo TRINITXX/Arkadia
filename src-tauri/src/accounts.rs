@@ -912,6 +912,41 @@ fn read_usage(id: &str) -> Option<Usage> {
     Some(usage)
 }
 
+/// Why an account's Chrome profile is not started ahead (`chrome_view::prestart`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum AheadHold {
+    /// Out of the rotation (the user's toggle): an account he hardly uses.
+    Never,
+    /// Its week is spent: no session runs on it before this reset (Unix seconds).
+    Until(f64),
+}
+
+/// Whether an account's Chrome profile waits: each profile started ahead
+/// holds ~300 MB all day, and an account off the rotation or with no week
+/// left runs no session (Alexis, 14/12/2026). A spent week whose reset is
+/// unknown holds nothing: the profile would never come back.
+fn ahead_hold(rotation: bool, usage: Option<&Usage>, now_s: f64) -> Option<AheadHold> {
+    if !rotation {
+        return Some(AheadHold::Never);
+    }
+    let week = usage?.seven_day.as_ref()?;
+    let reset = week.resets_at.filter(|r| *r > now_s)?;
+    (week.pct >= 100.0).then_some(AheadHold::Until(reset))
+}
+
+/// Each account's id, and what holds its Chrome profile back, if anything.
+pub(crate) fn ahead_holds() -> Vec<(String, Option<AheadHold>)> {
+    let now_s = (now_ms() / 1000) as f64;
+    load_registry()
+        .accounts
+        .into_iter()
+        .map(|a| {
+            let hold = ahead_hold(a.rotation, read_usage(&a.id).as_ref(), now_s);
+            (a.id, hold)
+        })
+        .collect()
+}
+
 fn parse_reset(v: Option<&Value>) -> Option<f64> {
     v.and_then(Value::as_str)
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
@@ -1453,6 +1488,26 @@ pub fn account_set_current(id: String) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn holds_the_chrome_of_an_account_that_runs_no_session() {
+        let week = |pct, resets_at| Usage {
+            seven_day: Some(UsageWindow { pct, resets_at }),
+            ..Usage::default()
+        };
+        // Off the rotation: never, whatever its week.
+        assert_eq!(ahead_hold(false, None, 100.0), Some(AheadHold::Never));
+        // Its week spent: until the reset.
+        assert_eq!(
+            ahead_hold(true, Some(&week(100.0, Some(500.0))), 100.0),
+            Some(AheadHold::Until(500.0))
+        );
+        // Some week left, a reset passed or unknown, no usage read: started ahead.
+        assert_eq!(ahead_hold(true, Some(&week(99.0, Some(500.0))), 100.0), None);
+        assert_eq!(ahead_hold(true, Some(&week(100.0, Some(50.0))), 100.0), None);
+        assert_eq!(ahead_hold(true, Some(&week(100.0, None)), 100.0), None);
+        assert_eq!(ahead_hold(true, None, 100.0), None);
+    }
 
     fn m(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()
