@@ -1,6 +1,6 @@
 # Arkadia sur Mac : mode client (plan validé le 13/12/2026)
 
-Chantier lancé le 13/12/2026 au soir, sans attendre le MacBook (acheté le 14/12). Départ en Thaïlande prévu début janvier 2027, pour quelques semaines. Le Bureau à distance vers pc1 est écarté (environ 200 ms depuis la Thaïlande), le portage complet aussi (annexe plus bas).
+Chantier lancé le 13/12/2026 au soir, sans attendre le MacBook (acheté le 14/12). Départ en Thaïlande le 4 février 2027 (reporté le 14/12, prévu d'abord début janvier), pour quelques semaines. Mac reçu et joignable par `ssh mac` le 14/12. Le Bureau à distance vers pc1 est écarté (environ 200 ms depuis la Thaïlande), le portage complet aussi (annexe plus bas).
 
 ## Le principe
 
@@ -17,6 +17,16 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 - Secours si pc1 tombe : Claude Code sur le Mac avec instructions, skills et mémoires (dépôt privé de sauvegarde de `~/.claude`), sans les automatismes Windows, plus les projets actifs clonés.
 - Je compile le client Mac à distance après chaque changement qui le touche, comme pour le Lab.
 - Pendant le voyage : pas de mise à jour d'Arkadia sur pc1 sauf correction urgente.
+
+## Décisions du 14/12/2026 (Mac reçu)
+
+- Rôle du Mac : écran de pc1, et aussi serveur. Claude sur pc1 s'en sert (compilations iPhone, essais de l'appli Mac) et des sessions Claude Code tournent sur le Mac lui-même.
+- Capot fermé : le Mac reste actif, écran éteint, même sur batterie. Sous 10 % de batterie, il se met en veille.
+- `sudo` sans mot de passe pour `trinitx`, comme sur pc3. Mises à jour de macOS sans installation automatique : je les lance quand Alexis est devant le Mac (un redémarrage bloque le Mac sur l'écran FileVault, hors de portée de pc1).
+- Notifications : capot ouvert, l'iPhone se tait (le Mac notifie). Capot fermé, règle d'aujourd'hui : l'iPhone sonne si Alexis n'est pas chez lui (Livebox), sinon pc1. Le Mac doit donc dire à pc1 si son capot est ouvert.
+- Projets « sur le Mac » : un réglage par projet dans Arkadia ouvre ses onglets sur le Mac, affichés comme les autres (terminal au début). Environ 1 lot.
+- Synchro par Syncthing, en continu et dans les deux sens, pc1 et Mac : les projets actifs, plus `VTC-Planner`, `Websites` et `Micro entreprise` entiers (hors `Motion`, `Remotion`, `demos-artisans`, trop lourds), sans les dossiers qui se refont (node_modules, compilations), et instructions, règles, skills et mémoires de `~/.claude`, avec historique des versions sur le Mac. Pas de dépôt GitHub pour `~/.claude`. Les autres projets se copient depuis GitHub à la première session qui en a besoin.
+- Un même projet sur les deux machines : pas de blocage dans Arkadia. Une règle commune dit à Claude de vérifier, avant de modifier un fichier, si une session de l'autre machine travaille sur le même projet, de prévenir Alexis et d'éviter les fichiers qu'elle touche.
 
 ## pc1 avant le départ
 
@@ -49,7 +59,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 
 Les lots 1 à 7 se construisent et se testent sur pc1 (page ouverte dans un navigateur), avant l'arrivée du Mac.
 
-Risque connu : avec un départ dans moins d'un mois, les lots 10 et 11 peuvent ne pas être prêts avant le départ.
+Départ le 4 février 2027 : les 11 lots tiennent avant le départ.
 
 Mac envisagé le 13/12/2026 : MacBook Air 13″ M5 en 24 Go, le calcul restant sur pc1. Vérifier le modèle reçu.
 
