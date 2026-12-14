@@ -23,7 +23,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 - Rôle du Mac : écran de pc1, et aussi serveur. Claude sur pc1 s'en sert (compilations iPhone, essais de l'appli Mac) et des sessions Claude Code tournent sur le Mac lui-même.
 - Capot fermé : le Mac reste actif, écran éteint, même sur batterie. Sous 10 % de batterie, il se met en veille.
 - `sudo` sans mot de passe pour `trinitx`, comme sur pc3. Mises à jour de macOS sans installation automatique : je les lance quand Alexis est devant le Mac (un redémarrage bloque le Mac sur l'écran FileVault, hors de portée de pc1).
-- Notifications : capot ouvert, l'iPhone se tait (le Mac notifie). Capot fermé, règle d'aujourd'hui : l'iPhone sonne si Alexis n'est pas chez lui (Livebox), sinon pc1. Le Mac doit donc dire à pc1 si son capot est ouvert.
+- Notifications : capot ouvert, l'iPhone se tait (le Mac notifie). Capot fermé, règle d'aujourd'hui : l'iPhone sonne si Alexis n'est pas chez lui (Livebox), sinon pc1. Le Mac doit donc dire à pc1 si son capot est ouvert. Précisé le 15/12 : capot ouvert mais écran verrouillé compte comme fermé (pas de délai d'inactivité). Les notifications du Mac et le silence de l'iPhone arrivent ensemble avec l'appli Mac, pas par Safari avant.
 - Projets « sur le Mac » : un réglage par projet dans Arkadia ouvre ses onglets sur le Mac, affichés comme les autres (terminal au début). Environ 1 lot.
 - Synchro par Syncthing, en continu et dans les deux sens, pc1 et Mac : les projets actifs, plus `VTC-Planner`, `Websites` et `Micro entreprise` entiers (hors `Motion`, `Remotion`, `demos-artisans`, trop lourds), sans les dossiers qui se refont (node_modules, compilations), et instructions, règles, skills et mémoires de `~/.claude`, avec historique des versions sur le Mac. Pas de dépôt GitHub pour `~/.claude`. Les autres projets se copient depuis GitHub à la première session qui en a besoin.
 - Un même projet sur les deux machines : pas de blocage dans Arkadia. Une règle commune dit à Claude de vérifier, avant de modifier un fichier, si une session de l'autre machine travaille sur le même projet, de prévenir Alexis et d'éviter les fichiers qu'elle touche.
@@ -50,7 +50,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 1. Relais sur pc1 : commandes et événements pour `clientDevices`.
 2. Page du client : cale `__TAURI_INTERNALS__`, barre latérale tirée de pc1, vue chat.
 3. Terminaux, boutons de la barre, ouvrir et fermer un onglet.
-4. Notifications et bascule avec l'iPhone. À trier : une action du Mac qui porte un volet (`runButton`, `promptButton`) le marque piloté par le téléphone (`FOLLOW.phone_action`, `server.rs`).
+4. Notifications et bascule avec l'iPhone (déplacé le 15/12 avec la coquille macOS, étape 8). À trier : une action du Mac qui porte un volet (`runButton`, `promptButton`) le marque piloté par le téléphone (`FOLLOW.phone_action`, `server.rs`).
 5. Sessions récentes, rappels, comptes et quota.
 6. Fichiers envoyés à pc1, images et vidéos.
 7. Artefacts ouverts sur le Mac.
