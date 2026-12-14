@@ -39,11 +39,177 @@ pub fn frames_emitted() -> u64 {
     FRAMES_EMITTED.load(Ordering::Relaxed)
 }
 
-type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+type SharedWriter = Arc<Mutex<PaneWriter>>;
 type SharedTerm = Arc<Mutex<TerminalState>>;
 
-pub struct Session {
+/// How long pwsh takes to show its first prompt (~600-800 ms): input written
+/// earlier waits, so `ccd --resume …` lands at the prompt.
+const PROMPT_DELAY: Duration = Duration::from_millis(800);
+
+/// Input a pane holds for its shell at most (dormant or starting): a writer
+/// stuck in a loop must not grow it without end.
+const MAX_HELD_BYTES: usize = 4 * MAX_INPUT_BYTES;
+
+/// A pane's input. Every clone of its `SharedWriter` (input, wheel, mouse,
+/// the reader's answers) shares this one, so the shell's input is swapped in
+/// here once and all of them reach it. Until then, and until its prompt is up,
+/// input is held in order (`release`).
+struct PaneWriter {
+    shell: Option<Box<dyn Write + Send>>,
+    held: bool,
+    pending: Vec<u8>,
+}
+
+impl PaneWriter {
+    fn new() -> Self {
+        Self {
+            shell: None,
+            held: true,
+            pending: Vec::new(),
+        }
+    }
+
+    /// The shell's input, once it runs. Input stays held until `release`.
+    fn attach(&mut self, shell: Box<dyn Write + Send>) {
+        self.shell = Some(shell);
+    }
+
+    /// The prompt is up: the held input goes first, in order, then every
+    /// later write goes straight through.
+    fn release(&mut self) -> std::io::Result<()> {
+        self.held = false;
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.write_all(&pending)?;
+        self.flush()
+    }
+
+    /// Answers to the shell's own queries (cursor position…): never behind
+    /// held input, the shell may be waiting for them to show its prompt.
+    fn respond(&mut self, bytes: &[u8]) {
+        if let Some(shell) = self.shell.as_mut() {
+            let _ = shell.write_all(bytes);
+            let _ = shell.flush();
+        }
+    }
+}
+
+impl Write for PaneWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.held {
+            if self.pending.len() + buf.len() > MAX_HELD_BYTES {
+                return Err(std::io::Error::other(
+                    "too much input waiting for the shell",
+                ));
+            }
+            self.pending.extend_from_slice(buf);
+            return Ok(buf.len());
+        }
+        match self.shell.as_mut() {
+            Some(shell) => shell.write(buf),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "the pane's shell did not start",
+            )),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.shell.as_mut() {
+            Some(shell) if !self.held => shell.flush(),
+            _ => Ok(()),
+        }
+    }
+}
+
+struct Pty {
     master: Box<dyn MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+/// A pane's process. Most panes are chat panes whose shell only serves if the
+/// tab turns back into a terminal, and an idle pwsh costs ~29 MB: a pane
+/// spawned without a command stays dormant until something needs its shell
+/// (`SessionMap::wake`).
+enum Shell {
+    Dormant,
+    /// A thread is starting it.
+    Starting,
+    Live(Box<Pty>),
+}
+
+impl Shell {
+    /// Dormant → starting: true for the one caller that starts it.
+    fn claim(&mut self) -> bool {
+        if matches!(self, Shell::Dormant) {
+            *self = Shell::Starting;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Its start failed: dormant again, so the next input or display tries
+    /// once more. A chat → terminal switch has already closed the chat when
+    /// it wakes the shell: a start that could never be retried would leave
+    /// the tab with neither.
+    fn start_failed(&mut self) {
+        if matches!(self, Shell::Starting) {
+            *self = Shell::Dormant;
+        }
+    }
+
+    /// A dormant or starting pane is alive: only its shell is not up yet.
+    fn running(&mut self) -> bool {
+        match self {
+            Shell::Dormant | Shell::Starting => true,
+            Shell::Live(pty) => matches!(pty.child.try_wait(), Ok(None)),
+        }
+    }
+
+    /// Without a pseudo-console, only the screen takes the size; a starting
+    /// shell gets it once installed (`Wake::run`).
+    fn resize(&self, rows: u16, cols: u16) -> Result<(), String> {
+        match self {
+            Shell::Live(pty) => pty
+                .master
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| format!("resize: {e}")),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What a pane's process runs.
+enum Program {
+    /// pwsh with Arkadia's prompt hooks (cwd reports, chat aliases).
+    Shell,
+    /// One program, no shell around it (the hidden dictation's `claude`): it
+    /// gets no prompt delay, and the pane's process ends with it.
+    Exe { path: PathBuf, args: Vec<String> },
+}
+
+/// The handles a pane's process threads share with its `Session`, cloned out
+/// of the map so a start runs without its lock.
+struct PaneIo {
+    id: String,
+    term: SharedTerm,
+    writer: SharedWriter,
+    scroll_offset: Arc<AtomicU32>,
+    dirty: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    shown: Arc<AtomicBool>,
+}
+
+pub struct Session {
+    shell: Shell,
     writer: SharedWriter,
     term: SharedTerm,
     scroll_offset: Arc<AtomicU32>,
@@ -60,14 +226,111 @@ pub struct Session {
     dirty: Arc<AtomicBool>,
     /// Some window shows this pane: full frame rate (see `pane_viewers`).
     shown: Arc<AtomicBool>,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
     /// The Claude account the pane was launched on, None for the main one.
     account: Option<String>,
+    /// Where its shell starts, if it wakes.
+    cwd: String,
+    app: AppHandle,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+    }
+}
+
+impl Session {
+    fn io(&self, id: &str) -> PaneIo {
+        PaneIo {
+            id: id.to_string(),
+            term: self.term.clone(),
+            writer: self.writer.clone(),
+            scroll_offset: self.scroll_offset.clone(),
+            dirty: self.dirty.clone(),
+            stop: self.stop.clone(),
+            shown: self.shown.clone(),
+        }
+    }
+
+    /// The start of this pane's shell if it is dormant, claimed under the
+    /// map's lock so only one caller ever gets it.
+    fn claim_wake(&mut self, id: &str) -> Option<Wake> {
+        self.shell.claim().then(|| Wake {
+            app: self.app.clone(),
+            io: self.io(id),
+            cwd: self.cwd.clone(),
+            account: self.account.clone(),
+        })
+    }
+}
+
+/// A dormant pane's shell, claimed and about to start.
+struct Wake {
+    app: AppHandle,
+    io: PaneIo,
+    cwd: String,
+    account: Option<String>,
+}
+
+impl Wake {
+    /// On a thread of its own: the callers include main-thread commands
+    /// (`send_input`, `set_shown_panes`), and creating a process is slow.
+    fn spawn(self) {
+        thread::spawn(move || self.run());
+    }
+
+    fn run(self) {
+        let started = start_process(
+            &self.app,
+            &self.io,
+            &self.cwd,
+            self.account.as_deref(),
+            &Program::Shell,
+        );
+        let map = self.app.state::<SessionMap>();
+        let mut sessions = map.sessions.lock();
+        let session = sessions
+            .get_mut(&self.io.id)
+            .filter(|s| matches!(s.shell, Shell::Starting));
+        match (started, session) {
+            (Ok((pty, opened)), Some(session)) => {
+                // Resized while it started: the screen has the latest size.
+                let (rows, cols) = session.term.lock().screen_size();
+                if (rows, cols) != opened {
+                    let _ = pty.master.resize(PtySize {
+                        rows,
+                        cols,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    });
+                }
+                session.shell = Shell::Live(Box::new(pty));
+            }
+            // Closed while it started. Dropped without the map's lock, as in
+            // `close_terminal`: closing the pseudo-console can wait on the child.
+            (Ok((pty, _)), None) => {
+                drop(sessions);
+                drop(pty);
+            }
+            // Its held input stays held: the retry delivers it (`start_failed`).
+            (Err(e), Some(session)) => {
+                session.shell.start_failed();
+                drop(sessions);
+                self.io.term.lock().advance_bytes(
+                    format!(
+                        "\r\n[Arkadia] Le shell n'a pas démarré : {e}. Nouvel essai à la prochaine saisie.\r\n"
+                    )
+                    .as_bytes(),
+                );
+                emit_render(
+                    &self.app,
+                    &self.io.id,
+                    &self.io.term,
+                    &self.io.scroll_offset,
+                );
+            }
+            (Err(_), None) => {}
+        }
     }
 }
 
@@ -94,25 +357,47 @@ impl SessionMap {
         self.sessions.lock().contains_key(id)
     }
 
-    /// Whether the pane `id` still has its shell. Not the reader's `stop`:
-    /// under ConPTY the output only ends once the pane is dropped, never when
-    /// its shell exits (measured with portable-pty 0.8.1).
+    /// Whether the pane `id` still has its shell, or a dormant one still to
+    /// start. Not the reader's `stop`: under ConPTY the output only ends once
+    /// the pane is dropped, never when its shell exits (measured with
+    /// portable-pty 0.8.1).
     pub fn is_running(&self, id: &str) -> bool {
         self.sessions
             .lock()
             .get_mut(id)
-            .is_some_and(|s| matches!(s.child.try_wait(), Ok(None)))
+            .is_some_and(|s| s.shell.running())
+    }
+
+    /// Starts the shell of the pane `id` if it is dormant: a phone now shows
+    /// its screen. Input and display wake it on their own.
+    pub fn wake(&self, id: &str) {
+        let wake = self
+            .sessions
+            .lock()
+            .get_mut(id)
+            .and_then(|s| s.claim_wake(id));
+        if let Some(wake) = wake {
+            wake.spawn();
+        }
     }
 
     /// Flags the panes on screen. One that just appeared is marked dirty, so
-    /// the next tick sends it rather than up to half a second later.
+    /// the next tick sends it rather than up to half a second later. A
+    /// dormant one shown starts its shell: a terminal view shows it.
     fn apply_shown(&self, shown: &HashSet<String>) {
-        for (id, session) in self.sessions.lock().iter() {
+        let mut wakes = Vec::new();
+        for (id, session) in self.sessions.lock().iter_mut() {
             if !shown.contains(id) {
                 session.shown.store(false, Ordering::Release);
-            } else if !session.shown.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            if !session.shown.swap(true, Ordering::AcqRel) {
                 session.dirty.store(true, Ordering::Release);
             }
+            wakes.extend(session.claim_wake(id));
+        }
+        for wake in wakes {
+            wake.spawn();
         }
     }
 
@@ -469,6 +754,22 @@ fn resolve_wezterm_dir() -> Option<PathBuf> {
     None
 }
 
+/// The folder a dormant pane reports, as its pwsh would: the init script's
+/// OSC 7 carries `(Get-Location).Path`, read back by `parse_osc7`, and pwsh
+/// drops a trailing separator but a drive root's.
+fn reported_cwd(cwd: &str) -> String {
+    let osc = format!("7;file://localhost/{cwd}");
+    let path = parse_osc7(osc.as_bytes()).unwrap_or_else(|| cwd.replace('/', "\\"));
+    let trimmed = path.trim_end_matches('\\');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{trimmed}\\")
+    } else if trimmed.is_empty() {
+        path
+    } else {
+        trimmed.to_string()
+    }
+}
+
 // Tauri commands take each managed state as its own parameter; grouping them
 // into a struct would only obscure the injection.
 // Off the main thread: starting a shell creates a process and a pseudo-console,
@@ -480,11 +781,55 @@ pub fn spawn_terminal(
     cols: u16,
     rows: u16,
     state: State<'_, SessionMap>,
-    registry: State<'_, Arc<AgentRegistry>>,
     scrollback: State<'_, ScrollbackConfig>,
     app: AppHandle,
     init_command: Option<String>,
     account_id: Option<String>,
+) -> Result<String, String> {
+    // Without a command the pane is most likely a chat's: its shell waits
+    // until something needs it (`SessionMap::wake`).
+    let start = init_command.map(|cmd| (Program::Shell, Some(cmd)));
+    open_pane(
+        &app,
+        &state,
+        &scrollback,
+        cwd,
+        cols,
+        rows,
+        account_id,
+        start,
+    )
+}
+
+/// A pane running `path` with `args` instead of a shell, on the main account
+/// (the hidden dictation's `claude`, see `voice`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_program(
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    path: PathBuf,
+    args: Vec<String>,
+    state: State<'_, SessionMap>,
+    scrollback: State<'_, ScrollbackConfig>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let start = Some((Program::Exe { path, args }, None));
+    open_pane(&app, &state, &scrollback, cwd, cols, rows, None, start)
+}
+
+/// Registers a pane. `start` = its process now, with the input it is handed
+/// once ready; None = a dormant shell, started on first need.
+#[allow(clippy::too_many_arguments)]
+fn open_pane(
+    app: &AppHandle,
+    state: &SessionMap,
+    scrollback: &ScrollbackConfig,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    account_id: Option<String>,
+    start: Option<(Program, Option<String>)>,
 ) -> Result<String, String> {
     // Same defensive clamp as resize_terminal: never hand a bogus frontend
     // dimension to openpty.
@@ -492,31 +837,120 @@ pub fn spawn_terminal(
     let rows = rows.clamp(1, MAX_TERM_DIM);
     let session_id = Uuid::new_v4().to_string();
 
-    let pty_system = native_pty_system();
-    let pair = pty_system
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| format!("openpty: {e}"))?;
+    let term: SharedTerm = Arc::new(Mutex::new({
+        let mut t = TerminalState::new(rows, cols);
+        t.set_scrollback_cap(scrollback.0.load(Ordering::Acquire));
+        t
+    }));
+    let mut session = Session {
+        shell: Shell::Dormant,
+        writer: Arc::new(Mutex::new(PaneWriter::new())),
+        term,
+        scroll_offset: Arc::new(AtomicU32::new(0)),
+        nav_target: Arc::new(Mutex::new(None)),
+        nav_gen: Arc::new(AtomicU64::new(0)),
+        stop: Arc::new(AtomicBool::new(false)),
+        dirty: Arc::new(AtomicBool::new(false)),
+        shown: Arc::new(AtomicBool::new(false)),
+        account: account_id,
+        cwd,
+        app: app.clone(),
+    };
+    let io = session.io(&session_id);
+    let dormant = start.is_none();
+    if let Some((program, init_command)) = start {
+        if let Some(cmd) = init_command {
+            // Held until the prompt is up (`PROMPT_DELAY`).
+            let _ = session
+                .writer
+                .lock()
+                .write_all(format!("{cmd}\r").as_bytes());
+        }
+        let (pty, _) = start_process(app, &io, &session.cwd, session.account.as_deref(), &program)?;
+        session.shell = Shell::Live(Box::new(pty));
+    }
+    // What its shell's start did at once (`pane_command`), dormant or not:
+    // the chat this pane mostly holds runs on its account in its folder, and
+    // a secondary account asks before each memory write without the pin.
+    if dormant && crate::accounts::prepare_launch(session.account.as_deref()).is_some() {
+        crate::accounts::pin_memory_dir(Path::new(&session.cwd));
+    }
+    let reported = dormant.then(|| reported_cwd(&session.cwd));
+    state.sessions.lock().insert(session_id.clone(), session);
 
-    let mut cmd = CommandBuilder::new("pwsh.exe");
-    cmd.arg("-NoLogo");
-    cmd.arg("-WorkingDirectory");
-    cmd.arg(&cwd);
-    cmd.arg("-NoExit");
-    cmd.arg("-Command");
-    cmd.arg(PWSH_INIT_SCRIPT);
-    cmd.cwd(&cwd);
+    // Guarantee a snapshot reaches the frontend even if the very first emit
+    // from the flush thread fires before React has inserted the pane into its
+    // state (race between `setTabs` and the first `terminal-render` event).
+    // 200ms is enough to capture pwsh's banner/prompt. A dormant pane reports
+    // its folder then, as its shell's first prompt would have.
+    let kick_app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        emit_render(&kick_app, &io.id, &io.term, &io.scroll_offset);
+        if let Some(cwd) = reported {
+            // Under the map's lock: a pane closed meanwhile has had its
+            // registry entry forgotten (`close_terminal`), and must not get
+            // it back. The registry's lock takes no other lock.
+            let sessions = kick_app.state::<SessionMap>();
+            let sessions = sessions.sessions.lock();
+            if !sessions.contains_key(&io.id) {
+                return;
+            }
+            if let Ok(uuid) = Uuid::parse_str(&io.id) {
+                kick_app
+                    .state::<Arc<AgentRegistry>>()
+                    .observe_pane_cwd(uuid, cwd.clone());
+            }
+            drop(sessions);
+            let _ = kick_app.emit(
+                "terminal-cwd",
+                CwdPayload {
+                    session_id: io.id.clone(),
+                    cwd,
+                },
+            );
+        }
+    });
+
+    Ok(session_id)
+}
+
+/// The command a pane's pseudo-console runs, with what every pane's programs
+/// get from Arkadia.
+fn pane_command(
+    program: &Program,
+    cwd: &str,
+    session_id: &str,
+    account_id: Option<&str>,
+) -> CommandBuilder {
+    let mut cmd = match program {
+        Program::Shell => {
+            let mut cmd = CommandBuilder::new("pwsh.exe");
+            cmd.arg("-NoLogo");
+            cmd.arg("-WorkingDirectory");
+            cmd.arg(cwd);
+            cmd.arg("-NoExit");
+            cmd.arg("-Command");
+            cmd.arg(PWSH_INIT_SCRIPT);
+            cmd
+        }
+        Program::Exe { path, args } => {
+            let mut cmd = CommandBuilder::new(path);
+            cmd.args(args);
+            // No shell in between: Claude Code started by Arkadia itself never
+            // pays with the credits' key (REVIEW.md « Clé des crédits API »).
+            cmd.env_remove(crate::credits::KEY_VAR);
+            cmd
+        }
+    };
+    cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     // Stamp the pane UUID into the PTY env so descendants (the shell → Claude
     // Code → its hooks) can report exactly which pane they belong to. The
     // notification hook echoes this back, letting the popup target the right
     // conversation even when several Claude tabs share one project folder.
-    cmd.env("ARKADIA_PANE_ID", &session_id);
+    cmd.env("ARKADIA_PANE_ID", session_id);
     // Links the pane's programs open go through Arkadia: a claude.ai artifact
     // lands in this tab's panel, anything else in the browser (`artifact_inbox`).
     // Arkadia Lab has no inbox: its links open in the browser, and its panes
@@ -530,10 +964,10 @@ pub fn spawn_terminal(
     }
     // The pane's Claude account: a secondary one is its own config dir; the
     // main one must run WITHOUT the variable (see `accounts`).
-    match crate::accounts::prepare_launch(account_id.as_deref()) {
+    match crate::accounts::prepare_launch(account_id) {
         Some(dir) => {
             // Without it, each memory write of this account asks first.
-            crate::accounts::pin_memory_dir(Path::new(&cwd));
+            crate::accounts::pin_memory_dir(Path::new(cwd));
             cmd.env("CLAUDE_CONFIG_DIR", dir)
         }
         None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
@@ -559,41 +993,56 @@ pub fn spawn_terminal(
         }
     }
     cmd.env("WSLENV", "TERM:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION");
+    cmd
+}
+
+/// Starts a pane's process at its screen's size, with its reader and flush
+/// threads, and hands it the held input once ready. Returns the process and
+/// the size it was opened at.
+fn start_process(
+    app: &AppHandle,
+    io: &PaneIo,
+    cwd: &str,
+    account_id: Option<&str>,
+    program: &Program,
+) -> Result<(Pty, (u16, u16)), String> {
+    let (rows, cols) = io.term.lock().screen_size();
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| format!("openpty: {e}"))?;
+
+    let cmd = pane_command(program, cwd, &io.id, account_id);
     let child = pair
         .slave
         .spawn_command(cmd)
-        .map_err(|e| format!("spawn pwsh: {e}"))?;
+        .map_err(|e| format!("spawn: {e}"))?;
     drop(pair.slave);
 
     let mut reader = pair
         .master
         .try_clone_reader()
         .map_err(|e| format!("clone reader: {e}"))?;
-    let writer: SharedWriter = Arc::new(Mutex::new(
-        pair.master
-            .take_writer()
-            .map_err(|e| format!("take writer: {e}"))?,
-    ));
+    let shell_writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| format!("take writer: {e}"))?;
+    io.writer.lock().attach(shell_writer);
 
-    let term: SharedTerm = Arc::new(Mutex::new({
-        let mut t = TerminalState::new(rows, cols);
-        t.set_scrollback_cap(scrollback.0.load(Ordering::Acquire));
-        t
-    }));
-    let scroll_offset = Arc::new(AtomicU32::new(0));
-
-    let dirty = Arc::new(AtomicBool::new(false));
-    let stop = Arc::new(AtomicBool::new(false));
-
-    let reader_term = term.clone();
-    let reader_writer = writer.clone();
-    let reader_dirty = dirty.clone();
-    let reader_stop = stop.clone();
-    let reader_scroll = scroll_offset.clone();
-    let reader_session_id = session_id.clone();
+    let reader_term = io.term.clone();
+    let reader_writer = io.writer.clone();
+    let reader_dirty = io.dirty.clone();
+    let reader_stop = io.stop.clone();
+    let reader_scroll = io.scroll_offset.clone();
+    let reader_session_id = io.id.clone();
     let reader_app = app.clone();
-    let reader_registry: Arc<AgentRegistry> = (*registry).clone();
-    let reader_pane_uuid = Uuid::parse_str(&session_id).unwrap_or_else(|_| Uuid::nil());
+    let reader_registry: Arc<AgentRegistry> = app.state::<Arc<AgentRegistry>>().inner().clone();
+    let reader_pane_uuid = Uuid::parse_str(&io.id).unwrap_or_else(|_| Uuid::nil());
     // Optional PTY byte dump for debugging Nerd Font / Powerline rendering.
     // Set ARKADIA_PTY_DUMP=<path> to enable. Each chunk is appended verbatim.
     let dump_path = std::env::var("ARKADIA_PTY_DUMP").ok();
@@ -667,14 +1116,13 @@ pub fn spawn_terminal(
         );
     });
 
-    let flush_term = term.clone();
-    let flush_dirty = dirty.clone();
-    let flush_stop = stop.clone();
-    let flush_scroll = scroll_offset.clone();
-    let flush_session_id = session_id.clone();
+    let flush_term = io.term.clone();
+    let flush_dirty = io.dirty.clone();
+    let flush_stop = io.stop.clone();
+    let flush_scroll = io.scroll_offset.clone();
+    let flush_session_id = io.id.clone();
     let flush_app = app.clone();
-    let shown = Arc::new(AtomicBool::new(false));
-    let flush_shown = shown.clone();
+    let flush_shown = io.shown.clone();
     // Grabbed once here rather than looked up on every 16 ms tick.
     let flush_held = app.state::<crate::uiwatch::UiHealth>().frames_held_flag();
     let flush_hub = app
@@ -704,49 +1152,28 @@ pub fn spawn_terminal(
         }
     });
 
-    // Guarantee a snapshot reaches the frontend even if the very first emit
-    // from the flush thread fires before React has inserted the pane into its
-    // state (race between `setTabs` and the first `terminal-render` event).
-    // 200ms is enough to capture pwsh's banner/prompt.
-    let kick_term = term.clone();
-    let kick_scroll = scroll_offset.clone();
-    let kick_app = app.clone();
-    let kick_session_id = session_id.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(200));
-        emit_render(&kick_app, &kick_session_id, &kick_term, &kick_scroll);
-    });
-
-    if let Some(cmd) = init_command {
-        let writer_for_init = writer.clone();
-        thread::spawn(move || {
-            // Wait for the prompt to appear (PowerShell init takes ~600-800ms typically)
-            thread::sleep(Duration::from_millis(800));
-            // Write the command + carriage return into the PTY's stdin
-            let mut w = writer_for_init.lock();
-            let _ = w.write_all(format!("{cmd}\r").as_bytes());
-            let _ = w.flush();
-        });
+    match program {
+        // Input written so far (the init command, keys typed to a dormant
+        // pane) reaches pwsh once its prompt is up.
+        Program::Shell => {
+            let writer = io.writer.clone();
+            thread::spawn(move || {
+                thread::sleep(PROMPT_DELAY);
+                let _ = writer.lock().release();
+            });
+        }
+        Program::Exe { .. } => {
+            let _ = io.writer.lock().release();
+        }
     }
 
-    state.sessions.lock().insert(
-        session_id.clone(),
-        Session {
+    Ok((
+        Pty {
             master: pair.master,
-            writer,
-            term,
-            scroll_offset,
-            nav_target: Arc::new(Mutex::new(None)),
-            nav_gen: Arc::new(AtomicU64::new(0)),
-            stop,
-            dirty,
-            shown,
             child,
-            account: account_id,
         },
-    );
-
-    Ok(session_id)
+        (rows, cols),
+    ))
 }
 
 fn handle_terminal_queries(bytes: &[u8], term: &Mutex<TerminalState>, writer: &SharedWriter) {
@@ -768,9 +1195,7 @@ fn handle_terminal_queries(bytes: &[u8], term: &Mutex<TerminalState>, writer: &S
     }
 
     if !response.is_empty() {
-        let mut w = writer.lock();
-        let _ = w.write_all(&response);
-        let _ = w.flush();
+        writer.lock().respond(&response);
     }
 }
 
@@ -1018,19 +1443,27 @@ pub fn write_input(
     // The map's lock is released before writing: a PTY that stops reading its
     // input would otherwise hold every other command (and the watchdog's pane
     // count) behind this write.
-    let writer = {
-        let sessions = state.sessions.lock();
+    let (writer, wake) = {
+        let mut sessions = state.sessions.lock();
         let session = sessions
-            .get(&session_id)
+            .get_mut(&session_id)
             .ok_or_else(|| format!("unknown session {session_id}"))?;
         // Auto-scroll back to live (bottom) on input.
         session.scroll_offset.store(0, Ordering::Release);
-        session.writer.clone()
+        // Input for a dormant pane starts its shell; it waits in the writer
+        // until the prompt is up, in order with any that follows.
+        (session.writer.clone(), session.claim_wake(&session_id))
     };
-    let mut w = writer.lock();
-    w.write_all(&bytes).map_err(|e| format!("write: {e}"))?;
-    w.flush().map_err(|e| format!("flush: {e}"))?;
-    Ok(())
+    let written = {
+        let mut w = writer.lock();
+        w.write_all(&bytes)
+            .map_err(|e| format!("write: {e}"))
+            .and_then(|()| w.flush().map_err(|e| format!("flush: {e}")))
+    };
+    if let Some(wake) = wake {
+        wake.spawn();
+    }
+    written
 }
 
 /// Set the scrollback line cap from the frontend Settings: remember it for
@@ -1063,15 +1496,7 @@ pub fn resize_terminal(
     let session = sessions
         .get(&session_id)
         .ok_or_else(|| format!("unknown session {session_id}"))?;
-    session
-        .master
-        .resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| format!("resize: {e}"))?;
+    session.shell.resize(rows, cols)?;
     session.term.lock().set_size(rows, cols);
     // Force a fresh snapshot so the frontend can render the resized grid even
     // if the inferior is idle and won't write anything in response to SIGWINCH.
@@ -1544,6 +1969,95 @@ pub fn scroll_to_bottom(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shell's input, as written.
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn input_to_a_waking_pane_reaches_its_prompt_in_order() {
+        let sink = Sink::default();
+        let mut w = PaneWriter::new();
+        // Dormant: `toTerminal`'s command waits.
+        w.write_all(b"ccd --resume x\r").unwrap();
+        w.attach(Box::new(sink.clone()));
+        // Started, prompt not up yet: typed keys queue behind it, while the
+        // shell's queries are answered at once.
+        w.write_all(b"ls").unwrap();
+        w.respond(b"\x1b[1;1R");
+        assert_eq!(*sink.0.lock(), b"\x1b[1;1R");
+        w.release().unwrap();
+        w.write_all(b"\r").unwrap();
+        assert_eq!(*sink.0.lock(), b"\x1b[1;1Rccd --resume x\rls\r");
+    }
+
+    #[test]
+    fn a_failed_start_keeps_its_input_and_can_be_retried() {
+        let mut shell = Shell::Dormant;
+        assert!(shell.claim());
+        shell.start_failed();
+        assert!(shell.running());
+        assert!(shell.claim());
+
+        let mut w = PaneWriter::new();
+        w.write_all(b"ccd --resume x\r").unwrap();
+        w.respond(b"dropped: no shell yet");
+        assert_eq!(w.pending, b"ccd --resume x\r");
+    }
+
+    #[test]
+    fn held_input_is_bounded() {
+        let mut w = PaneWriter::new();
+        w.write_all(&vec![b'a'; MAX_HELD_BYTES]).unwrap();
+        assert!(w.write_all(b"a").is_err());
+    }
+
+    #[test]
+    fn a_dormant_shell_wakes_once_whatever_races_it() {
+        let shell = Arc::new(Mutex::new(Shell::Dormant));
+        let claims: Vec<bool> = (0..8)
+            .map(|_| {
+                let shell = shell.clone();
+                thread::spawn(move || shell.lock().claim())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert_eq!(claims.iter().filter(|&&won| won).count(), 1);
+        assert!(matches!(*shell.lock(), Shell::Starting));
+        assert!(!shell.lock().claim());
+    }
+
+    #[test]
+    fn a_dormant_pane_is_alive_and_resizes_without_a_console() {
+        for mut shell in [Shell::Dormant, Shell::Starting] {
+            assert!(shell.running());
+            assert_eq!(shell.resize(40, 120), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_dormant_pane_reports_its_folder_as_pwsh_would() {
+        assert_eq!(reported_cwd("C:/Users/A B/proj"), r"C:\Users\A B\proj");
+        assert_eq!(reported_cwd(r"C:\Users\x\"), r"C:\Users\x");
+        assert_eq!(reported_cwd("C:/"), r"C:\");
+        assert_eq!(reported_cwd(r"D:\"), r"D:\");
+        // What the reader would have parsed from pwsh's own OSC 7.
+        let mut parser = OscParser::new();
+        let out = parser.feed(b"\x1b]7;file://localhost/C:\\Users\\A B\\proj\x07");
+        assert_eq!(out.cwds, vec![reported_cwd("C:/Users/A B/proj")]);
+    }
 
     #[test]
     fn osc_open_chat_parses_allowed_accounts_and_rejects_junk() {

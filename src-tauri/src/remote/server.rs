@@ -802,12 +802,15 @@ fn list_sessions(app: &AppHandle, msg: ClientMsg, out: &mpsc::Sender<Message>) {
 }
 
 /// Forwards a pane's frames to the phone, at most one per `FRAME_GAP`, always
-/// the latest. Asks the pane for a fresh frame first so an idle one shows up.
+/// the latest. Asks the pane for a fresh frame first so an idle one shows up,
+/// and starts its shell if it is dormant: the phone shows its terminal, as a
+/// terminal view on the PC does (`SessionMap::wake`).
 fn stream_frames(ctx: &Ctx, pane: &str, out: mpsc::Sender<Message>) -> tokio::task::JoinHandle<()> {
     let mut rx = ctx.hub.watch_frames(pane);
     let app = ctx.app.clone();
     let id = pane.to_string();
     tauri::async_runtime::spawn_blocking(move || {
+        app.state::<SessionMap>().wake(&id);
         let _ = terminal::request_render(id, app.state::<SessionMap>(), app.clone());
     });
     tokio::spawn(async move {

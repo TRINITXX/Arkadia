@@ -122,10 +122,10 @@ fn settings_json(exe: &str, dir: &str) -> String {
     .to_string()
 }
 
-/// The hidden dictation pane, started on first use: a shell that runs
-/// `claude` with the capture settings, on the main account (dictation needs a
-/// claude.ai sign-in). Its frames reach the page like any pane's.
-// Off the main thread: it writes a file and may start a shell (see `lib.rs`).
+/// The hidden dictation pane, started on first use: `claude` with the
+/// capture settings, no shell around it, on the main account (dictation needs
+/// a claude.ai sign-in). Its frames reach the page like any pane's.
+// Off the main thread: it writes a file and may start a process (see `lib.rs`).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn voice_pane(
@@ -145,8 +145,8 @@ pub fn voice_pane(
             *current = Some(id.clone());
             return Ok(id);
         }
-        // Its Claude Code quit, and the shell with it: the pane goes, as a
-        // closed tab's does, and a fresh one replaces it.
+        // Its Claude Code quit, and the pane's process is no more: the pane
+        // goes, as a closed tab's does, and a fresh one replaces it.
         let _ = crate::terminal::close_terminal(
             id,
             sessions.clone(),
@@ -166,40 +166,21 @@ pub fn voice_pane(
         .to_string();
     let settings = dir.join(SETTINGS_FILE);
     std::fs::write(&settings, settings_json(exe, &cwd)).map_err(|e| e.to_string())?;
-    // No MCP server: dictation uses no tool. `exit` closes the shell along
-    // with `claude`, so a Claude Code that quit leaves no live-looking pane.
-    let command = format!(
-        "claude --strict-mcp-config --settings {}; exit",
-        ps_quote(&settings.display().to_string())
-    );
-    let id = crate::terminal::spawn_terminal(
-        cwd,
-        cols,
-        rows,
-        sessions,
-        registry,
-        scrollback,
-        app,
-        Some(command),
-        None,
-    )?;
+    // As found for Arkadia's other Claude Code runs: the native exe, else
+    // npm's `claude.cmd` (pwsh used to find either through PATHEXT).
+    let claude = crate::claude_cli::claude_binary().ok_or("Claude Code introuvable")?;
+    let settings = settings
+        .to_str()
+        .ok_or("réglages du vocal illisibles")?
+        .to_string();
+    // No MCP server: dictation uses no tool. The pane's process is `claude`
+    // itself (no ~29 MB pwsh around it), so a Claude Code that quit leaves no
+    // live-looking pane.
+    let args = vec!["--strict-mcp-config".into(), "--settings".into(), settings];
+    let id =
+        crate::terminal::spawn_program(cwd, cols, rows, claude, args, sessions, scrollback, app)?;
     *current = Some(id.clone());
     Ok(id)
-}
-
-/// A PowerShell single-quoted string: nothing inside is read but the quote,
-/// doubled. PowerShell also closes such a string on the typographic quotes
-/// (U+2018 to U+201B), as in a profile folder named `O’Neil`.
-fn ps_quote(text: &str) -> String {
-    let mut quoted = String::from("'");
-    for c in text.chars() {
-        if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
-            quoted.push(c);
-        }
-        quoted.push(c);
-    }
-    quoted.push('\'');
-    quoted
 }
 
 /// The text the hook kept for this pane, once: None until it arrives.
@@ -216,13 +197,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("arkadia-voice-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn quotes_a_path_for_powershell() {
-        assert_eq!(ps_quote(r"C:\Users\A B\s.json"), r"'C:\Users\A B\s.json'");
-        assert_eq!(ps_quote("C:\\O'Neil\\$x"), "'C:\\O''Neil\\$x'");
-        assert_eq!(ps_quote("C:\\O\u{2019}Neil"), "'C:\\O\u{2019}\u{2019}Neil'");
     }
 
     #[test]
