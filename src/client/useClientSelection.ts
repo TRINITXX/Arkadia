@@ -1,13 +1,17 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
 import {
+  expectTab as newExpectedTab,
   initialSelection,
   pickPane,
   pickProject,
   pickTab,
   resolveSelection,
+  settleExpected,
+  showArrivedTab,
   shownTabIds,
   type ClientSelection,
+  type ExpectedTab,
   type ResolvedSelection,
 } from "@/client/clientSelection";
 
@@ -15,13 +19,17 @@ export interface ClientSelectionApi extends ResolvedSelection {
   selectProject: (projectId: string) => void;
   selectTab: (projectId: string, tabId: string) => void;
   selectPane: (tabId: string, paneId: string) => void;
+  /** A tab pc1 was asked for: shown once it is in the snapshot. */
+  expectTab: (tabId: string) => void;
   /** The tab shown of each project, for the sidebar's highlight. */
   tabByProject: Record<string, string>;
 }
 
 /**
  * The page's own project, tab and pane (`clientSelection.ts`), seeded from
- * pc1's with the first snapshot. Nothing here is sent to pc1.
+ * pc1's with the first snapshot. Nothing here is sent to pc1. A tab this
+ * page asked for (`expectTab`) is shown when it arrives, or forgotten after
+ * a few seconds, in its own project, which is not switched to.
  */
 export function useClientSelection(
   snapshot: RemoteSnapshot,
@@ -30,6 +38,7 @@ export function useClientSelection(
   const [selection, setSelection] = useState<ClientSelection>(() =>
     initialSelection(snapshot),
   );
+  const [expected, setExpected] = useState<ExpectedTab | null>(null);
   const resolved = useMemo(
     () => resolveSelection(snapshot, selection),
     [snapshot, selection],
@@ -48,9 +57,34 @@ export function useClientSelection(
       setSelection((s) => pickPane(s, tabId, paneId)),
     [],
   );
+  const expectTab = useCallback(
+    (tabId: string) => setExpected(newExpectedTab(tabId, Date.now())),
+    [],
+  );
+  useEffect(() => {
+    if (!expected) return;
+    const arrival = settleExpected(snapshot, expected, Date.now());
+    if (arrival.status === "waiting") {
+      const timer = setTimeout(
+        () => setExpected(null),
+        Math.max(0, expected.until - Date.now()),
+      );
+      return () => clearTimeout(timer);
+    }
+    if (arrival.status === "arrived")
+      setSelection((s) => showArrivedTab(s, arrival.projectId, expected.tabId));
+    setExpected(null);
+  }, [snapshot, expected]);
   const tabByProject = useMemo(
     () => shownTabIds(snapshot, selection),
     [snapshot, selection],
   );
-  return { ...resolved, selectProject, selectTab, selectPane, tabByProject };
+  return {
+    ...resolved,
+    selectProject,
+    selectTab,
+    selectPane,
+    expectTab,
+    tabByProject,
+  };
 }

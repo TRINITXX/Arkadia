@@ -38,7 +38,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 1. Relais sur pc1 : commandes et événements pour `clientDevices`.
 2. Page du client : cale `__TAURI_INTERNALS__`, barre latérale tirée de pc1, vue chat.
 3. Terminaux, boutons de la barre, ouvrir et fermer un onglet.
-4. Notifications et bascule avec l'iPhone.
+4. Notifications et bascule avec l'iPhone. À trier : une action du Mac qui porte un volet (`runButton`, `promptButton`) le marque piloté par le téléphone (`FOLLOW.phone_action`, `server.rs`).
 5. Sessions récentes, rappels, comptes et quota.
 6. Fichiers envoyés à pc1, images et vidéos.
 7. Artefacts ouverts sur le Mac.

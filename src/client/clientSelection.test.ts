@@ -6,11 +6,15 @@ import type {
   RemoteTab,
 } from "@/lib/remoteSnapshot";
 import {
+  EXPECTED_TAB_MS,
+  expectTab,
   initialSelection,
   pickPane,
   pickProject,
   pickTab,
   resolveSelection,
+  settleExpected,
+  showArrivedTab,
   shownTabIds,
 } from "@/client/clientSelection";
 
@@ -141,5 +145,63 @@ describe("shownTabIds", () => {
   it("names the tab shown of each project that has one", () => {
     const mine = pickTab(initialSelection(world), "a", "a1");
     expect(shownTabIds(world, mine)).toEqual({ a: "a1", b: "b2" });
+  });
+});
+
+describe("settleExpected", () => {
+  const asked = expectTab("b3", 1000);
+
+  it("waits for a tab the snapshot does not hold yet, for a few seconds", () => {
+    expect(settleExpected(world, asked, 1000)).toEqual({ status: "waiting" });
+    expect(settleExpected(world, asked, 1000 + EXPECTED_TAB_MS - 1)).toEqual({
+      status: "waiting",
+    });
+  });
+
+  it("gives the tab up once the time is over", () => {
+    expect(settleExpected(world, asked, 1000 + EXPECTED_TAB_MS)).toEqual({
+      status: "lapsed",
+    });
+  });
+
+  it("shows the tab, in its own project, as soon as it arrives", () => {
+    const arrived = snapshot(
+      [project("a", [tab("a1")]), project("b", [tab("b1"), tab("b3")])],
+      "a",
+    );
+    expect(settleExpected(arrived, asked, 2000)).toEqual({
+      status: "arrived",
+      projectId: "b",
+    });
+    const shown = resolveSelection(
+      arrived,
+      showArrivedTab(pickProject(initialSelection(arrived), "b"), "b", "b3"),
+    );
+    expect([shown.project?.id, shown.tab?.id]).toEqual(["b", "b3"]);
+  });
+
+  it("keeps the project the page moved to while the tab was coming", () => {
+    const arrived = snapshot(
+      [project("a", [tab("a1"), tab("a3")]), project("b", [tab("b1")])],
+      "a",
+    );
+    // « + » asked on a, then b clicked before a3 came.
+    const onB = pickProject(initialSelection(arrived), "b");
+    const next = showArrivedTab(onB, "a", "a3");
+    expect(next.projectId).toBe("b");
+    expect(resolveSelection(arrived, next).tab?.id).toBe("b1");
+    expect(shownTabIds(arrived, next)).toEqual({ a: "a3", b: "b1" });
+    // Back on a, the new tab is the one shown, as on the desktop.
+    expect(resolveSelection(arrived, pickProject(next, "a")).tab?.id).toBe(
+      "a3",
+    );
+  });
+
+  it("counts a tab that arrived after the time too, the snapshot first", () => {
+    const late = snapshot([project("b", [tab("b3")])], "a");
+    expect(settleExpected(late, asked, 1000 + EXPECTED_TAB_MS + 5)).toEqual({
+      status: "arrived",
+      projectId: "b",
+    });
   });
 });

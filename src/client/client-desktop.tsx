@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { FloatingPromptBar } from "@/components/PromptBar";
 import { Sidepanel } from "@/components/Sidepanel";
 import { TabBar } from "@/components/TabBar";
+import { Toolbar } from "@/components/Toolbar";
+import { ClientConfirm } from "@/client/client-confirm";
 import { ClientPaneTree } from "@/client/client-pane-tree";
+import { toolbarButtonsOf } from "@/client/clientActions";
 import type { ClientLink, ClientStatus } from "@/client/clientLink";
 import { sidebarFromSnapshot } from "@/client/clientSidebar";
+import { useClientActions } from "@/client/useClientActions";
 import { useClientSelection } from "@/client/useClientSelection";
 import { useClientTerminals } from "@/client/useClientTerminals";
 import type { RemotePane, RemoteSnapshot } from "@/lib/remoteSnapshot";
 import { useReclaimSize } from "@/lib/useReclaimSize";
 
-// Callbacks of what the page does not do yet (opening, closing, moving,
-// menus, sessions): the real components call them, nothing happens.
+// Callbacks of what the page does not do yet (moving, menus, sessions): the
+// real components call them, nothing happens.
 function noop() {}
 const NO_HIDDEN_TABS: ReadonlySet<string> = new Set();
 
@@ -31,6 +36,17 @@ export function ClientDesktop({
   const terminals = useClientTerminals(snapshot);
   const { clearBell } = terminals;
   const sidebar = useMemo(() => sidebarFromSnapshot(snapshot), [snapshot]);
+  const actions = useClientActions(link, sidebar, selection);
+  const toolbar = useMemo(
+    () => toolbarButtonsOf(snapshot.toolbar),
+    [snapshot.toolbar],
+  );
+  const promptButtons = useMemo(
+    () =>
+      snapshot.promptButtons ? toolbarButtonsOf(snapshot.promptButtons) : null,
+    [snapshot.promptButtons],
+  );
+  const paneHostRef = useRef<HTMLDivElement>(null);
   const { project, tab, activePaneId } = selection;
   // A tab shown is a bell heard, as the desktop's `onActivateTab`.
   const { selectTab } = selection;
@@ -55,6 +71,11 @@ export function ClientDesktop({
     () => new Map<string, RemotePane>(tab?.panes.map((p) => [p.id, p])),
     [tab],
   );
+  // The desktop's rule: the floating prompt bar floats over a Claude terminal
+  // (a chat has its own input, which this page does not feed from it yet).
+  const activePane = activePaneId ? panes.get(activePaneId) : undefined;
+  const promptBarShown =
+    !!promptButtons && !!activePane?.claude && !activePane.chat;
 
   return (
     <div className="relative flex h-screen w-screen bg-zinc-950 text-zinc-100">
@@ -62,13 +83,13 @@ export function ClientDesktop({
         projects={sidebar.projects}
         workspaces={sidebar.workspaces}
         activeProjectId={project?.id ?? null}
-        onActivate={selection.selectProject}
+        onActivate={actions.openProject}
         onAdd={noop}
         onAddWorkspace={noop}
         onProjectContextMenu={noop}
         onTabContextMenu={noop}
-        onCloseProjectTabs={noop}
-        onCloseTab={noop}
+        onCloseProjectTabs={actions.requestCloseProjectTabs}
+        onCloseTab={actions.requestCloseTab}
         onWorkspaceContextMenu={noop}
         onMoveProject={noop}
         onPlaceProjectInRoot={noop}
@@ -91,9 +112,9 @@ export function ClientDesktop({
       {/* Relative: the notice floats over the content, so it never changes a
           pane's size (the terminal would send this window's size back). */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {status !== "open" && (
+        {(status !== "open" || actions.notice) && (
           <p className="pointer-events-none absolute inset-x-0 top-0 z-10 bg-zinc-950/90 px-3 py-1 text-xs text-amber-400">
-            Connexion perdue, reprise…
+            {status !== "open" ? "Connexion perdue, reprise…" : actions.notice}
           </p>
         )}
         <TabBar
@@ -102,15 +123,26 @@ export function ClientDesktop({
           bellTabs={terminals.bellTabs}
           accountMarks={sidebar.accountMarks}
           onActivate={(tabId) => project && showTab(project.id, tabId)}
-          onClose={noop}
+          onClose={actions.requestCloseTab}
           onContextMenu={noop}
-          onSpawn={noop}
+          onSpawn={actions.newTab}
           onReorder={noop}
-          disabled
+          disabled={!project}
           windowControls={false}
         />
+        {/* No settings, Chrome, sidepanel, account or chat switch yet: the
+            buttons only run on pc1. */}
+        <Toolbar
+          buttons={toolbar}
+          onRunAction={actions.runToolbarButton}
+          disabled={!project}
+          sidepanelOpen
+        />
         {/* Positioned: the chat panes fill this box, not the window. */}
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={paneHostRef}
+          className="relative flex min-h-0 flex-1 overflow-hidden"
+        >
           {tab ? (
             <ClientPaneTree
               key={tab.id}
@@ -122,14 +154,42 @@ export function ClientDesktop({
               onActivate={(paneId) => selection.selectPane(tab.id, paneId)}
             />
           ) : (
-            <p className="m-auto px-6 text-center text-sm text-zinc-500">
-              {project
-                ? "Aucun onglet ouvert dans ce projet."
-                : "Choisissez un projet dans la barre latérale."}
-            </p>
+            <div className="m-auto px-6 text-center text-sm text-zinc-500">
+              {project ? (
+                <>
+                  <p>Aucun onglet ouvert dans ce projet.</p>
+                  <button
+                    type="button"
+                    onClick={actions.newTab}
+                    className="mt-3 rounded border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800"
+                  >
+                    Ouvrir un onglet
+                  </button>
+                </>
+              ) : (
+                <p>Choisissez un projet dans la barre latérale.</p>
+              )}
+            </div>
+          )}
+          {promptBarShown && promptButtons && (
+            <FloatingPromptBar
+              hostRef={paneHostRef}
+              buttons={promptButtons}
+              onRunAction={actions.runPromptButton}
+              background={snapshot.palette.bg}
+            />
           )}
         </div>
       </div>
+      {actions.confirm?.message && (
+        <ClientConfirm
+          title={actions.confirm.title}
+          message={actions.confirm.message}
+          confirmLabel="Fermer"
+          onConfirm={actions.confirmClose}
+          onCancel={actions.cancelClose}
+        />
+      )}
     </div>
   );
 }

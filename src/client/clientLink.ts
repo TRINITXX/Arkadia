@@ -6,6 +6,7 @@
 
 import { useSyncExternalStore } from "react";
 import { TransientError } from "@/lib/bridge";
+import type { RemoteAction, RemoteActionResult } from "@/lib/remoteActions";
 import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
 import {
   createRemoteSocket,
@@ -49,6 +50,12 @@ export interface ClientLink extends ShimLink {
   subscribe(callback: () => void): () => void;
   /** The chat's pane unmounted: its `start` is no longer sent again. */
   releaseChat(chatId: string): void;
+  /**
+   * An action of the brain (open or close a tab, run a button), on the
+   * phone's `action` path: pc1's window runs it and answers. Rejects with
+   * the desktop's own message, or a `TransientError` when the link is down.
+   */
+  act(action: RemoteAction): Promise<RemoteActionResult>;
 }
 
 /**
@@ -185,6 +192,15 @@ export function createClientLink(url?: () => string): ClientLink {
     },
     releaseChat(chatId) {
       chatStarts.delete(chatId);
+    },
+    async act(action) {
+      const result = await socket.request<RemoteActionResult>((id) => ({
+        t: "action",
+        id,
+        action,
+      }));
+      if (result.error) throw new Error(result.error);
+      return result;
     },
     async invoke(cmd, args) {
       // Before `remember`, which replaces what the last call showed.

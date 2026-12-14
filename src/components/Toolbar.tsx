@@ -14,21 +14,24 @@ import { getIcon } from "@/icons";
 interface ToolbarProps {
   buttons: ToolbarButton[];
   onRunAction: (button: ActionButton) => void;
-  onOpenSettings: () => void;
+  /** Absent (the Mac's client page): no settings button. */
+  onOpenSettings?: () => void;
   disabled?: boolean;
   sidepanelOpen: boolean;
-  onToggleSidepanel: () => void;
+  /** Absent (the Mac's client page): no sidepanel button. */
+  onToggleSidepanel?: () => void;
   /** On the sidepanel's button while the sidepanel is hidden: what waits
    *  in it (the due reminders' dot). */
   sidepanelBadge?: React.ReactNode;
   /** Shown only while the sidepanel (and its accounts block) is hidden. */
-  accountChip: React.ReactNode;
+  accountChip?: React.ReactNode;
   /** Chat / Terminal for the active pane, before the settings. */
   paneMode?: React.ReactNode;
-  /** The active pane's Chrome in the artifact panel: shows or hides it. */
-  onToggleChrome: () => void;
+  /** The active pane's Chrome in the artifact panel: shows or hides it.
+   *  Absent (the Mac's client page): no Chrome button. */
+  onToggleChrome?: () => void;
   /** The panel shows the active pane's Chrome now. */
-  chromeShown: boolean;
+  chromeShown?: boolean;
 }
 
 export function Toolbar({
@@ -36,7 +39,7 @@ export function Toolbar({
   onRunAction,
   onOpenSettings,
   onToggleChrome,
-  chromeShown,
+  chromeShown = false,
   disabled = false,
   sidepanelOpen,
   onToggleSidepanel,
@@ -46,28 +49,30 @@ export function Toolbar({
 }: ToolbarProps) {
   return (
     <div className="chrome-surface flex h-9 items-center gap-1 border-b border-zinc-800 bg-zinc-950 px-2">
-      <button
-        onClick={onToggleSidepanel}
-        className="relative mr-1 flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
-        title={sidepanelOpen ? "Fermer le sidepanel" : "Ouvrir le sidepanel"}
-        aria-label={
-          sidepanelOpen ? "Fermer le sidepanel" : "Ouvrir le sidepanel"
-        }
-        aria-pressed={sidepanelOpen}
-        type="button"
-      >
-        {sidepanelOpen ? (
-          <PanelLeftClose size={14} />
-        ) : (
-          <PanelLeftOpen size={14} />
-        )}
-        {!sidepanelOpen && sidepanelBadge}
-      </button>
+      {onToggleSidepanel && (
+        <button
+          onClick={onToggleSidepanel}
+          className="relative mr-1 flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+          title={sidepanelOpen ? "Fermer le sidepanel" : "Ouvrir le sidepanel"}
+          aria-label={
+            sidepanelOpen ? "Fermer le sidepanel" : "Ouvrir le sidepanel"
+          }
+          aria-pressed={sidepanelOpen}
+          type="button"
+        >
+          {sidepanelOpen ? (
+            <PanelLeftClose size={14} />
+          ) : (
+            <PanelLeftOpen size={14} />
+          )}
+          {!sidepanelOpen && sidepanelBadge}
+        </button>
+      )}
       {!sidepanelOpen && accountChip}
       {/* One row of whole buttons: those that do not fit wrap to a second
           row, which is cut off, instead of a scroll bar or squeezed labels. */}
       <div className="flex h-7 min-w-0 flex-1 flex-wrap content-start items-center gap-1 overflow-hidden [&>*]:shrink-0 [&>*]:whitespace-nowrap">
-        {buttons.length === 0 && (
+        {buttons.length === 0 && onOpenSettings && (
           <span className="text-xs text-zinc-600">
             no toolbar button — open settings to add one
           </span>
@@ -93,31 +98,35 @@ export function Toolbar({
           )}
       </div>
       {paneMode}
-      <button
-        onClick={onToggleChrome}
-        className={`ml-1 flex size-7 shrink-0 items-center justify-center rounded hover:bg-zinc-900 hover:text-zinc-100 ${
-          chromeShown ? "text-[#d4af37]" : "text-zinc-400"
-        }`}
-        title={
-          chromeShown
-            ? "Cacher le Chrome de cet onglet"
-            : "Afficher le Chrome de cet onglet dans le panneau"
-        }
-        aria-label="Chrome de cet onglet"
-        aria-pressed={chromeShown}
-        type="button"
-      >
-        <Globe size={14} />
-      </button>
-      <button
-        onClick={onOpenSettings}
-        className="ml-1 flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
-        title="Settings"
-        aria-label="Settings"
-        type="button"
-      >
-        <SettingsIcon size={14} />
-      </button>
+      {onToggleChrome && (
+        <button
+          onClick={onToggleChrome}
+          className={`ml-1 flex size-7 shrink-0 items-center justify-center rounded hover:bg-zinc-900 hover:text-zinc-100 ${
+            chromeShown ? "text-[#d4af37]" : "text-zinc-400"
+          }`}
+          title={
+            chromeShown
+              ? "Cacher le Chrome de cet onglet"
+              : "Afficher le Chrome de cet onglet dans le panneau"
+          }
+          aria-label="Chrome de cet onglet"
+          aria-pressed={chromeShown}
+          type="button"
+        >
+          <Globe size={14} />
+        </button>
+      )}
+      {onOpenSettings && (
+        <button
+          onClick={onOpenSettings}
+          className="ml-1 flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+          title="Settings"
+          aria-label="Settings"
+          type="button"
+        >
+          <SettingsIcon size={14} />
+        </button>
+      )}
     </div>
   );
 }

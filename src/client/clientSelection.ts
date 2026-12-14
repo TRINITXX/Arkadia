@@ -51,6 +51,22 @@ export function pickTab(
   };
 }
 
+/**
+ * A tab that arrived: the tab shown of its project, as the desktop's
+ * `spawnTabFor`. The project shown stays the page's: the click that asked
+ * for the tab may be long gone (another project was picked since).
+ */
+export function showArrivedTab(
+  selection: ClientSelection,
+  projectId: string,
+  tabId: string,
+): ClientSelection {
+  return {
+    ...selection,
+    tabByProject: { ...selection.tabByProject, [projectId]: tabId },
+  };
+}
+
 export function pickPane(
   selection: ClientSelection,
   tabId: string,
@@ -115,4 +131,40 @@ export function resolveSelection(
     ? picked
     : tab.activePaneId;
   return { project, tab, activePaneId };
+}
+
+/** How long a tab pc1 was asked for is waited for before it is given up. */
+export const EXPECTED_TAB_MS = 8000;
+
+/** A tab this page asked pc1 to open: shown as soon as it is in the snapshot. */
+export interface ExpectedTab {
+  tabId: string;
+  /** `Date.now()` past which the wait is over. */
+  until: number;
+}
+
+export function expectTab(tabId: string, now: number): ExpectedTab {
+  return { tabId, until: now + EXPECTED_TAB_MS };
+}
+
+export type Arrival =
+  /** The tab is in the snapshot: show it. */
+  | { status: "arrived"; projectId: string }
+  | { status: "waiting" }
+  | { status: "lapsed" };
+
+/**
+ * Whether the expected tab came with the snapshot. A tab that arrives with
+ * the last second left still counts: the snapshot is read before the clock.
+ */
+export function settleExpected(
+  snapshot: RemoteSnapshot,
+  expected: ExpectedTab,
+  now: number,
+): Arrival {
+  const project = allProjects(snapshot).find((p) =>
+    p.tabs.some((t) => t.id === expected.tabId),
+  );
+  if (project) return { status: "arrived", projectId: project.id };
+  return now < expected.until ? { status: "waiting" } : { status: "lapsed" };
 }
