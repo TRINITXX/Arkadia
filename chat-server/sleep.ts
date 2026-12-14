@@ -3,8 +3,8 @@
 // starts it again on the session when the user comes back. Pure: the page
 // reads the defaults too (the Lab's setting, `chatSleep.ts`).
 
-/** The Lab's default: 30 min without anything done in the chat. */
-export const DEFAULT_SLEEP_MS = 30 * 60_000;
+/** The default: 15 min without anything done in the chat (30 until 14/12/2026, Alexis). */
+export const DEFAULT_SLEEP_MS = 15 * 60_000;
 
 /** How often the server looks for chats to put to sleep. */
 export const SLEEP_CHECK_MS = 30_000;

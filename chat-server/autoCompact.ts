@@ -2,7 +2,7 @@
 // sending `/compact` as if typed. Claude Code refuses a plugin's compaction
 // in an SDK session (« $.session.compact: not available in a headless (-p /
 // SDK) session », checked 05/11/2026), so no mod can do it in a chat; and a
-// chat puts its Claude Code to sleep (30 min) before Claude Code's own idle
+// chat puts its Claude Code to sleep (15 min by default) before Claude Code's own idle
 // compaction (~54 min) could start. Pure.
 
 /** Past this at a turn's end, the conversation is compacted (500 k until 06/12/2026, Alexis). */

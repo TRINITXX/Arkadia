@@ -9,8 +9,8 @@ const fold = (events: ChatEvent[], state: ChatState = EMPTY_CHAT) =>
   events.reduce((s, e) => reduceChat(s, e, 1_000), state);
 
 describe("the chats' sleep (chatSleep)", () => {
-  it("reads the stored delay back, 30 min when none or unknown", () => {
-    expect(parseSleepAfter(String(15 * 60_000))).toBe(15 * 60_000);
+  it("reads the stored delay back, the default when none or unknown", () => {
+    expect(parseSleepAfter(String(60 * 60_000))).toBe(60 * 60_000);
     expect(parseSleepAfter("never")).toBeNull();
     expect(parseSleepAfter(null)).toBe(DEFAULT_SLEEP_MS);
     expect(parseSleepAfter("12345")).toBe(DEFAULT_SLEEP_MS);
