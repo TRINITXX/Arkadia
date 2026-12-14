@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import type {
+  RemotePane,
+  RemoteProject,
+  RemoteSnapshot,
+  RemoteTab,
+} from "@/lib/remoteSnapshot";
+import {
+  initialSelection,
+  pickPane,
+  pickProject,
+  pickTab,
+  resolveSelection,
+  shownTabIds,
+} from "@/client/clientSelection";
+
+function pane(id: string): RemotePane {
+  return {
+    id,
+    title: id,
+    badge: null,
+    question: false,
+    claude: false,
+    chat: false,
+  };
+}
+
+function tab(id: string, paneIds: string[] = [`${id}-p`]): RemoteTab {
+  return {
+    id,
+    title: id,
+    badge: null,
+    question: false,
+    activePaneId: paneIds[0],
+    panes: paneIds.map(pane),
+    tree: { kind: "leaf", paneId: paneIds[0] },
+    account: null,
+  };
+}
+
+function project(id: string, tabs: RemoteTab[]): RemoteProject {
+  return { id, name: id, color: "#fff", tabs };
+}
+
+function snapshot(
+  projects: RemoteProject[],
+  activeProjectId: string | null,
+  activeTabIdByProject: Record<string, string> = {},
+): RemoteSnapshot {
+  return {
+    active: projects.slice(0, 1),
+    groups: [{ name: null, projects: projects.slice(1) }],
+    activeProjectId,
+    activeTabIdByProject,
+  } as unknown as RemoteSnapshot;
+}
+
+const world = snapshot(
+  [
+    project("a", [tab("a1"), tab("a2")]),
+    project("b", [tab("b1"), tab("b2", ["b2-x", "b2-y"])]),
+    project("empty", []),
+  ],
+  "a",
+  { a: "a2", b: "b2" },
+);
+
+describe("initialSelection", () => {
+  it("starts on pc1's project and tabs", () => {
+    const shown = resolveSelection(world, initialSelection(world));
+    expect(shown.project?.id).toBe("a");
+    expect(shown.tab?.id).toBe("a2");
+    expect(shown.activePaneId).toBe("a2-p");
+  });
+
+  it("keeps its own choice when pc1 moves on", () => {
+    const mine = pickTab(initialSelection(world), "b", "b1");
+    const moved = { ...world, activeProjectId: "a" } as RemoteSnapshot;
+    expect(resolveSelection(moved, mine).tab?.id).toBe("b1");
+  });
+});
+
+describe("resolveSelection", () => {
+  it("shows the project and tab the page picked", () => {
+    const mine = pickTab(pickProject(initialSelection(world), "b"), "b", "b1");
+    const shown = resolveSelection(world, mine);
+    expect([shown.project?.id, shown.tab?.id]).toEqual(["b", "b1"]);
+  });
+
+  it("falls back to pc1's tab, then the first, when its tab is gone", () => {
+    const mine = pickTab(initialSelection(world), "b", "b1");
+    const gone = {
+      ...world,
+      groups: [
+        {
+          name: null,
+          projects: [project("b", [tab("b2", ["b2-x", "b2-y"]), tab("b3")])],
+        },
+      ],
+    } as unknown as RemoteSnapshot;
+    expect(resolveSelection(gone, mine).tab?.id).toBe("b2");
+    const noHint = { ...gone, activeTabIdByProject: {} } as RemoteSnapshot;
+    expect(resolveSelection(noHint, pickTab(mine, "b", "zzz")).tab?.id).toBe(
+      "b2",
+    );
+  });
+
+  it("falls back to pc1's project when its project is gone", () => {
+    const shown = resolveSelection(
+      world,
+      pickProject(initialSelection(world), "x"),
+    );
+    expect(shown.project?.id).toBe("a");
+  });
+
+  it("shows nothing when neither project exists, or the project has no tab", () => {
+    const none = snapshot([], null);
+    expect(resolveSelection(none, initialSelection(none))).toEqual({
+      project: null,
+      tab: null,
+      activePaneId: null,
+    });
+    const shown = resolveSelection(
+      world,
+      pickProject(initialSelection(world), "empty"),
+    );
+    expect(shown.project?.id).toBe("empty");
+    expect(shown.tab).toBeNull();
+  });
+
+  it("keeps the pane the page picked, else the tab's active one", () => {
+    const mine = pickPane(initialSelection(world), "b2", "b2-y");
+    const onB2 = pickTab(pickProject(mine, "b"), "b", "b2");
+    expect(resolveSelection(world, onB2).activePaneId).toBe("b2-y");
+    const stale = pickPane(onB2, "b2", "closed");
+    expect(resolveSelection(world, stale).activePaneId).toBe("b2-x");
+  });
+});
+
+describe("shownTabIds", () => {
+  it("names the tab shown of each project that has one", () => {
+    const mine = pickTab(initialSelection(world), "a", "a1");
+    expect(shownTabIds(world, mine)).toEqual({ a: "a1", b: "b2" });
+  });
+});

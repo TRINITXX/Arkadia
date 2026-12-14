@@ -32,6 +32,9 @@ interface TabBarProps {
   onSpawn: () => void;
   onReorder: (oldIndex: number, newIndex: number) => void;
   disabled?: boolean;
+  /** The window's minimize, maximize and close buttons (on by default); the
+   *  client page has no window of its own to drive. */
+  windowControls?: boolean;
 }
 
 export function TabBar({
@@ -45,6 +48,7 @@ export function TabBar({
   onSpawn,
   onReorder,
   disabled = false,
+  windowControls = true,
 }: TabBarProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -114,7 +118,7 @@ export function TabBar({
         )}
         <div className="flex-1" data-tauri-drag-region />
       </div>
-      <WindowControls />
+      {windowControls && <WindowControls />}
     </div>
   );
 }
