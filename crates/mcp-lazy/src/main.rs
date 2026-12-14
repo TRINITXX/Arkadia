@@ -167,6 +167,14 @@ fn leave(server: Option<Server>) {
     let _ = server.child.kill();
 }
 
+/// `MCP_LAZY_TRACE=<file>`: the start of each client line, to see what starts a server.
+fn trace(name: &str, raw: &[u8]) {
+    let Some(path) = std::env::var_os("MCP_LAZY_TRACE") else { return };
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else { return };
+    let head = String::from_utf8_lossy(&raw[..raw.len().min(300)]);
+    let _ = writeln!(file, "{name} {}", head.trim_end());
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
@@ -187,7 +195,10 @@ fn main() -> ExitCode {
 
     for event in rx {
         let actions = match event {
-            Event::Client(raw) => proxy.on_client(&raw),
+            Event::Client(raw) => {
+                trace(&args.name, &raw);
+                proxy.on_client(&raw)
+            }
             Event::Server(raw) => proxy.on_server(&raw),
             Event::ClientGone => break,
             Event::ServerGone => {

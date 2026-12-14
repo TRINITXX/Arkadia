@@ -29,6 +29,11 @@ const LISTS: [&str; 4] = [
     "resources/templates/list",
 ];
 
+/// Claude Code's first line (2.1.346): it asks whether the server speaks the
+/// stateless protocol, before any handshake. Unanswered from the cache, it
+/// would start every server with every session.
+const PROBE: &str = "server/discover";
+
 /// A client line longer than this is never a handshake nor a list: passed on unread.
 const READ_LIMIT: usize = 64 * 1024;
 
@@ -44,6 +49,9 @@ pub struct Cache {
     pub initialize: Option<Value>,
     /// The result of each list asked without a cursor, when it came whole.
     pub lists: BTreeMap<String, Value>,
+    /// What the server answered to `PROBE`: its `result`, or its `error` (it doesn't know it).
+    #[serde(default)]
+    pub probe: Option<Value>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -181,7 +189,7 @@ impl Proxy {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             self.cache.protocol = asked.to_string();
-        } else if !whole_list(method, msg) {
+        } else if method != PROBE && !whole_list(method, msg) {
             return;
         }
         self.recording.insert(id.to_string(), method.to_string());
@@ -225,6 +233,12 @@ impl Proxy {
                         vec![Action::Spawn, self.forward(raw)]
                     }
                 }
+            }
+            PROBE if self.cache.probe.is_some() => {
+                let mut answer = self.cache.probe.clone().unwrap_or_default();
+                answer["jsonrpc"] = json!("2.0");
+                answer["id"] = id.clone();
+                vec![Action::ToClient(line(&answer))]
             }
             "ping" => vec![result(id, json!({}))],
             // Kept for the server: it starts with the level the client chose.
@@ -291,7 +305,14 @@ impl Proxy {
             _ => {}
         }
         if let Some(method) = self.recording.remove(&id.to_string()) {
-            if let Some(answer) = msg.get("result") {
+            if method == PROBE {
+                // An error is an answer too: the server doesn't know the probe.
+                let said = ["result", "error"].iter().find_map(|k| Some(json!({ *k: msg.get(*k)? })));
+                if said.is_some() && self.cache.probe != said {
+                    self.cache.probe = said;
+                    self.dirty = true;
+                }
+            } else if let Some(answer) = msg.get("result") {
                 self.keep(&method, answer);
             }
         }
@@ -392,6 +413,7 @@ mod tests {
             protocol: "2025-06-18".into(),
             initialize: Some(init_result()),
             lists: BTreeMap::from([("tools/list".to_string(), tools())]),
+            probe: None,
         }
     }
 
@@ -493,6 +515,28 @@ mod tests {
         p.on_client(&msg(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })));
         p.on_client(&msg(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1 } })));
         assert!(p.recording.is_empty());
+    }
+
+    /// Claude Code's probe before the handshake is answered as the server did, without it.
+    #[test]
+    fn answers_the_probe_from_the_cache() {
+        let probe = |id: &str| msg(json!({ "jsonrpc": "2.0", "id": id, "method": PROBE, "params": {} }));
+        let refused = json!({ "code": -32601, "message": "Method not found" });
+        // Never asked before: the server says, and it is kept.
+        let mut p = Proxy::new(Some(recorded()), "s".into());
+        assert_eq!(p.on_client(&probe("p1"))[0], Action::Spawn);
+        let a = p.on_server(&msg(json!({ "jsonrpc": "2.0", "id": "p1", "error": refused })));
+        let kept = match &a[1] {
+            Action::Save(cache) => cache.clone(),
+            other => panic!("no save: {other:?}"),
+        };
+        assert_eq!(kept.probe, Some(json!({ "error": refused })));
+        // Next session: answered at once, then the handshake, no server.
+        let mut p = Proxy::new(Some(kept), "s".into());
+        let a = p.on_client(&probe("p2"));
+        assert_eq!(sent(&a[0]), json!({ "jsonrpc": "2.0", "id": "p2", "error": refused }));
+        assert!(matches!(p.on_client(&init_request(0))[0], Action::ToClient(_)));
+        assert!(!p.started());
     }
 
     /// Nothing recorded: the server starts at once, and what it says is kept.
