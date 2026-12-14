@@ -12,6 +12,7 @@ import {
   socketUrl,
   type RemoteSocket,
 } from "@/lib/remoteSocket";
+import { newlyShown, shownPaneIds } from "@/client/clientTerminals";
 import { isSlowCommand, type ShimLink } from "@/client/tauriShim";
 
 /**
@@ -104,9 +105,25 @@ export function createClientLink(url?: () => string): ClientLink {
     );
   }
 
+  /**
+   * Asks pc1 for the screen of panes just shown. The terminal asks at mount,
+   * before `set_shown_panes` has reached the server, which drops that frame;
+   * and pc1 marks a pane dirty only when none of its windows showed it. The
+   * server runs a socket's invokes in order, so this follows the declaration.
+   */
+  function wakePanes(panes: string[]) {
+    for (const sessionId of panes)
+      relay("request_render", { sessionId }).catch(() => {});
+  }
+
   function resync() {
     const again: [string, Record<string, unknown>][] = [];
-    if (shownPanes) again.push(["set_shown_panes", shownPanes]);
+    if (shownPanes) {
+      again.push(["set_shown_panes", shownPanes]);
+      // The new socket shows nothing yet: every pane needs its screen again.
+      for (const sessionId of shownPaneIds(shownPanes))
+        again.push(["request_render", { sessionId }]);
+    }
     for (const args of chatStarts.values()) again.push(["chat_command", args]);
     for (const [cmd, args] of again)
       relay(cmd, args).catch((e: unknown) =>
@@ -170,10 +187,15 @@ export function createClientLink(url?: () => string): ClientLink {
       chatStarts.delete(chatId);
     },
     async invoke(cmd, args) {
+      // Before `remember`, which replaces what the last call showed.
+      const wake =
+        cmd === "set_shown_panes" ? newlyShown(shownPanes, args) : [];
       // Before sending: a call the drop failed is still what the page wants.
       remember(cmd, args);
       try {
-        return await relay(cmd, args);
+        const sent = relay(cmd, args);
+        wakePanes(wake);
+        return await sent;
       } catch (e) {
         // Tauri rejects with the command's own error, a string; a lost
         // connection stays the error views know (`TransientError`).

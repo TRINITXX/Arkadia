@@ -1,23 +1,26 @@
 import { ClientChatPane } from "@/client/client-chat-pane";
+import { ClientTerminalPane } from "@/client/client-terminal-pane";
 import type { ClientLink } from "@/client/clientLink";
 import type { RemotePane } from "@/lib/remoteSnapshot";
-import type { PaneTree } from "@/types";
+import type { PaneTree, TerminalPalette } from "@/types";
 
 /**
  * A tab's splits as `PaneTreeView` draws them, on the client page: a chat
- * pane is the desktop's `ChatPane`, a terminal waits for its stream (a later
- * lot). The split's divider does not move: the ratio is pc1's.
+ * pane is the desktop's `ChatPane`, a terminal the desktop's `Terminal`. The
+ * split's divider does not move: the ratio is pc1's.
  */
 export function ClientPaneTree({
   link,
   tree,
   panes,
+  palette,
   activePaneId,
   onActivate,
 }: {
   link: ClientLink;
   tree: PaneTree;
   panes: ReadonlyMap<string, RemotePane>;
+  palette: TerminalPalette;
   activePaneId: string | null;
   onActivate: (paneId: string) => void;
 }) {
@@ -36,13 +39,13 @@ export function ClientPaneTree({
             onActivate={() => onActivate(pane.id)}
           />
         ) : (
-          <button
-            type="button"
-            onClick={() => onActivate(pane.id)}
-            className="flex h-full w-full items-center justify-center bg-zinc-950 text-sm text-zinc-500"
-          >
-            Terminal : affiché au prochain lot
-          </button>
+          <ClientTerminalPane
+            key={pane.id}
+            pane={pane}
+            palette={palette}
+            isActive={pane.id === activePaneId}
+            onActivate={() => onActivate(pane.id)}
+          />
         )}
       </div>
     );
@@ -61,6 +64,7 @@ export function ClientPaneTree({
         link={link}
         tree={child}
         panes={panes}
+        palette={palette}
         activePaneId={activePaneId}
         onActivate={onActivate}
       />

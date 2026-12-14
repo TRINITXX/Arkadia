@@ -1,17 +1,18 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Sidepanel } from "@/components/Sidepanel";
 import { TabBar } from "@/components/TabBar";
 import { ClientPaneTree } from "@/client/client-pane-tree";
 import type { ClientLink, ClientStatus } from "@/client/clientLink";
 import { sidebarFromSnapshot } from "@/client/clientSidebar";
 import { useClientSelection } from "@/client/useClientSelection";
+import { useClientTerminals } from "@/client/useClientTerminals";
 import type { RemotePane, RemoteSnapshot } from "@/lib/remoteSnapshot";
+import { useReclaimSize } from "@/lib/useReclaimSize";
 
 // Callbacks of what the page does not do yet (opening, closing, moving,
 // menus, sessions): the real components call them, nothing happens.
 function noop() {}
 const NO_HIDDEN_TABS: ReadonlySet<string> = new Set();
-const NO_BELLS: Record<string, true> = {};
 
 /**
  * The desktop's layout on pc1's snapshot: its real sidebar, tab bar and
@@ -27,8 +28,25 @@ export function ClientDesktop({
   snapshot: RemoteSnapshot;
 }) {
   const selection = useClientSelection(snapshot);
+  const terminals = useClientTerminals(snapshot);
+  const { clearBell } = terminals;
   const sidebar = useMemo(() => sidebarFromSnapshot(snapshot), [snapshot]);
   const { project, tab, activePaneId } = selection;
+  // A tab shown is a bell heard, as the desktop's `onActivateTab`.
+  const { selectTab } = selection;
+  const showTab = useCallback(
+    (projectId: string, tabId: string) => {
+      selectTab(projectId, tabId);
+      clearBell(tabId);
+    },
+    [selectTab, clearBell],
+  );
+  // This window's size goes back to a pane a phone or the desktop resized.
+  const activePaneIdRef = useRef(activePaneId);
+  useEffect(() => {
+    activePaneIdRef.current = activePaneId;
+  }, [activePaneId]);
+  useReclaimSize(activePaneIdRef);
   const projectTabs = useMemo(
     () => sidebar.tabs.filter((t) => t.projectId === project?.id),
     [sidebar, project?.id],
@@ -60,7 +78,7 @@ export function ClientDesktop({
         onReorderActive={noop}
         onRestoreSession={null}
         onOpenSessions={noop}
-        onActivateTab={selection.selectTab}
+        onActivateTab={showTab}
         tabs={sidebar.tabs}
         paneAgentStates={sidebar.paneAgentStates}
         activeTabIdByProject={selection.tabByProject}
@@ -70,20 +88,20 @@ export function ClientDesktop({
         accountsPanel={null}
         remindersPanel={null}
       />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      {/* Relative: the notice floats over the content, so it never changes a
+          pane's size (the terminal would send this window's size back). */}
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {status !== "open" && (
-          <p className="bg-amber-500/10 px-3 py-1 text-xs text-amber-400">
+          <p className="pointer-events-none absolute inset-x-0 top-0 z-10 bg-zinc-950/90 px-3 py-1 text-xs text-amber-400">
             Connexion perdue, reprise…
           </p>
         )}
         <TabBar
           tabs={projectTabs}
           activeTabId={tab?.id ?? null}
-          bellTabs={NO_BELLS}
+          bellTabs={terminals.bellTabs}
           accountMarks={sidebar.accountMarks}
-          onActivate={(tabId) =>
-            project && selection.selectTab(project.id, tabId)
-          }
+          onActivate={(tabId) => project && showTab(project.id, tabId)}
           onClose={noop}
           onContextMenu={noop}
           onSpawn={noop}
@@ -99,6 +117,7 @@ export function ClientDesktop({
               link={link}
               tree={tab.tree}
               panes={panes}
+              palette={snapshot.palette}
               activePaneId={activePaneId}
               onActivate={(paneId) => selection.selectPane(tab.id, paneId)}
             />

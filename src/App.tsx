@@ -143,6 +143,7 @@ import {
 } from "@/lib/externalAction";
 import { resolveProjectTarget, type ClaudeSession } from "@/lib/sessionsIndex";
 import { subscribeStable } from "@/lib/tauriEvents";
+import { useReclaimSize } from "@/lib/useReclaimSize";
 import { setChromePane, setChromeToggler } from "@/lib/chromePanes";
 import { useOpenCliPanel } from "@/lib/useOpenCliPanel";
 import {
@@ -1106,26 +1107,7 @@ export function App() {
       }),
     [openArtifactFor],
   );
-  useEffect(() => {
-    const reclaim = (e: Event) => {
-      const under =
-        e.target instanceof Element
-          ? e.target.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId
-          : undefined;
-      const paneId = under ?? activePaneIdRef.current;
-      const size = paneId ? sizeToReclaim(paneId) : null;
-      if (paneId && size)
-        void invoke("resize_terminal", { sessionId: paneId, ...size }).catch(
-          () => {},
-        );
-    };
-    document.addEventListener("pointerdown", reclaim, true);
-    document.addEventListener("keydown", reclaim, true);
-    return () => {
-      document.removeEventListener("pointerdown", reclaim, true);
-      document.removeEventListener("keydown", reclaim, true);
-    };
-  }, []);
+  useReclaimSize(activePaneIdRef);
   // The click that switches tabs reclaims the tab being left: the one being
   // shown, hidden while the phone resized it, takes its size back here.
   useEffect(() => {

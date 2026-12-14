@@ -267,7 +267,24 @@ describe("the session", () => {
     expect(second.sentOf("invoke").map(({ cmd, args }) => [cmd, args])).toEqual(
       [
         ["set_shown_panes", { panes: ["b"] }],
+        ["request_render", { sessionId: "b" }],
         ["chat_command", start("c1")],
+      ],
+    );
+  });
+
+  it("wakes only the panes a call newly shows", () => {
+    const socket = connected();
+    invoke("set_shown_panes", { panes: ["a"] }).catch(() => {});
+    invoke("set_shown_panes", { panes: ["a", "b"] }).catch(() => {});
+    invoke("set_shown_panes", { panes: ["b"] }).catch(() => {});
+    expect(socket.sentOf("invoke").map(({ cmd, args }) => [cmd, args])).toEqual(
+      [
+        ["set_shown_panes", { panes: ["a"] }],
+        ["request_render", { sessionId: "a" }],
+        ["set_shown_panes", { panes: ["a", "b"] }],
+        ["request_render", { sessionId: "b" }],
+        ["set_shown_panes", { panes: ["b"] }],
       ],
     );
   });
