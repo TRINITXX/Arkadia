@@ -27,6 +27,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 - Projets « sur le Mac » : un réglage par projet dans Arkadia ouvre ses onglets sur le Mac, affichés comme les autres (terminal au début). Environ 1 lot.
 - Synchro par Syncthing, en continu et dans les deux sens, pc1 et Mac : les projets actifs, plus `VTC-Planner`, `Websites` et `Micro entreprise` entiers (hors `Motion`, `Remotion`, `demos-artisans`, trop lourds), sans les dossiers qui se refont (node_modules, compilations), et instructions, règles, skills et mémoires de `~/.claude`, avec historique des versions sur le Mac. Pas de dépôt GitHub pour `~/.claude`. Les autres projets se copient depuis GitHub à la première session qui en a besoin.
 - Un même projet sur les deux machines : pas de blocage dans Arkadia. Une règle commune dit à Claude de vérifier, avant de modifier un fichier, si une session de l'autre machine travaille sur le même projet, de prévenir Alexis et d'éviter les fichiers qu'elle touche.
+- Dictée (demande d'Alexis du 14/12) : sur le Mac, la même dictée que sur Windows, celle de Claude Code (maintenir Espace, mêmes repères). Piège : en mode client, Claude Code tourne sur pc1 et n'entend que le micro de pc1. À cadrer avec Alexis : envoyer le son du micro du Mac à pc1, ou transcrire sur le Mac et écrire le texte dans l'invite, comme la dictée de l'iPhone.
 
 ## pc1 avant le départ
 
