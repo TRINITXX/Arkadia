@@ -4,15 +4,19 @@
 //! the start page (`ui/`), which checks that pc1 answers and loads
 //! `client.html` from pc1's remote server, or says pc1 is down and retries.
 //!
-//! The pages get no command from this app: none is registered and no
-//! capability exists, so a page (pc1's or any other) reaches nothing here.
-//! The plugins' commands are refused without a capability that lists them.
+//! pc1's page, and no other, reaches two commands: a native notification
+//! and the Dock badge (`notify`, opened by `capabilities/pc1.json` alone).
+//! The app tells it whether Alexis is at the Mac (`presence`). The start
+//! page and any other page reach nothing; the plugins' commands are refused
+//! without a capability that lists them, and none does.
 
 mod auth;
 mod menu;
+mod notify;
+mod presence;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
 
 use tauri::{
@@ -32,6 +36,15 @@ struct Gate(AtomicBool);
 
 /// Completes the system sheet's sentence (« Arkadia » … ).
 const TOUCH_ID_REASON: &str = "voir vos sessions de pc1";
+
+/// Tells pc1's page, before its own scripts run, that it is inside the
+/// Mac app (`window.__ARKADIA_MAC_SHELL__`).
+fn shell_marker_script() -> String {
+    format!(
+        "if (location.origin === {origin:?}) {{ window.__ARKADIA_MAC_SHELL__ = Object.freeze({{ version: 1 }}); }}",
+        origin = notify::PC1_ORIGIN
+    )
+}
 
 /// The start page in the app's own assets (`tauri://localhost` on macOS).
 pub fn start_url() -> Url {
@@ -56,6 +69,10 @@ fn main() {
         .manage(Gate::default())
         .menu(menu::build)
         .on_menu_event(menu::on_event)
+        .invoke_handler(tauri::generate_handler![
+            notify::mac_notify,
+            notify::mac_set_badge
+        ])
         .on_window_event(|window, event| {
             // Closing the window quits, as the red button does in every app
             // of this Mac (Swift Quit): nothing stays behind in the Dock.
@@ -64,6 +81,8 @@ fn main() {
             }
         })
         .setup(|app| {
+            notify::init(app.handle());
+            presence::start(app.handle());
             ask_in_background(app.handle());
             Ok(())
         })
@@ -153,6 +172,19 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
         .theme(Some(Theme::Dark))
         .background_color(Color(10, 10, 10, 255))
         .visible(false)
+        .initialization_script(shell_marker_script())
+        // HTML5 drag and drop reaches the page (files dropped on a pane).
+        .disable_drag_drop_handler()
+        // A file the page does not take would be loaded in its place. Only
+        // `file:` is refused, with no list of allowed origins: the check
+        // sees iframes too, which load others (`about:srcdoc`, `blob:`,
+        // artifacts), and a list would break them.
+        .on_navigation(|url| url.scheme() != "file")
+        .on_page_load(|_window, payload| {
+            if payload.event() == PageLoadEvent::Finished && notify::is_pc1(payload.url()) {
+                presence::page_loaded();
+            }
+        })
         .on_new_window(|url, _features| {
             open_in_browser(&url);
             NewWindowResponse::Deny

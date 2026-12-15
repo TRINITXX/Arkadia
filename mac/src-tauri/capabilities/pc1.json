@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pc1",
+  "description": "pc1's client page, and nothing else, may post a notification and set the Dock badge",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["https://pc1.tailc880c9.ts.net"]
+  },
+  "permissions": ["allow-mac-notify", "allow-mac-set-badge"]
+}

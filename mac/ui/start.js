@@ -63,5 +63,10 @@ function down(id) {
   tick();
 }
 
+// A file or link dropped here would replace this page.
+for (const type of ["dragover", "drop"]) {
+  addEventListener(type, (event) => event.preventDefault());
+}
+
 document.getElementById("retry").addEventListener("click", () => connect());
 connect();

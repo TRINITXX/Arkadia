@@ -6,7 +6,23 @@ Petite appli Tauri 2 pour macOS, à part de l'appli Windows (`src-tauri/`, `src/
 - Puis une fenêtre ouvre `ui/index.html`, qui vérifie que pc1 répond et charge `https://pc1.tailc880c9.ts.net/client.html`. Sinon : « pc1 ne répond pas », bouton « Réessayer », nouvel essai toutes les 10 s.
 - Menus en français : Cmd+Q, Cmd+W (fermer la fenêtre quitte l'appli), Édition (Cmd+C, V, X, A, Z), Cmd+R (recharge en repassant par la vérification), Cmd+= / Cmd+- / Cmd+0 (zoom).
 - Taille et place de la fenêtre gardées (`tauri-plugin-window-state`). Un lien ouvert dans une nouvelle fenêtre part dans le navigateur par défaut.
-- Aucune commande ni capacité : aucune page (celle de pc1 comprise) n'atteint quoi que ce soit dans l'appli. La cale de `src/client/tauriShim.ts` envoie tout à pc1 (`NATIVE_PREFIXES` vide).
+- Glisser-déposer HTML5 laissé à la page (`disable_drag_drop_handler`) : les fichiers déposés sur un volet arrivent à la page de pc1. Un fichier que la page ne prend pas n'est pas ouvert à sa place (`file:` refusé). Limite : un lien déposé hors d'un champ que la page ne prend pas remplace la page de pc1 (Cmd+R pour revenir).
+
+## Notifications, pastille du Dock et présence
+
+- Avant ses scripts, la page de pc1 (et elle seule) reçoit `window.__ARKADIA_MAC_SHELL__ = { version: 1 }`.
+- `mac_notify { title, body, paneId }` : notification macOS, son par défaut, affichée aussi quand l'appli est au premier plan. Titre coupé à 120 caractères, texte à 500, `paneId` de 1 à 200 caractères sans caractère de contrôle. La première demande fait poser la question par macOS (Réglages Système > Notifications > Arkadia ensuite).
+- `mac_set_badge { count }` : pastille du Dock, entier de 0 (effacée) à 9999.
+- Hors d'un paquet `.app` (`cargo run`), pas de notification : UserNotifications y ferait planter l'appli.
+- Clic sur une notification : la fenêtre passe devant, la page reçoit `arkadia-mac-notification-click` (`detail.paneId`). Si l'appli était fermée, le clic l'ouvre (Touch ID) mais le volet n'est pas transmis.
+- Présence (`presence.rs`) : `arkadia-mac-state` (`detail.present`) à chaque changement, toutes les 60 s, à la fin de chaque chargement de la page de pc1 et 2 s après. Présent = fenêtre ouverte, capot ouvert (`AppleClamshellState`, lu toutes les 2 s), écran déverrouillé (`CGSSessionScreenIsLocked`, relu toutes les 2 s, et aussitôt sur `com.apple.screenIsLocked` / `screenIsUnlocked` quand Arkadia est au premier plan), Mac éveillé (NSWorkspace, mise en veille et réveil). Une session illisible compte comme verrouillée : l'iPhone continue de sonner. Appli quittée = absent (pc1 voit le lien se fermer).
+
+## Ce que les pages peuvent atteindre
+
+- Deux commandes seulement, `mac_notify` et `mac_set_badge`, ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
+- `build.rs` déclare un manifeste applicatif : sans lui, Tauri laisserait toute page appeler les commandes de l'appli, quelle que soit son origine. Chaque commande revérifie la fenêtre et l'origine (`notify::guard`).
+- La page de départ (`ui/`, `tauri://localhost`) et toute autre page n'atteignent rien. Vérifié le 15/12/2026 avec une compilation de débogage : l'appel depuis `ui/` est refusé, celui de la page de pc1 passe.
+- La cale de `src/client/tauriShim.ts` envoie tout le reste à pc1.
 
 ## Compiler et installer (sur le Mac)
 
