@@ -243,13 +243,44 @@ fn place(main: &WebviewWindow, window: &WebviewWindow, bounds: Bounds) -> tauri:
 }
 
 /// Shows or hides a window. Showing does not activate it: it was built with
-/// `focused(false)`, which tao keeps for every later show.
+/// `focused(false)`, which tao keeps for every later show on Windows. On
+/// macOS tao's `show()` is `makeKeyAndOrderFront:` whatever the builder said
+/// (tao 0.34, `set_visible`), which would take the keyboard from the terminal
+/// in use each time the panel comes back: `show_unfocused` orders the window
+/// front without making it key.
 fn apply_hidden(window: &WebviewWindow, hidden: bool) -> Result<(), String> {
     if hidden {
         window.hide().map_err(|e| e.to_string())
     } else {
-        window.show().map_err(|e| e.to_string())
+        show_unfocused(window)
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_unfocused(window: &WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn show_unfocused(window: &WebviewWindow) -> Result<(), String> {
+    use objc2_app_kit::NSWindow;
+    // The NSWindow is read on the main thread, from a handle that keeps the
+    // window alive: it is never a pointer left to age while the closure waits.
+    let handle = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let Ok(ptr) = handle.ns_window() else {
+                return;
+            };
+            if ptr.is_null() {
+                return;
+            }
+            // SAFETY: Tauri's NSWindow for `handle`, alive while `handle` is,
+            // used on the main thread.
+            let ns_window = unsafe { &*(ptr as *const NSWindow) };
+            ns_window.orderFront(None);
+        })
+        .map_err(|e| e.to_string())
 }
 
 fn hide_label(app: &AppHandle, label: &str) {

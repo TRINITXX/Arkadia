@@ -20,12 +20,14 @@ import {
   SIMULATOR_WIDTH_MIN,
   simulatorKind,
   simulatorPanelWidth,
+  simulatorUnreachableText,
   simulatorUrl,
   type ArtifactItem,
   type SimulatorKind,
 } from "@/lib/artifactTabs";
 import { openUrl } from "@/lib/bridge";
 import { useAnyOverlayOpen } from "@/lib/overlays";
+import { isMacOS } from "@/lib/platform";
 import { useArtifactSnip } from "@/lib/useArtifactSnip";
 import { useSimulatorReady } from "@/lib/useSimulatorReady";
 
@@ -532,7 +534,7 @@ export function ArtifactPanel({
               : simulator === "ready"
                 ? "Ouverture du simulateur…"
                 : simulator === "unreachable"
-                  ? "Simulateur injoignable. Vérifiez que le Mac est allumé, puis rechargez."
+                  ? simulatorUnreachableText(isMacOS)
                   : "Démarrage du simulateur…"
             : isOpenCli(active)
               ? opencliText(active?.key ?? "", opencliOwner)

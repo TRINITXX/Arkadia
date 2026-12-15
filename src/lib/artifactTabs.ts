@@ -129,6 +129,15 @@ export function simulatorKey(paneId: string): string {
   return `simulator:${paneId}`;
 }
 
+/** The simulator tab's body once serve-sim never answered. On the Mac it
+ *  runs on that very Mac (the hook starts it with the next command on the
+ *  simulator); on the PC it is reached through the Mac. */
+export function simulatorUnreachableText(onMac: boolean): string {
+  return onMac
+    ? "Simulateur injoignable. serve-sim ne répond pas sur ce Mac : lancez une commande sur le simulateur, puis rechargez."
+    : "Simulateur injoignable. Vérifiez que le Mac est allumé, puis rechargez.";
+}
+
 /** Said in the simulator tab when the device's name is not known yet. */
 export const SIMULATOR_LABEL = "iPhone";
 

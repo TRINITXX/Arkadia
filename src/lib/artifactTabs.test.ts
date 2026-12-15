@@ -26,6 +26,7 @@ import {
   parseSimulatorWidths,
   simulatorKind,
   simulatorPanelWidth,
+  simulatorUnreachableText,
   simulatorUrl,
   updateChrome,
   type ArtifactsByTab,
@@ -728,6 +729,11 @@ describe("artifact tabs", () => {
       );
       expect(simulatorUrl(SIMULATOR_URL, undefined)).toBe(SIMULATOR_URL);
       expect(simulatorUrl(SIMULATOR_URL, `${DUO}&x=1`)).toBe(SIMULATOR_URL);
+    });
+
+    it("says where serve-sim is missing: this Mac, or the Mac behind the PC", () => {
+      expect(simulatorUnreachableText(true)).toContain("sur ce Mac");
+      expect(simulatorUnreachableText(false)).toContain("le Mac est allumé");
     });
   });
 });
