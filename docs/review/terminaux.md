@@ -1,6 +1,6 @@
 # Relecture : terminaux, comptes et dictée cachée
 
-Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/src/terminal.rs`, `terminal_state.rs`, `pane_viewers.rs`, `accounts.rs`, `voice.rs`, `mic_wake.rs` · `src/components/Terminal*.tsx`, `PaneInputRail.tsx`, `PopupTerminal.tsx`, `PopupReading.tsx` · `src/lib/frameStore.ts`, `shownPanes.ts`, `gpuPresenter.ts`, `promptClear.ts`, `useHiddenVoice.ts`, `accounts.ts` · `crates/terminal-renderer/`.
+Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/src/terminal.rs`, `terminal_state.rs`, `pane_viewers.rs`, `accounts.rs`, `voice.rs`, `mic_wake.rs` · `src/components/Terminal*.tsx`, `PaneInputRail.tsx`, `PopupTerminal.tsx`, `PopupReading.tsx` · `src/lib/frameStore.ts`, `shownPanes.ts`, `gpuPresenter.ts`, `promptClear.ts`, `useHiddenVoice.ts`, `accounts.ts`, `shellQuote.ts` · `crates/terminal-renderer/`.
 
 ## Ce qu'est un bug ici
 
@@ -14,3 +14,4 @@ Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/s
 - **Rafale de touches vers Claude Code** : une écriture de plus de ~40 octets est lue comme un collage et ses touches de contrôle sont ignorées (mesuré sur v2.1.307 : 41 octets passent, 81 non). Découper en petites écritures espacées (`promptClear.ts`).
 - **Claude lancé en arrière-plan par Arkadia** (`claude -p`) : hooks coupés (`--settings {"disableAllHooks":true}`), sinon le hook Stop fait sonner « Claude a fini ». Toute relance automatique espace ses essais (`hello_pause_ms`) : un compte qui refuse ne doit pas recevoir un message toutes les 10 min (relecture du 22/10/2026). Arkadia Lab n'envoie les hellos que si l'Arkadia quotidien est fermé (`spawn_usage_poller` demande `gate::arkadia_running` chaque minute) : deux instances ouvertes, deux hellos par compte (01/11/2026).
 - **Rendu WebGPU** : un device par pane ou plusieurs présentations par frame (perte du device).
+- **Chemin tapé dans un terminal** : tout chemin, glissé sur le bureau compris, passe par `quotePathsForShell` (`src/lib/shellQuote.ts`, guillemets choisis pour le shell du volet, nom refusé plutôt que tapé s'il ne peut pas l'être sans risque), jamais par des `"…"` à la main : un nom comme `a“;calc;“.png` lançait une commande sur pc1 (`shellQuote.test.ts`).
