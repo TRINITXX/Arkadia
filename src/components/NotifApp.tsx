@@ -7,7 +7,7 @@ import { CLAUDE_TINT, USER_TINT } from "@/lib/messageTint";
 import { formatNotifLines } from "@/lib/notifLabel";
 import { subscribePopupState } from "@/lib/popupState";
 import type { Host, TerminalPalette } from "@/types";
-import { HostLogo } from "./HostLogo";
+import { MacMark } from "./HostLogo";
 
 interface WaitingItem {
   pane_id: string;
@@ -156,7 +156,7 @@ export function NotifApp() {
             ●
           </span>
           {current?.host && (
-            <HostLogo host={current.host} size={11} className="shrink-0" />
+            <MacMark host={current.host} size={11} className="shrink-0" />
           )}
           <span
             className="min-w-0 truncate"

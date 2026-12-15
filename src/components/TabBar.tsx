@@ -22,7 +22,7 @@ import { AccountDot } from "./AccountDot";
 import { isMacOS, primaryShortcut } from "@/lib/platform";
 import { hostOf, isHostUnreachable } from "@/lib/hostUi";
 import { usePeerState } from "@/lib/paneTransport";
-import { HostLogo } from "./HostLogo";
+import { MacMark } from "./HostLogo";
 
 interface TabBarProps {
   tabs: Tab[];
@@ -306,7 +306,7 @@ Compte : ${account.label}`
       <span className="relative inline-block truncate font-medium">
         {title}
       </span>
-      <HostLogo host={hostOf(tab.host)} className="shrink-0 text-zinc-500" />
+      <MacMark host={hostOf(tab.host)} className="shrink-0 text-zinc-500" />
       {account && <AccountDot color={account.color} label={account.label} />}
       <button
         type="button"

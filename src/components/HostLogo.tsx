@@ -9,6 +9,15 @@ const WINDOWS_PATH =
   "M0,0H11.377V11.372H0ZM12.623,0H24V11.372H12.623ZM0,12.623H11.377V24H0Zm12.623,0H24V24H12.623";
 
 /**
+ * The mark of a tab, project or popup: the Apple logo for the Mac, nothing
+ * for pc1 (Alexis, 16/12/2026: only the Mac's things are marked). The
+ * two-logo switch alone shows the Windows logo, through `HostLogo`.
+ */
+export function MacMark(props: Parameters<typeof HostLogo>[0]) {
+  return props.host === "mac" ? <HostLogo {...props} /> : null;
+}
+
+/**
  * The logo of the machine something lives on: Windows for pc1, Apple for the
  * Mac. `currentColor`, so the parent's text colour paints it. Named for a
  * screen reader unless `decorative` (a switch button that already has its

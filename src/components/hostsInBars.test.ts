@@ -59,8 +59,13 @@ function tab(id: string, host?: Tab["host"]): Tab {
 
 const TABS = [tab("local"), tab("away", OTHER)];
 
+// Only the Mac's tabs carry a logo: pc1's carry none.
+const macOnly = (host: Tab["host"]) => (host === "mac" ? "mac" : undefined);
+const markOf = (row: HTMLElement) =>
+  row.querySelector<SVGElement>("svg[data-host]")?.dataset.host;
+
 describe("TabBar with two machines", () => {
-  it("shows each tab's logo and opens only the reachable ones", () => {
+  it("marks the Mac's tabs only and opens only the reachable ones", () => {
     const onActivate = vi.fn();
     const el = mount(
       createElement(TabBar, {
@@ -77,10 +82,7 @@ describe("TabBar with two machines", () => {
       }),
     );
     const rows = [...el.querySelectorAll<HTMLElement>("[data-active-tab]")];
-    expect(rows.map((r) => r.querySelector("svg")?.dataset.host)).toEqual([
-      LOCAL,
-      OTHER,
-    ]);
+    expect(rows.map(markOf)).toEqual([LOCAL, OTHER].map(macOnly));
     expect(rows[0].getAttribute("aria-disabled")).toBeNull();
     expect(rows[1].getAttribute("aria-disabled")).toBe("true");
     act(() => rows[1].click());
@@ -144,15 +146,12 @@ describe("Sidepanel with two machines", () => {
     return { el, onActivateTab };
   }
 
-  it("logos every listed tab and greys the other machine's", () => {
+  it("marks the Mac's listed tabs only and greys the other machine's", () => {
     const { el, onActivateTab } = mountPanel();
     const rows = [...el.querySelectorAll<HTMLElement>("button")].filter((b) =>
       b.textContent?.startsWith("titre"),
     );
-    expect(rows.map((r) => r.querySelector("svg")?.dataset.host)).toEqual([
-      LOCAL,
-      OTHER,
-    ]);
+    expect(rows.map(markOf)).toEqual([LOCAL, OTHER].map(macOnly));
     act(() => rows[1].click());
     expect(onActivateTab).not.toHaveBeenCalled();
     act(() => rows[0].click());

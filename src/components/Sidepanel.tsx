@@ -32,7 +32,7 @@ import { localHost, otherHost } from "@/lib/remoteTabs";
 import type { Host, Project, Tab, Workspace } from "@/types";
 import { AgentBadge } from "./AgentBadge";
 import { AccountDot } from "./AccountDot";
-import { HostLogo } from "./HostLogo";
+import { MacMark } from "./HostLogo";
 import { HostSwitch } from "./HostSwitch";
 import { UpdateButton } from "./update-button";
 import type { AccountMark } from "@/lib/accounts";
@@ -987,7 +987,7 @@ function ProjectRowContent({
         <div className="truncate text-sm">{project.name}</div>
       </div>
       {project.host && (
-        <HostLogo host={project.host} className="mt-1 shrink-0 text-zinc-500" />
+        <MacMark host={project.host} className="mt-1 shrink-0 text-zinc-500" />
       )}
       {agentStates.length > 0 && (
         <span className="mt-1 flex max-w-[84px] shrink-0 flex-wrap items-center justify-end gap-1">
@@ -1044,9 +1044,9 @@ function TabAccountDot({ mark }: { mark: AccountMark | undefined }) {
   );
 }
 
-/** The machine a listed tab runs on, at the row's right edge. */
+/** The Mac's logo at a listed tab's right edge (nothing for pc1). */
 function TabHostLogo({ host }: { host: Host }) {
-  return <HostLogo host={host} className="shrink-0 text-zinc-500" />;
+  return <MacMark host={host} className="shrink-0 text-zinc-500" />;
 }
 
 /** Entry of the flat "Active" list: the project name as a quiet header, all
@@ -1190,7 +1190,7 @@ function ActiveProjectGroup({
       >
         <span className="min-w-0 flex-1 truncate">{project.name}</span>
         {project.host && (
-          <HostLogo host={project.host} className="shrink-0 text-zinc-500" />
+          <MacMark host={project.host} className="shrink-0 text-zinc-500" />
         )}
       </div>
       {agentStates.length > 0 && (
