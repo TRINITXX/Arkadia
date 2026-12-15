@@ -7,6 +7,12 @@
 //! PATH once, and the process takes it, the usual places added after it in
 //! case the shell is slow, broken or says nothing. Windows: nothing to do, an
 //! app started from Explorer gets the user's PATH.
+//!
+//! Nor does such an app get a `LANG` (Terminal sets it, launchd does not):
+//! without one, zsh, Claude Code and the tools in the terminals and the hidden
+//! dictation Claude (`voice.rs`) run in the C locale, where zsh shows an
+//! accented letter as its bytes. The process takes a UTF-8 one when it has none, as the Mac
+//! shell app gave its hidden Claude (`mac/src-tauri/src/voice.rs`).
 
 // The pure parts only run on macOS, and in the tests everywhere.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -22,6 +28,17 @@ fn fallback_dirs(home: Option<&str>) -> Vec<String> {
         dirs.push(format!("{}/.local/bin", home.trim_end_matches('/')));
     }
     dirs
+}
+
+/// The `LANG` given to an app started without one.
+const FALLBACK_LANG: &str = "en_US.UTF-8";
+
+/// The `LANG` the process must take, if any: only when it has none (an empty
+/// one counts as none), never over the user's own.
+fn missing_lang(current: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    current
+        .is_none_or(|lang| lang.is_empty())
+        .then_some(FALLBACK_LANG)
 }
 
 /// The PATH between the two marks of the shell's output, if it is there.
@@ -49,7 +66,8 @@ fn merge_path(login: Option<&str>, current: &str, home: Option<&str>) -> String 
     dirs.join(":")
 }
 
-/// Takes the login shell's PATH (see the module doc). Call from `main` before
+/// Takes the login shell's PATH, and a UTF-8 `LANG` if none (see the module
+/// doc). Call from `main` before
 /// any other thread exists: it sets an environment variable (its own reader
 /// thread never reads the environment).
 #[cfg(target_os = "macos")]
@@ -59,6 +77,9 @@ pub fn adopt() {
     let login = read_login_path();
     let merged = merge_path(login.as_deref(), &current, home.as_deref());
     std::env::set_var("PATH", merged);
+    if let Some(lang) = missing_lang(std::env::var_os("LANG").as_deref()) {
+        std::env::set_var("LANG", lang);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -164,6 +185,14 @@ mod tests {
             ),
             "/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
         );
+    }
+
+    #[test]
+    fn a_missing_lang_gets_utf8_and_the_users_own_stays() {
+        use std::ffi::OsStr;
+        assert_eq!(missing_lang(None), Some("en_US.UTF-8"));
+        assert_eq!(missing_lang(Some(OsStr::new(""))), Some("en_US.UTF-8"));
+        assert_eq!(missing_lang(Some(OsStr::new("fr_FR.UTF-8"))), None);
     }
 
     #[test]

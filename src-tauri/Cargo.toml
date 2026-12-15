@@ -104,6 +104,21 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSWindow",
     "NSWorkspace",
 ] }
+# Touch ID at launch (`mac_auth.rs`): LocalAuthentication's system sheet,
+# answered in a block. Same versions as the Mac shell app.
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "NSError",
+    "NSString",
+] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "LAContext",
+    "LAError",
+] }
 
 [dev-dependencies]
 tempfile = "3"

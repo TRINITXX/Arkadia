@@ -6,11 +6,18 @@
 #   scripts/mac-check.sh check          cargo check of the app (fast)
 #   scripts/mac-check.sh test [filter]  cargo test of the app's library
 #   scripts/mac-check.sh build          page (tsc + vite), chat server, debug app
-#   scripts/mac-check.sh run            (re)start the debug app on the Mac screen
+#   scripts/mac-check.sh run            (re)start the debug app on the Mac screen, no Touch ID
+#   scripts/mac-check.sh run-touchid    (re)start it asking for Touch ID (manual check)
 #   scripts/mac-check.sh stop           quit the debug app
 #   scripts/mac-check.sh log [n]        last n lines of the app's output
 #   scripts/mac-check.sh eval '<js>'    run JS in the debug app's page, print {ok,value}
 #   scripts/mac-check.sh shot <name>    the debug app's window into .screenshots/<name>.png
+#
+# `run` skips the Touch ID sheet of the launch (ARKADIA_MAC_SKIP_TOUCH_ID=1,
+# read by debug builds only, src-tauri/src/mac_auth.rs): the Mac is often
+# locked, nobody can answer it, and the window would stay hidden. `run-touchid`
+# starts the same app with the sheet, for Alexis's finger; `stop` it after the
+# check so no sheet stays on screen.
 #
 # eval and shot drive the page without the screen (the Mac is often locked):
 # `eval` posts the JS to the debug-only bridge of the app (src-tauri/src/
@@ -43,7 +50,7 @@ elif [[ "$STEP" == shot ]]; then
   set -- "$NAME"   # nothing else reaches the Mac's shell
 fi
 
-if [[ "$STEP" != run && "$STEP" != stop && "$STEP" != log && "$STEP" != eval && "$STEP" != shot ]]; then
+if [[ "$STEP" != run && "$STEP" != run-touchid && "$STEP" != stop && "$STEP" != log && "$STEP" != eval && "$STEP" != shot ]]; then
   { git ls-files -z; git ls-files -z -o --exclude-standard; } |
     tar --null --ignore-failed-read -T - -cf - 2>/dev/null |
     ssh -o ConnectTimeout=20 mac "mkdir -p ~/$DEST && tar -xf - -C ~/$DEST"
@@ -68,9 +75,11 @@ case "$STEP" in
     npx vite build > /dev/null 2>&1 || { echo "vite build failed"; exit 1; }
     (cd chat-server && npm ci --no-audit --no-fund > /dev/null 2>&1) || { echo "chat-server npm ci failed"; exit 1; }
     cd src-tauri && cargo build --features tauri/custom-protocol 2>&1 | grep -E '^error|^\s+-->|Finished|could not compile' | head -60 ;;
-  run)
+  run|run-touchid)
+    skip='ARKADIA_MAC_SKIP_TOUCH_ID=1'
+    [ "$STEP" = run-touchid ] && skip=''
     pkill -f "$APP" 2>/dev/null; sleep 1
-    /usr/local/bin/in-gui-session /bin/zsh -c "cd ~/builds/arkadia-port-check && nohup '$APP' > '$LOG' 2>&1 &"
+    /usr/local/bin/in-gui-session /bin/zsh -c "cd ~/builds/arkadia-port-check && $skip nohup '$APP' > '$LOG' 2>&1 &"
     sleep 6; pgrep -f "$APP" > /dev/null && echo "running" || { echo "not running"; tail -20 "$LOG"; } ;;
   stop)
     pkill -f "$APP" && echo "stopped" || echo "was not running" ;;

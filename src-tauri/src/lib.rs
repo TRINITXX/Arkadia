@@ -29,6 +29,7 @@ pub mod gate;
 pub mod lab;
 mod local_model;
 pub mod login_path;
+mod mac_auth;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 mod media;
@@ -89,6 +90,9 @@ pub(crate) fn wire_main_window(app: &tauri::AppHandle, window: &tauri::WebviewWi
         tauri::WindowEvent::Destroyed => crate::chrome_view::release(&ah),
         _ => {}
     });
+    // macOS: built hidden, shown once Touch ID unlocked the app (`mac_auth`).
+    #[cfg(target_os = "macos")]
+    crate::mac_auth::main_window_built(window);
 }
 
 /// Variables a Claude Code session sets for the programs it starts. Arkadia
@@ -134,6 +138,11 @@ pub fn run() {
         popup::log_line(&format!("[panic] thread={name} at {loc}: {msg}"));
     }));
 
+    // Debug builds on macOS: the Touch ID skip stays with this instance, never
+    // reaches a pane (`mac_auth`). No thread exists yet.
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    mac_auth::forget_skip_var();
+
     // Arkadia Lab only: its first launch starts from the daily projects.
     lab::seed_store();
 
@@ -157,6 +166,10 @@ pub fn run() {
             // is meant to stay in the background: a script that opens a tab
             // must not pull Arkadia over the app Alexis is typing in.
             if !action.as_ref().is_some_and(|a| a.stays_in_background()) {
+                // macOS: never past the Touch ID lock (`mac_auth`).
+                #[cfg(target_os = "macos")]
+                crate::mac_auth::reopen(app);
+                #[cfg(not(target_os = "macos"))]
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.unminimize();
                     let _ = w.show();
@@ -213,6 +226,9 @@ pub fn run() {
                 }
                 #[cfg(target_os = "macos")]
                 mac_menu::install(&app_handle);
+                // macOS: Touch ID, then the main window (`mac_auth`).
+                #[cfg(target_os = "macos")]
+                mac_auth::start(&app_handle);
                 #[cfg(debug_assertions)]
                 debug_bridge::spawn(app_handle.clone());
                 // Phone companion server (loopback, behind `tailscale serve`),
@@ -511,6 +527,10 @@ pub fn run() {
                 event: tauri::WindowEvent::CloseRequested { .. },
                 ..
             } => popup::log_line(&format!("[run] close requested: {label}")),
+            // The Dock icon clicked: the window back, or Touch ID again while
+            // the app is still locked (`mac_auth`).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => mac_auth::reopen(app),
             _ => {}
         });
 }

@@ -15,8 +15,16 @@
         "trafficLightPosition": { "x": 14, "y": 20 },
         "resizable": true,
         "fullscreen": false,
-        "transparent": false
+        "transparent": false,
+        "visible": false,
+        "theme": "Dark",
+        "backgroundColor": "#0a0a0a"
       }
     ]
+  },
+  "bundle": {
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
   }
 }

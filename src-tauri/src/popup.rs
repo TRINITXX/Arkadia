@@ -1178,6 +1178,10 @@ fn show_if_queued(app: &AppHandle, win: WebviewWindow) {
             .lock()
             .iter()
             .any(|i| item_label(i, style) == label);
+        // macOS: no popup before Touch ID, its reply field reaches the pane
+        // (`mac_auth`). The unlock shows the queue (`resync`).
+        #[cfg(target_os = "macos")]
+        let queued = queued && crate::mac_auth::is_unlocked();
         if queued {
             show_quietly(&win);
         } else {
@@ -1345,6 +1349,12 @@ fn cursor_monitor(win: &WebviewWindow) -> Option<tauri::Monitor> {
 /// the z-order re-asserted so the active one sits on top. Toggling always-on-top
 /// re-raises a window in place WITHOUT stealing OS focus, so a fresh notification
 /// never pulls focus away from whatever the user is doing.
+/// Shows the popups queued while the Touch ID lock held them (`mac_auth`).
+#[cfg(target_os = "macos")]
+pub(crate) fn resync(app: &AppHandle) {
+    sync_popups(app);
+}
+
 fn sync_popups(app: &AppHandle) {
     let (items, style, notif_w) = {
         let queue = app.state::<PopupQueue>();
@@ -1855,9 +1865,15 @@ pub fn popup_dismiss(pane_id: String, app: AppHandle, queue: State<'_, PopupQueu
 #[tauri::command]
 pub fn popup_open_in_main(pane_id: String, app: AppHandle, queue: State<'_, PopupQueue>) {
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.unminimize();
-        let _ = main.show();
-        let _ = main.set_focus();
+        // macOS: never past the Touch ID lock (`mac_auth`).
+        #[cfg(target_os = "macos")]
+        crate::mac_auth::reopen(&app);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = main.unminimize();
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
         let _ = main.emit("focus-pane", pane_id.clone());
     }
     // Opened: its popup leaving must not light the dot before the focus
