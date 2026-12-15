@@ -404,6 +404,11 @@ function normalizeProject(p: unknown): Project | null {
         : null,
     rootOrder: typeof x.rootOrder === "number" ? x.rootOrder : undefined,
     activeOrder: typeof x.activeOrder === "number" ? x.activeOrder : undefined,
+    onMac: x.onMac === true ? true : undefined,
+    macPath:
+      typeof x.macPath === "string" && x.macPath.trim()
+        ? x.macPath.trim()
+        : undefined,
   };
 }
 

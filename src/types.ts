@@ -125,6 +125,12 @@ export interface Project {
    * sorts after every ordered project (see `lib/activeOrder.ts`).
    */
   activeOrder?: number;
+  /** « Sur le Mac »: the project's new terminals open on the Mac, over ssh,
+   *  in `macPath`. Off or undefined = on pc1. */
+  onMac?: boolean;
+  /** Its folder on the Mac, `~` allowed. Empty = the guess from `path`
+   *  (`macFolderFor`). */
+  macPath?: string;
 }
 
 export interface Workspace {

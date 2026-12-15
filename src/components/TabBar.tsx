@@ -12,7 +12,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Minus, Square, X } from "lucide-react";
+import { Laptop, Minus, Square, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { Tab } from "@/types";
@@ -26,6 +26,8 @@ interface TabBarProps {
   bellTabs: Record<string, true>;
   /** Claude account of each tab; empty while there is a single account. */
   accountMarks: Record<string, AccountMark>;
+  /** Tabs whose shell runs on the Mac (the project's « Sur le Mac »). */
+  macTabs?: Record<string, true>;
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
   onContextMenu: (id: string, x: number, y: number) => void;
@@ -42,6 +44,7 @@ export function TabBar({
   activeTabId,
   bellTabs,
   accountMarks,
+  macTabs,
   onActivate,
   onClose,
   onContextMenu,
@@ -99,6 +102,7 @@ export function TabBar({
                 active={tab.id === activeTabId}
                 hasBell={!!bellTabs[tab.id] && tab.id !== activeTabId}
                 account={accountMarks[tab.id]}
+                onMac={!!macTabs?.[tab.id]}
                 onActivate={onActivate}
                 onClose={onClose}
                 onContextMenu={onContextMenu}
@@ -212,6 +216,7 @@ interface SortableTabProps {
   active: boolean;
   hasBell: boolean;
   account: AccountMark | undefined;
+  onMac: boolean;
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
   onContextMenu: (id: string, x: number, y: number) => void;
@@ -222,6 +227,7 @@ function SortableTab({
   active,
   hasBell,
   account,
+  onMac,
   onActivate,
   onClose,
   onContextMenu,
@@ -266,7 +272,7 @@ function SortableTab({
           ? "bg-zinc-900 text-zinc-100"
           : "bg-zinc-950 text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200"
       }`}
-      title={`${title}${hasBell ? " · 🔔" : ""}${
+      title={`${title}${hasBell ? " · 🔔" : ""}${onMac ? " · Mac" : ""}${
         account
           ? `
 Compte : ${account.label}`
@@ -277,6 +283,14 @@ Compte : ${account.label}`
         <span
           aria-label="bell"
           className="size-1.5 shrink-0 rounded-full bg-amber-400"
+        />
+      )}
+      {onMac && (
+        <Laptop
+          size={12}
+          strokeWidth={2}
+          aria-label="Sur le Mac"
+          className="shrink-0 text-zinc-400"
         />
       )}
       <span className="relative inline-block truncate font-medium">

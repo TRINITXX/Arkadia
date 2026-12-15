@@ -53,6 +53,8 @@ import { TabContextMenu } from "@/components/TabContextMenu";
 import { SidebarTabContextMenu } from "@/components/SidebarTabContextMenu";
 import { RenameDialog } from "@/components/RenameDialog";
 import { ColorPickerDialog } from "@/components/ColorPickerDialog";
+import { MacProjectDialog } from "@/components/MacProjectDialog";
+import { macDirForCwd } from "@/lib/macProject";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { ArtifactPanel, type ChromeShown } from "@/components/ArtifactPanel";
 import {
@@ -475,6 +477,7 @@ export function App() {
   );
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const [colorTarget, setColorTarget] = useState<Project | null>(null);
+  const [macTarget, setMacTarget] = useState<Project | null>(null);
   const [workspaceDialog, setWorkspaceDialog] = useState<
     { mode: "create" } | { mode: "rename"; workspace: Workspace } | null
   >(null);
@@ -490,6 +493,14 @@ export function App() {
   // paneId → when this webview spawned it (absent for panes reattached after
   // a reload). Read by the automatic switch on a usage limit.
   const paneBornAt = useRef<Map<string, number>>(new Map());
+  // Panes whose shell runs on the Mac (`spawnPane`): their tab shows a mark.
+  const [macPanes, setMacPanes] = useState<ReadonlySet<string>>(new Set());
+  // The open-chat listener below is subscribed once: it reads the projects
+  // here, for a pane whose shell has not reported its folder yet.
+  const projectsRef = useRef(projects);
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
 
   // Wrapper around the visible PaneTreeView. We measure it before spawning a
   // PTY so PowerShell starts at the right size — otherwise it boots at 120×30
@@ -522,6 +533,14 @@ export function App() {
     () => tabAccountMarks(tabs, accounts.state),
     [tabs, accounts.state],
   );
+  const macTabs = useMemo(() => {
+    const marks: Record<string, true> = {};
+    for (const tab of tabs) {
+      if (Object.keys(tab.panes).some((id) => macPanes.has(id)))
+        marks[tab.id] = true;
+    }
+    return marks;
+  }, [tabs, macPanes]);
 
   // Mark a project as having received real user input this session. Called from
   // the terminal keydown/paste handlers via PaneTreeView's onUserInput.
@@ -1444,9 +1463,17 @@ export function App() {
       initCommand?: string,
       /** Claude account of the pane; undefined = main account. */
       accountId?: string,
+      onMac = true,
     ): Promise<string | null> => {
       const { cols, rows } = measureSpawnSize();
       try {
+        // A pane opened without a command (a new tab, a split) of a project
+        // set « Sur le Mac » has its shell on the Mac, over ssh; one that
+        // starts with a pwsh command (`ccd`, a toolbar action) stays on pc1.
+        const macDir =
+          initCommand || !onMac
+            ? undefined
+            : macDirForCwd(projectsRef.current, cwd);
         const sessionId = await invoke<string>("spawn_terminal", {
           cwd,
           cols,
@@ -1454,8 +1481,10 @@ export function App() {
           // Tauri v2 maps this camelCase key to the Rust `init_command` param.
           initCommand,
           accountId,
+          macDir,
         });
         paneBornAt.current.set(sessionId, Date.now());
+        if (macDir) setMacPanes((prev) => new Set(prev).add(sessionId));
         return sessionId;
       } catch (e) {
         setError(String(e));
@@ -1481,6 +1510,9 @@ export function App() {
       activate = true,
       /** Fixed name for the tab, shown instead of its terminal's title. */
       label?: string,
+      /** False for a tab that gets a pwsh command typed in afterwards (a
+       *  toolbar action): it stays on pc1 even in a « Sur le Mac » project. */
+      onMac = true,
     ): Promise<{
       tabId: string;
       paneId: string;
@@ -1492,6 +1524,7 @@ export function App() {
         cwd ?? project.path,
         initCommand,
         paneAccount,
+        onMac,
       );
       if (!paneId) return null;
       const tabId = newTabId();
@@ -2714,12 +2747,6 @@ export function App() {
   useEffect(() => {
     startChatRef.current = startChat;
   }, [startChat]);
-  // The open-chat listener below is subscribed once: it reads the projects
-  // here, for a pane whose shell has not reported its folder yet.
-  const projectsRef = useRef(projects);
-  useEffect(() => {
-    projectsRef.current = projects;
-  }, [projects]);
   // Panes where a terminal-only client (the old web page) had the toolbar
   // type a local-model alias (`qwen`, …), until when: the alias's open-chat
   // request is dropped there, that client cannot show a chat.
@@ -3233,6 +3260,14 @@ export function App() {
     setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, color } : p)));
   };
 
+  const onMacProject = (id: string, onMac: boolean, macPath: string) => {
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === id ? { ...p, onMac: onMac || undefined, macPath } : p,
+      ),
+    );
+  };
+
   // ─── External-action listener (/w and /m skills, --tab-add, --chat-add) ───
   //
   // The listener must always act on the freshest projects/handlers, but keying
@@ -3619,6 +3654,8 @@ export function App() {
         !toolbarClaimedPanesRef.current.has(reusable) &&
         // A chat pane's shell sits idle under its chat: not a free shell.
         !tabsRef.current.some((t) => t.panes[reusable]?.chat) &&
+        // The Mac's zsh does not take a pwsh command.
+        !macPanes.has(reusable) &&
         isBlankShell(getFrame(reusable))
       ) {
         toolbarClaimedPanesRef.current.add(reusable);
@@ -3633,6 +3670,8 @@ export function App() {
         undefined,
         undefined,
         !remote,
+        undefined,
+        false,
       );
       if (!spawned) return null;
       toolbarClaimedPanesRef.current.add(spawned.paneId);
@@ -3647,6 +3686,7 @@ export function App() {
     [
       activeProject,
       activePaneIdOfActiveTab,
+      macPanes,
       spawnTabFor,
       markProjectInput,
       startChat,
@@ -4073,6 +4113,7 @@ export function App() {
           activeTabId={activeTabId}
           bellTabs={bellTabs}
           accountMarks={accountMarks}
+          macTabs={macTabs}
           onActivate={(tabId) => {
             setSessionPreview(null);
             onActivateTab(tabId);
@@ -4314,6 +4355,8 @@ export function App() {
           currentWorkspaceId={projectMenu.project.workspaceId}
           onRename={() => setRenameTarget(projectMenu.project)}
           onChangeColor={() => setColorTarget(projectMenu.project)}
+          onMacSettings={() => setMacTarget(projectMenu.project)}
+          onMac={!!projectMenu.project.onMac}
           onDelete={async () => {
             const proj = projectMenu.project;
             const ok = await ask(`Delete project "${proj.name}"?`, {
@@ -4436,6 +4479,18 @@ export function App() {
         onSubmit={(color) => {
           if (colorTarget) onChangeColor(colorTarget.id, color);
           setColorTarget(null);
+        }}
+      />
+
+      <MacProjectDialog
+        open={!!macTarget}
+        projectPath={macTarget?.path ?? ""}
+        initialOnMac={!!macTarget?.onMac}
+        initialFolder={macTarget?.macPath ?? ""}
+        onCancel={() => setMacTarget(null)}
+        onSubmit={(onMac, folder) => {
+          if (macTarget) onMacProject(macTarget.id, onMac, folder);
+          setMacTarget(null);
         }}
       />
 

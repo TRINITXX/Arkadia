@@ -194,6 +194,64 @@ enum Program {
     /// One program, no shell around it (the hidden dictation's `claude`): it
     /// gets no prompt delay, and the pane's process ends with it.
     Exe { path: PathBuf, args: Vec<String> },
+    /// A zsh on the Mac in its folder `dir`, through pc1's ssh (the project's
+    /// « Sur le Mac » setting): input waits for its prompt like a shell's.
+    Mac { dir: String },
+}
+
+/// The program of a pane's shell: pc1's pwsh, or the Mac's zsh for a pane
+/// whose project is on the Mac.
+fn shell_program(mac_dir: Option<&str>) -> Program {
+    match mac_dir {
+        Some(dir) => Program::Mac {
+            dir: dir.to_string(),
+        },
+        None => Program::Shell,
+    }
+}
+
+/// Single-quotes `s` for a POSIX shell.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The ssh arguments that open a login zsh in the Mac folder `dir`. A leading
+/// `~` stays outside the quotes so the Mac's shell expands it. No `BatchMode`:
+/// the pane is interactive, ssh may ask. A keep-alive notices a Mac that went
+/// away.
+fn mac_ssh_args(dir: &str) -> Vec<String> {
+    let dir = dir.trim();
+    let folder = match dir {
+        "~" => "~".to_string(),
+        _ => match dir.strip_prefix("~/") {
+            Some(rest) => format!("~/{}", sh_quote(rest)),
+            None => sh_quote(dir),
+        },
+    };
+    vec![
+        "-t".into(),
+        "-o".into(),
+        "ServerAliveInterval=30".into(),
+        "mac".into(),
+        format!("cd {folder} && exec zsh -l"),
+    ]
+}
+
+/// Windows' own OpenSSH when it is there (it drives a pseudo-console well,
+/// and is the one whose `mac` host and key are set up), else whatever `ssh`
+/// the PATH finds.
+fn ssh_exe() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join(r"System32\OpenSSH\ssh.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("ssh.exe"))
+}
+
+/// A Mac folder the frontend sent, if usable: not empty, no control character
+/// (a newline would end the `cd` and start another command).
+fn valid_mac_dir(dir: Option<String>) -> Option<String> {
+    dir.map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty() && !d.chars().any(char::is_control))
 }
 
 /// The handles a pane's process threads share with its `Session`, cloned out
@@ -230,6 +288,8 @@ pub struct Session {
     account: Option<String>,
     /// Where its shell starts, if it wakes.
     cwd: String,
+    /// Its project's folder on the Mac: its shell is the Mac's zsh over ssh.
+    mac_dir: Option<String>,
     app: AppHandle,
 }
 
@@ -260,6 +320,7 @@ impl Session {
             io: self.io(id),
             cwd: self.cwd.clone(),
             account: self.account.clone(),
+            mac_dir: self.mac_dir.clone(),
         })
     }
 }
@@ -270,6 +331,7 @@ struct Wake {
     io: PaneIo,
     cwd: String,
     account: Option<String>,
+    mac_dir: Option<String>,
 }
 
 impl Wake {
@@ -285,7 +347,7 @@ impl Wake {
             &self.io,
             &self.cwd,
             self.account.as_deref(),
-            &Program::Shell,
+            &shell_program(self.mac_dir.as_deref()),
         );
         let map = self.app.state::<SessionMap>();
         let mut sessions = map.sessions.lock();
@@ -785,10 +847,12 @@ pub fn spawn_terminal(
     app: AppHandle,
     init_command: Option<String>,
     account_id: Option<String>,
+    mac_dir: Option<String>,
 ) -> Result<String, String> {
     // Without a command the pane is most likely a chat's: its shell waits
     // until something needs it (`SessionMap::wake`).
-    let start = init_command.map(|cmd| (Program::Shell, Some(cmd)));
+    let mac_dir = valid_mac_dir(mac_dir);
+    let start = init_command.map(|cmd| (shell_program(mac_dir.as_deref()), Some(cmd)));
     open_pane(
         &app,
         &state,
@@ -797,6 +861,7 @@ pub fn spawn_terminal(
         cols,
         rows,
         account_id,
+        mac_dir,
         start,
     )
 }
@@ -815,7 +880,7 @@ pub(crate) fn spawn_program(
     app: AppHandle,
 ) -> Result<String, String> {
     let start = Some((Program::Exe { path, args }, None));
-    open_pane(&app, &state, &scrollback, cwd, cols, rows, None, start)
+    open_pane(&app, &state, &scrollback, cwd, cols, rows, None, None, start)
 }
 
 /// Registers a pane. `start` = its process now, with the input it is handed
@@ -829,6 +894,7 @@ fn open_pane(
     cols: u16,
     rows: u16,
     account_id: Option<String>,
+    mac_dir: Option<String>,
     start: Option<(Program, Option<String>)>,
 ) -> Result<String, String> {
     // Same defensive clamp as resize_terminal: never hand a bogus frontend
@@ -854,6 +920,7 @@ fn open_pane(
         shown: Arc::new(AtomicBool::new(false)),
         account: account_id,
         cwd,
+        mac_dir,
         app: app.clone(),
     };
     let io = session.io(&session_id);
@@ -939,6 +1006,13 @@ fn pane_command(
             cmd.args(args);
             // No shell in between: Claude Code started by Arkadia itself never
             // pays with the credits' key (REVIEW.md « Clé des crédits API »).
+            cmd.env_remove(crate::credits::KEY_VAR);
+            cmd
+        }
+        Program::Mac { dir } => {
+            let mut cmd = CommandBuilder::new(ssh_exe());
+            cmd.args(mac_ssh_args(dir));
+            // The credits' key stays on pc1, as for any program Arkadia starts.
             cmd.env_remove(crate::credits::KEY_VAR);
             cmd
         }
@@ -1046,6 +1120,9 @@ fn start_process(
     // Optional PTY byte dump for debugging Nerd Font / Powerline rendering.
     // Set ARKADIA_PTY_DUMP=<path> to enable. Each chunk is appended verbatim.
     let dump_path = std::env::var("ARKADIA_PTY_DUMP").ok();
+    // The Mac's zsh may report its folder (OSC 7) in a form that is no pc1
+    // path: a pane on the Mac keeps the folder it was opened with.
+    let on_mac = matches!(program, Program::Mac { .. });
     thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let mut osc_parser = OscParser::new();
@@ -1067,7 +1144,7 @@ fn start_process(
                     handle_terminal_queries(chunk, &reader_term, &reader_writer);
                     reader_term.lock().advance_bytes(chunk);
                     let parsed = osc_parser.feed(chunk);
-                    for cwd in parsed.cwds {
+                    for cwd in parsed.cwds.into_iter().filter(|_| !on_mac) {
                         reader_registry.observe_pane_cwd(reader_pane_uuid, cwd.clone());
                         let _ = reader_app.emit(
                             "terminal-cwd",
@@ -1154,8 +1231,8 @@ fn start_process(
 
     match program {
         // Input written so far (the init command, keys typed to a dormant
-        // pane) reaches pwsh once its prompt is up.
-        Program::Shell => {
+        // pane) reaches pwsh (or the Mac's zsh) once its prompt is up.
+        Program::Shell | Program::Mac { .. } => {
             let writer = io.writer.clone();
             thread::spawn(move || {
                 thread::sleep(PROMPT_DELAY);
@@ -2113,5 +2190,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_mac_pane_runs_a_login_zsh_in_its_folder_over_ssh() {
+        assert_eq!(
+            mac_ssh_args("~/Projets/Claude Desktop/Arkadia"),
+            [
+                "-t",
+                "-o",
+                "ServerAliveInterval=30",
+                "mac",
+                "cd ~/'Projets/Claude Desktop/Arkadia' && exec zsh -l"
+            ]
+        );
+        // The home itself, and a folder given in full.
+        assert_eq!(mac_ssh_args(" ~ ")[4], "cd ~ && exec zsh -l");
+        assert_eq!(
+            mac_ssh_args("/Users/trinitx/Projets/x")[4],
+            "cd '/Users/trinitx/Projets/x' && exec zsh -l"
+        );
+    }
+
+    #[test]
+    fn a_mac_folder_cannot_break_out_of_its_quotes() {
+        assert_eq!(
+            mac_ssh_args("~/it's; rm -rf ~")[4],
+            "cd ~/'it'\\''s; rm -rf ~' && exec zsh -l"
+        );
+        assert_eq!(sh_quote("a'b"), "'a'\\''b'");
+    }
+
+    #[test]
+    fn a_blank_or_multiline_mac_folder_is_ignored() {
+        assert_eq!(valid_mac_dir(Some("  ~/Projets/x ".into())).as_deref(), Some("~/Projets/x"));
+        assert_eq!(valid_mac_dir(Some("   ".into())), None);
+        assert_eq!(valid_mac_dir(Some("~/x\nreboot".into())), None);
+        assert_eq!(valid_mac_dir(None), None);
+    }
+
+    #[test]
+    fn only_a_pane_on_the_mac_starts_ssh() {
+        assert!(matches!(shell_program(None), Program::Shell));
+        assert!(matches!(
+            shell_program(Some("~/Projets/x")),
+            Program::Mac { dir } if dir == "~/Projets/x"
+        ));
     }
 }
