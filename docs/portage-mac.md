@@ -57,7 +57,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 6. Fichiers envoyés à pc1, images et vidéos. Fait (15/12).
 7. Artefacts ouverts sur le Mac. Fait (15/12), avec l’onglet iPhone.
 8. Coquille macOS (Touch ID, notifications, Dock, Cmd), compilée sur le Mac par SSH. Fait en partie (15/12) : coquille, Touch ID, notifications, badge du Dock (droit `Badge` demandé), présence, onglet « iPhone » par un relais https du Mac (`mac/sim-https/`). Pas encore : dictée et Chrome.
-9. Chrome du Mac : interrupteur, profils. Mesuré le 15/12 : un Chrome du Mac connecté à Claude in Chrome sous un compte apparaît dans `list_connected_browsers` des sessions de pc1 de ce compte, et `select_browser` le pilote (profil « Profile 1 », compte Minifashion). Deux Chrome connectés sous un compte : la session doit en choisir un.
+9. Chrome du Mac : voir « Lot 9 » plus bas (décisions et sous-lots du 15/12).
 10. Atelier iPhone : SSH, Xcode, compilations locales.
 11. Secours : Claude Code et projets sur le Mac. Choix d'Alexis du 15/12 : leurs sessions se pilotent aussi depuis l'appli Arkadia de l'iPhone, comme celles de pc1. L'écran du Mac se pilote depuis l'iPhone par une appli de partage d'écran (partage d'écran du Mac allumé, joignable par Tailscale).
 
@@ -66,6 +66,30 @@ Les lots 1 à 7 se construisent et se testent sur pc1 (page ouverte dans un navi
 Départ le 4 février 2027 : les 11 lots tiennent avant le départ.
 
 Mac envisagé le 13/12/2026 : MacBook Air 13″ M5 en 24 Go, le calcul restant sur pc1. Vérifier le modèle reçu.
+
+## Lot 9 : Chrome du Mac (grilling du 15/12/2026)
+
+Mesuré le 15/12 (Claude Code 2.1.347, extension 1.0.112, compte Minifashion, sessions SDK lancées de pc1) :
+- `set_chrome_browser_hints` (consigne de navigateur par session) : refusé hors d'une session hébergée chez Anthropic.
+- `CLAUDE_CHROME_PAIRED_DEVICE_ID` : perd face à `chromeExtension.pairedDeviceId` du `.claude.json` du compte.
+- `pairedDeviceId` : lu au premier appel Chrome de la session, pas au lancement. Changé ensuite, la session garde son navigateur. Apparié absent et deux navigateurs connectés : Claude doit demander (AskUserQuestion), aucun repli.
+- `selectChromeBrowser` (SDK, chats seulement) et l'outil `select_browser` : basculent la session en cours aussitôt, et réécrivent `pairedDeviceId` du compte au prochain appel.
+- Claude Code écrit `.claude.json` sous un verrou, le dossier `.claude.json.lock`, puis fichier temporaire et renommage. Un changement fait dehors n'a pas été écrasé par une session en cours.
+- Identifiant d'un navigateur : `bridgeDeviceId` dans `chrome.storage.local` de l'extension (`Local Extension Settings/fcoeoabgfenejglbffodgkkbkcdhcgfn` du profil). `getChromeBrowsers()` du SDK donne `device_id`, `os_platform`, `current`.
+- Mac : intégrer la fenêtre d'un autre processus est impossible. Un Chrome à part (son `--user-data-dir`, débogage à distance permis hors du dossier par défaut) lancé avec `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling` dessine écran verrouillé (60 images/s, `captureScreenshot` et screencast OK). Sans ces options : page « hidden », plus d'images. Réduit : plus d'images, même avec. Hors écran : macOS laisse un coin d'environ 40 points visible. Une appli en arrière-plan ne reprend pas le premier plan de façon sûre (activation coopérative, macOS 14+).
+- L'extension ne met Chrome devant que lorsqu'elle crée une fenêtre ; le groupe d'une session va dans `getLastFocused` (fenêtre normale existante) sans la mettre devant.
+
+Décisions d'Alexis :
+1. Arkadia tient l'appariement de chaque compte : Chrome du Mac quand Alexis y est (présence de `remote/mac.rs`), Chrome de pc1 sinon. Toutes les sessions qui n'ont pas encore touché Chrome suivent, tâches hors d'Arkadia comprises. Écrit sous le verrou de Claude Code, jamais par le Lab.
+2. Chat déjà engagé : il bascule (`selectChromeBrowser`) à son prochain appel Chrome s'il n'a pas touché Chrome depuis 2 min.
+3. Terminal déjà engagé : il garde son Chrome jusqu'à la fin de la session.
+4. Compte principal : profil dédié « rotoloalexis@ (claude) » sur le Mac aussi. Alexis déconnecte l'extension de ses profils perso du Mac (« Alexis », « Profile 1 »), sinon deux Chrome du Mac sur un compte.
+5. Premier besoin d'un compte sans profil sur le Mac : cette session prend pc1 ; Arkadia crée le profil sur le Mac, l'ouvre sur la page de l'extension et notifie Alexis sur le Mac.
+6. Profil du Mac arrêté : démarré en arrière-plan à la demande, la session attend l'extension, puis il reste ouvert.
+7. Chrome du Mac montré dans Arkadia : un Chrome réservé à Claude, caché, jamais devant ; l'onglet « Chrome » du panneau du Mac montre sa page en direct (screencast), barre d'onglets et d'adresse dessinée par Arkadia, clics, molette et clavier transmis. Bouton « Voir la vraie fenêtre » pour ce que l'image ne montre pas (bulles, choix de fichier, installation et connexion de l'extension).
+8. La pilule « Chrome » sous la saisie du chat devient « Chrome du Mac ».
+
+Sous-lots : 9a appariement et routage sur pc1 ; 9b chats (bascule) et pilule ; essai avec Alexis devant le Mac (Chrome sans fenêtre ou caché derrière, frappe, moments où l'extension le mettrait devant) ; 9c Chrome de Claude sur le Mac (lancement, profils, identifiants remontés à pc1, notification) ; 9d-9e image en direct et saisie ; essai final avec Alexis.
 
 ---
 
