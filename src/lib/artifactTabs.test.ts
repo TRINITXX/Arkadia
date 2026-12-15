@@ -583,10 +583,10 @@ describe("artifact tabs", () => {
     });
 
     it("narrows the panel to the device", () => {
-      expect(simulatorPanelWidth("iPhone 17 Pro Max")).toBe(346);
-      expect(simulatorPanelWidth(null)).toBe(346);
-      expect(simulatorPanelWidth("iPad Pro 13-inch (M5)")).toBe(486);
-      expect(simulatorPanelWidth("iPhone Duo")).toBe(686);
+      expect(simulatorPanelWidth("iPhone 17 Pro Max")).toBe(426);
+      expect(simulatorPanelWidth(null)).toBe(426);
+      expect(simulatorPanelWidth("iPad Pro 13-inch (M5)")).toBe(546);
+      expect(simulatorPanelWidth("iPhone Duo")).toBe(706);
     });
 
     const DUO = "79BD3AD2-9911-4935-B7F0-61DCD4D1C1DF";
