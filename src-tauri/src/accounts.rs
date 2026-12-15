@@ -386,10 +386,238 @@ pub fn account_email(id: &str) -> Option<String> {
     identity(id)?.email
 }
 
+/// Whether credentials hold a subscription sign-in.
+fn signed_in(creds: &Value) -> bool {
+    creds.get("claudeAiOauth").is_some()
+}
+
+/// Cheap enough for the main thread (`accounts_state`): the file, else on
+/// macOS the Keychain as last read off this thread ([`keychain_signed_in`]).
 fn logged_in(id: &str) -> bool {
-    read_json(&config_root(id).join(".credentials.json"))
-        .and_then(|c| c.get("claudeAiOauth").cloned())
-        .is_some()
+    match read_existing(&config_root(id).join(".credentials.json")) {
+        Ok(Some(creds)) => signed_in(&creds),
+        Ok(None) => keychain_signed_in(id),
+        Err(()) => false,
+    }
+}
+
+// ─── Credentials ────────────────────────────────────────────────────
+
+/// An account's Claude Code credentials (`claudeAiOauth`, `mcpOAuth`): its
+/// `.credentials.json` while there is one, on every platform; on macOS,
+/// where Claude Code keeps them in the login Keychain, the item it writes
+/// there. Never written back, logged or handed to the page. Off the main
+/// thread: on macOS it runs `security`.
+fn credentials(id: &str) -> Option<Value> {
+    match read_existing(&config_root(id).join(".credentials.json")) {
+        Ok(Some(creds)) => Some(creds),
+        Ok(None) => keychain_credentials(id),
+        Err(()) => None,
+    }
+}
+
+const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
+
+/// The Keychain service Claude Code files an account's credentials under on
+/// macOS: [`KEYCHAIN_SERVICE`] for the default config dir (the main account,
+/// launched without `CLAUDE_CONFIG_DIR`), else `-` and the first 8 hex digits
+/// of the SHA-256 of `CLAUDE_CONFIG_DIR` as given. Read on the Mac on
+/// 15/12/2026: each `~/.claude-accounts/<id>` matched its item.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keychain_service(config_dir: Option<&Path>) -> String {
+    use sha2::{Digest, Sha256};
+    match config_dir {
+        None => KEYCHAIN_SERVICE.into(),
+        Some(dir) => {
+            let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
+            let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            format!("{KEYCHAIN_SERVICE}-{hex}")
+        }
+    }
+}
+
+/// The Keychain item's text, the JSON `.credentials.json` holds. `security
+/// -w` prints a secret with a byte it deems unprintable in hex instead: that
+/// is decoded first (JSON itself never reads as hex digits only).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_credentials(raw: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(raw).ok()?.trim();
+    let bytes = unhex(text).unwrap_or_else(|| text.as_bytes().to_vec());
+    let text = std::str::from_utf8(&bytes).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// `text` decoded from hex digits, `None` when it is anything else.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.bytes().all(|b| b.is_ascii_hexdigit());
+    if text.is_empty() || !text.len().is_multiple_of(2) || !digits {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// How long `security` may take: a locked Keychain must not hold the poller.
+#[cfg(target_os = "macos")]
+const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// After a read that neither found the item nor said it is missing (a locked
+/// Keychain asks for its password, then times out): no read for this long,
+/// so that password request never comes back every few seconds.
+#[cfg(target_os = "macos")]
+const KEYCHAIN_BACKOFF: Duration = Duration::from_secs(10 * 60);
+#[cfg(target_os = "macos")]
+static KEYCHAIN_FAILED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// One Keychain read: the item's credentials, no item (`security` exit 44),
+/// or no answer (locked, timed out, backing off).
+#[cfg(target_os = "macos")]
+enum KeychainRead {
+    Found(Option<Value>),
+    Missing,
+    Failed,
+}
+
+/// The credentials Claude Code keeps in the login Keychain for account `id`.
+#[cfg(target_os = "macos")]
+fn keychain_credentials(id: &str) -> Option<Value> {
+    match read_keychain(id) {
+        KeychainRead::Found(creds) => creds,
+        KeychainRead::Missing | KeychainRead::Failed => None,
+    }
+}
+
+/// Read through `/usr/bin/security`, the tool Claude Code writes the items
+/// with and the one each item's access list trusts, so no Keychain prompt
+/// shows (checked on the Mac on 15/12/2026). Read only: Arkadia never writes
+/// there.
+#[cfg(target_os = "macos")]
+fn read_keychain(id: &str) -> KeychainRead {
+    use std::io::Read;
+    {
+        let failed = KEYCHAIN_FAILED_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if failed.is_some_and(|t| t.elapsed() < KEYCHAIN_BACKOFF) {
+            return KeychainRead::Failed;
+        }
+    }
+    let failed = || {
+        *KEYCHAIN_FAILED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        KeychainRead::Failed
+    };
+    let service = keychain_service(secondary_dir(id).as_deref());
+    let Ok(mut child) = Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", &service, "-w"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return failed();
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return failed();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut raw = Vec::new();
+        let _ = stdout.read_to_end(&mut raw);
+        let _ = tx.send(raw);
+    });
+    let Ok(raw) = rx.recv_timeout(KEYCHAIN_TIMEOUT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return failed();
+    };
+    match child.wait().ok().and_then(|s| s.code()) {
+        Some(0) => KeychainRead::Found(parse_credentials(&raw)),
+        // errSecItemNotFound: this account never signed in on this Mac.
+        Some(44) => KeychainRead::Missing,
+        _ => failed(),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_credentials(_id: &str) -> Option<Value> {
+    None
+}
+
+/// Whether each account's Keychain item holds a sign-in, as last read: the
+/// main thread (`accounts_state`) may not run `security`. Booleans only, no
+/// credential is kept.
+#[cfg(target_os = "macos")]
+static KEYCHAIN_SIGNED_IN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+#[cfg(target_os = "macos")]
+static KEYCHAIN_READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static KEYCHAIN_READ_AT: Mutex<Option<Instant>> = Mutex::new(None);
+/// One round of `security` per this long at most (the page asks every 15 s).
+#[cfg(target_os = "macos")]
+const KEYCHAIN_REREAD: Duration = Duration::from_secs(30);
+
+/// macOS: the last read of the account's Keychain sign-in, with a new read
+/// started off this thread when due. Elsewhere: no Keychain, never signed in.
+#[cfg(target_os = "macos")]
+fn keychain_signed_in(id: &str) -> bool {
+    reread_keychain();
+    KEYCHAIN_SIGNED_IN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(known, yes)| known == id && *yes)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_signed_in(_id: &str) -> bool {
+    false
+}
+
+/// Reads every account's Keychain sign-in on a thread, unless a read runs or
+/// the last one is recent. An account the Keychain did not answer for keeps
+/// its last state.
+#[cfg(target_os = "macos")]
+fn reread_keychain() {
+    use std::sync::atomic::Ordering;
+    {
+        let at = KEYCHAIN_READ_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_some_and(|t| t.elapsed() < KEYCHAIN_REREAD) {
+            return;
+        }
+    }
+    if KEYCHAIN_READING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let ids = account_ids_locked();
+        let before = KEYCHAIN_SIGNED_IN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let found: Vec<(String, bool)> = ids
+            .into_iter()
+            .map(|id| {
+                let yes = match read_keychain(&id) {
+                    KeychainRead::Found(creds) => creds.is_some_and(|c| signed_in(&c)),
+                    KeychainRead::Missing => false,
+                    KeychainRead::Failed => before.iter().any(|(k, y)| *k == id && *y),
+                };
+                (id, yes)
+            })
+            .collect();
+        *KEYCHAIN_SIGNED_IN.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        *KEYCHAIN_READ_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        KEYCHAIN_READING.store(false, Ordering::Release);
+    });
+}
+
+/// Every account's id, read under [`LOCK`].
+#[cfg(target_os = "macos")]
+fn account_ids_locked() -> Vec<String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    account_ids()
 }
 
 // ─── Shared files ───────────────────────────────────────────────────
@@ -691,6 +919,7 @@ fn sync_global_in(main_path: &Path, dir: &Path, wait: Duration) {
 /// MCP logins flow one way only, main → secondary: `~/.claude/.credentials.json`
 /// holds the main subscription's single-use refresh token, and a write racing
 /// a running Claude Code's refresh would sign it out. It is never written here.
+/// Files only: a macOS Keychain item ([`credentials`]) never feeds a file.
 fn sync_mcp_logins(dir: &Path) {
     let acc_creds = dir.join(".credentials.json");
     let Some(main) = read_json(&main_root().join(".credentials.json")) else {
@@ -1022,7 +1251,7 @@ fn parse_model_windows(body: &Value) -> Vec<ModelWindow> {
 
 /// The usage endpoint's request, with no API key in its env.
 fn usage_command(token: &str) -> Command {
-    let mut cmd = Command::new("curl.exe");
+    let mut cmd = Command::new(crate::credits::CURL);
     cmd.args(["-s", "-m", "15", "https://api.anthropic.com/api/oauth/usage"])
         .args(["-H", &format!("Authorization: Bearer {token}")])
         .args(["-H", "anthropic-beta: oauth-2025-04-20"])
@@ -1041,7 +1270,7 @@ fn usage_command(token: &str) -> Command {
 /// access token. Never refreshes the token: the refresh token is single-use,
 /// and spending it here would sign out the running Claude Code.
 fn poll_usage(id: &str) -> Option<Usage> {
-    let creds = read_json(&config_root(id).join(".credentials.json"))?;
+    let creds = credentials(id)?;
     let oauth = creds.get("claudeAiOauth")?;
     let token = oauth.get("accessToken").and_then(Value::as_str)?;
     if oauth.get("expiresAt").and_then(Value::as_i64).unwrap_or(0) <= now_ms() {
@@ -1109,6 +1338,11 @@ fn needs_window(usage: Option<&Usage>, now_s: f64) -> bool {
     let resets_at = usage.and_then(|u| u.five_hour.as_ref()).and_then(|w| w.resets_at);
     !resets_at.is_some_and(|r| r + RESET_MARGIN_S > now_s)
 }
+
+/// Whether this machine sends the quota hellos: pc1 only, never the Mac
+/// (Alexis's choice of 15/12/2026, `docs/portage-mac.md`), whose poll still
+/// reads the usage the accounts menu shows.
+const SENDS_HELLOS: bool = cfg!(not(target_os = "macos"));
 
 /// Pause before the next hello after `misses` hellos in a row opened no window.
 fn hello_pause_ms(misses: u32) -> i64 {
@@ -1195,8 +1429,12 @@ fn read_back_window(id: &str) -> bool {
 /// them), gets one poll, at most once per 30 min per account.
 /// Then every signed-in account with no 5-hour window running gets a hello.
 /// `should_run` is asked each minute: Arkadia Lab stands in only while the
-/// daily Arkadia is closed, else the hellos would go out twice.
+/// daily Arkadia is closed, else the hellos would go out twice. No hello on
+/// macOS ([`SENDS_HELLOS`]).
 pub fn spawn_usage_poller(should_run: fn() -> bool) {
+    // The accounts menu's first read finds the Keychain sign-ins read.
+    #[cfg(target_os = "macos")]
+    reread_keychain();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(15));
         let mut last_attempt: HashMap<String, i64> = HashMap::new();
@@ -1232,7 +1470,8 @@ pub fn spawn_usage_poller(should_run: fn() -> bool) {
                     }
                 }
             }
-            for id in &ids {
+            let hello_ids: &[String] = if SENDS_HELLOS { &ids } else { &[] };
+            for id in hello_ids {
                 // A hello and its read-back can take two minutes: the clock is
                 // read per account.
                 let now = now_ms();
@@ -1810,6 +2049,46 @@ mod tests {
         assert_eq!(hello_pause_ms(5), 160 * min);
         assert_eq!(hello_pause_ms(6), 300 * min);
         assert_eq!(hello_pause_ms(u32::MAX), 300 * min);
+    }
+
+    #[test]
+    fn only_pc1_sends_the_quota_hellos() {
+        assert_eq!(SENDS_HELLOS, !cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn keychain_services_follow_claude_code_s_naming() {
+        assert_eq!(keychain_service(None), "Claude Code-credentials");
+        // Read on the Mac: the item of the account launched with this dir.
+        let dir = Path::new("/Users/trinitx/.claude-accounts/1e37cada");
+        assert_eq!(
+            keychain_service(Some(dir)),
+            "Claude Code-credentials-bdce38a7"
+        );
+        // Hashed as given: a trailing slash names another item.
+        let slashed = Path::new("/Users/trinitx/.claude-accounts/1e37cada/");
+        assert_ne!(keychain_service(Some(slashed)), keychain_service(Some(dir)));
+    }
+
+    #[test]
+    fn a_keychain_item_parses_like_the_credentials_file() {
+        let raw = br#"{"claudeAiOauth":{"accessToken":"t","expiresAt":1},"mcpOAuth":{}}
+"#;
+        let creds = parse_credentials(raw).unwrap();
+        assert!(signed_in(&creds));
+        assert_eq!(creds["claudeAiOauth"]["expiresAt"], 1);
+        assert!(!signed_in(
+            &parse_credentials(br#"{"mcpOAuth":{}}"#).unwrap()
+        ));
+        assert!(parse_credentials(b"").is_none());
+        // Printed in hex by `security` (a non-ASCII byte): decoded.
+        let hex: String = r#"{"claudeAiOauth":{},"mcpOAuth":{"é":1}}"#
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(signed_in(&parse_credentials(hex.as_bytes()).unwrap()));
+        assert!(parse_credentials(b"7b2263").is_none());
+        assert!(parse_credentials(&[0xff, 0xfe]).is_none());
     }
 
     #[test]

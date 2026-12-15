@@ -35,6 +35,8 @@ use crate::popup::log_line;
 
 /// The pseudo-account of a chat on the credits: never in the registry.
 pub const ACCOUNT: &str = "api";
+/// The system's curl: `curl.exe` on Windows, `curl` elsewhere.
+pub const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
 /// Always this model on the credits, whatever the pane asked (never Fable).
 pub const MODEL: &str = "claude-opus-5-5";
 /// What Claude Code reads the key from.
@@ -361,7 +363,7 @@ fn split_status(out: &[u8]) -> Option<(u16, &[u8])> {
 }
 
 fn console_get(path: &str, cookie: &str) -> Result<(u16, Vec<u8>), String> {
-    let mut cmd = Command::new("curl.exe");
+    let mut cmd = Command::new(CURL);
     cmd.args(["-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

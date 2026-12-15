@@ -243,12 +243,12 @@ pub fn notify(pane: &str, kind: &str, self_woken: bool, project: &str, tab: &str
     std::thread::spawn(move || send_expo_push(&payload.to_string()));
 }
 
-/// Posts to Expo's push service through Windows' own curl: Arkadia has no
+/// Posts to Expo's push service through the system's curl: Arkadia has no
 /// HTTP client of its own, and one push a reply needs none.
 fn send_expo_push(json: &str) {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("curl.exe");
+    let mut cmd = Command::new(crate::credits::CURL);
     cmd.args([
         "-s",
         "--max-time",
@@ -269,7 +269,10 @@ fn send_expo_push(json: &str) {
         cmd.creation_flags(0x0800_0000);
     }
     let Ok(mut child) = cmd.spawn() else {
-        log_line("[phone] curl.exe missing: no push sent");
+        log_line(&format!(
+            "[phone] {} missing: no push sent",
+            crate::credits::CURL
+        ));
         return;
     };
     if let Some(mut stdin) = child.stdin.take() {

@@ -7,6 +7,7 @@
 
 import type { Tab } from "@/types";
 import { stateFromTitle } from "@/lib/agentState";
+import { isMacOS } from "@/lib/platform";
 import { CREDITS_COLOR, CREDITS_LABEL } from "@/lib/creditsAccount";
 import {
   ANTIGRAVITY_COLOR,
@@ -323,6 +324,18 @@ export function accountBlocks(blocked: BlockedUntil): BlockedUntil {
  */
 export function inRotation(account: Account): boolean {
   return account.rotation !== false;
+}
+
+/**
+ * Whether the automatic switch on a usage limit runs here: its setting, on
+ * pc1 only. The Mac never moves a session to another account by itself
+ * (Alexis's choice of 15/12/2026): its accounts are chosen by hand.
+ */
+export function autoSwitchRuns(
+  setting: boolean,
+  mac: boolean = isMacOS,
+): boolean {
+  return setting && !mac;
 }
 
 export type AutoSwitchPlan =

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   accountBlocks,
+  autoSwitchRuns,
   blockedFor,
   claudePanesToSwitch,
   currentLocal,
@@ -276,6 +277,14 @@ describe("planAutoSwitch", () => {
       kind: "switch",
       accountId: "b2",
     });
+  });
+});
+
+describe("autoSwitchRuns", () => {
+  it("follows the setting on pc1 and never runs on the Mac", () => {
+    expect(autoSwitchRuns(true, false)).toBe(true);
+    expect(autoSwitchRuns(false, false)).toBe(false);
+    expect(autoSwitchRuns(true, true)).toBe(false);
   });
 });
 

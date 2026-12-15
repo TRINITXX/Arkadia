@@ -35,6 +35,7 @@ import {
 import {
   MAIN_ACCOUNT_ID,
   accountBlocks,
+  autoSwitchRuns,
   claudeChatAccount,
   claudePanesToSwitch,
   formatReset,
@@ -2484,11 +2485,12 @@ export function App() {
   // ─── Automatic switch on a usage limit ─────────────────────────
 
   // Read from the event listener and the wait checker, which outlive renders.
-  const autoSwitchOnLimitRef = useRef(autoSwitchOnLimit);
+  // Off on the Mac whatever the setting: pc1 alone switches (`autoSwitchRuns`).
+  const autoSwitchOnLimitRef = useRef(autoSwitchRuns(autoSwitchOnLimit));
   const accountsStateRef = useRef(accounts.state);
   const paneStatesRef = useRef(effectivePaneStates);
   useEffect(() => {
-    autoSwitchOnLimitRef.current = autoSwitchOnLimit;
+    autoSwitchOnLimitRef.current = autoSwitchRuns(autoSwitchOnLimit);
     accountsStateRef.current = accounts.state;
     paneStatesRef.current = effectivePaneStates;
   }, [autoSwitchOnLimit, accounts.state, effectivePaneStates]);
