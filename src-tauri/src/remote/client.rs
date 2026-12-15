@@ -46,7 +46,13 @@ const BLANK: &str = "about:blank";
 /// all of pc1's (`set_scrollback_cap`: every live pane; the session index's
 /// `warm_session_index`, which writes it to disk, and
 /// `release_session_index`, which frees it under the brain's feet: the
-/// search loads it on its own, and its idle watchdog frees it).
+/// search loads it on its own, and its idle watchdog frees it). Two
+/// exceptions, as the desktop's « Comptes » menu does them:
+/// `credits_refresh` reads the Console in a hidden webview, a minute apart
+/// at most whoever asks (`credits::MIN_GAP_MS`), and `local_model_stop`
+/// stops only the local model's server Arkadia started. An account's login,
+/// add, removal and the Console's sign-in (`credits_console_login`) stay
+/// the desktop's: they open windows or run `claude` on pc1.
 ///
 /// A relayed `send_input` is a key at the PC (`FOLLOW.desktop_input`): the
 /// pane goes back to the PC and the iPhone stays quiet while the Mac is
@@ -93,9 +99,14 @@ pub const COMMANDS: &[&str] = &[
     "reminder_set_at",
     "reminder_set_repeat",
     "reminder_requeue",
-    // Accounts, credits, files.
+    // Accounts, credits, the local model's card, files. Choosing an account
+    // or renaming it goes through the brain's `action` (`setAccount`,
+    // `updateAccount`).
     "accounts_state",
     "credits_state",
+    "credits_refresh",
+    "local_model_state",
+    "local_model_stop",
     "list_recent_files",
 ];
 
@@ -827,6 +838,10 @@ mod tests {
         let args = json!({"sessionId": "a"});
         assert_eq!(check_invoke("send_input", &args, None, 1), Ok(args));
         assert!(check_invoke("read_image_bytes", &json!({}), None, 1).is_ok());
+        // The « Comptes » menu of the Mac page: its credits and local model.
+        for cmd in ["credits_refresh", "local_model_state", "local_model_stop"] {
+            assert!(check_invoke(cmd, &json!({}), None, 1).is_ok(), "{cmd}");
+        }
         for refused in [
             "spawn_terminal",
             "close_terminal",
@@ -837,6 +852,13 @@ mod tests {
             "remote_reply",
             "plugin:shell|open",
             "reminder_unclaim",
+            // The « Comptes » menu's own: windows, `claude`, the registry.
+            "credits_console_login",
+            "account_add",
+            "account_report_usage",
+            "account_remove",
+            "account_set_current",
+            "account_update",
             // All of pc1's: every live pane, the brain's session index.
             "set_scrollback_cap",
             "warm_session_index",

@@ -15,7 +15,12 @@ import {
   type AccountsState,
 } from "@/lib/accounts";
 import { useModelQuota } from "@/lib/accountQuota";
-import { refreshCredits, showsCreditsCard, useCredits } from "@/lib/credits";
+import {
+  openConsoleLogin,
+  refreshCredits,
+  showsCreditsCard,
+  useCredits,
+} from "@/lib/credits";
 import { AntigravityCard } from "./antigravity-card";
 import { CreditsCard } from "./credits-card";
 import { LocalModelCard } from "./local-model-card";
@@ -23,13 +28,18 @@ import { LocalModelCard } from "./local-model-card";
 interface AccountsPanelProps {
   state: AccountsState;
   onSelect: (id: string) => void;
-  onAdd: () => void;
-  onLogin: (id: string) => void;
+  /**
+   * Absent: no « + », no « Se connecter » (nor the Console's sign-in), no
+   * « Rotation automatique », no « Retirer » (the Mac page: they open
+   * windows or run `claude` on pc1, or are pc1's own).
+   */
+  onAdd?: () => void;
+  onLogin?: (id: string) => void;
   onRename: (id: string, label: string) => void;
   onRecolor: (id: string, color: string) => void;
   /** Its « Rotation automatique » toggle (`inRotation`). */
-  onRotation: (id: string, rotation: boolean) => void;
-  onRemove: (id: string) => void;
+  onRotation?: (id: string, rotation: boolean) => void;
+  onRemove?: (id: string) => void;
   /** Open panes per account id: an account in use cannot be removed. */
   openPanesByAccount: Record<string, number>;
 }
@@ -137,20 +147,22 @@ export function AccountsPanel({
           >
             <div className="mb-0.5 flex items-center gap-1 px-1.5 text-[10px] uppercase tracking-wide text-zinc-500">
               <span className="flex-1">Comptes</span>
-              <button
-                type="button"
-                onClick={onAdd}
-                disabled={state.accounts.length >= state.max}
-                className="ml-0.5 flex size-4 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 disabled:hover:bg-transparent"
-                title={
-                  state.accounts.length >= state.max
-                    ? `${state.max} comptes au maximum`
-                    : "Ajouter un compte Claude"
-                }
-                aria-label="Ajouter un compte"
-              >
-                <Plus size={12} />
-              </button>
+              {onAdd && (
+                <button
+                  type="button"
+                  onClick={onAdd}
+                  disabled={state.accounts.length >= state.max}
+                  className="ml-0.5 flex size-4 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 disabled:hover:bg-transparent"
+                  title={
+                    state.accounts.length >= state.max
+                      ? `${state.max} comptes au maximum`
+                      : "Ajouter un compte Claude"
+                  }
+                  aria-label="Ajouter un compte"
+                >
+                  <Plus size={12} />
+                </button>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               {state.accounts.map((account) => (
@@ -159,6 +171,7 @@ export function AccountsPanel({
                   account={account}
                   current={account.id === state.current}
                   renaming={renamingId === account.id}
+                  canLogin={onLogin !== undefined}
                   now={now}
                   onSelect={() => {
                     onSelect(account.id);
@@ -172,7 +185,11 @@ export function AccountsPanel({
                 />
               ))}
               {showsCreditsCard(credits) && (
-                <CreditsCard credits={credits} now={now} />
+                <CreditsCard
+                  credits={credits}
+                  now={now}
+                  onConsoleLogin={onLogin && openConsoleLogin}
+                />
               )}
               {state.local && (
                 <LocalModelCard
@@ -204,11 +221,11 @@ export function AccountsPanel({
           x={menu.x}
           y={menu.y}
           onClose={() => setMenu(null)}
-          onLogin={() => onLogin(menu.account.id)}
+          onLogin={onLogin && (() => onLogin(menu.account.id))}
           onRename={() => setRenamingId(menu.account.id)}
           onRecolor={(color) => onRecolor(menu.account.id, color)}
-          onRotation={(on) => onRotation(menu.account.id, on)}
-          onRemove={() => onRemove(menu.account.id)}
+          onRotation={onRotation && ((on) => onRotation(menu.account.id, on))}
+          onRemove={onRemove && (() => onRemove(menu.account.id))}
           openPanes={openPanesByAccount[menu.account.id] ?? 0}
         />
       )}
@@ -220,6 +237,8 @@ interface AccountRowProps {
   account: Account;
   current: boolean;
   renaming: boolean;
+  /** Its menu offers « Se connecter ». */
+  canLogin: boolean;
   /** Unix ms the countdowns read from. */
   now: number;
   onSelect: () => void;
@@ -232,6 +251,7 @@ function AccountRow({
   account,
   current,
   renaming,
+  canLogin,
   now,
   onSelect,
   onContextMenu,
@@ -312,7 +332,9 @@ function AccountRow({
         </div>
       ) : (
         <div className="mt-1 text-[10.5px] text-zinc-500">
-          Non connecté · clic droit pour se connecter
+          {canLogin
+            ? "Non connecté · clic droit pour se connecter"
+            : "Non connecté · connexion depuis le PC"}
         </div>
       )}
     </div>
@@ -403,11 +425,11 @@ interface AccountMenuProps {
   x: number;
   y: number;
   onClose: () => void;
-  onLogin: () => void;
+  onLogin?: () => void;
   onRename: () => void;
   onRecolor: (color: string) => void;
-  onRotation: (on: boolean) => void;
-  onRemove: () => void;
+  onRotation?: (on: boolean) => void;
+  onRemove?: () => void;
   openPanes: number;
 }
 
@@ -469,7 +491,8 @@ function AccountMenu({
         left: Math.min(x, window.innerWidth - 200),
       }}
     >
-      {item(account.loggedIn ? "Se reconnecter" : "Se connecter", onLogin)}
+      {onLogin &&
+        item(account.loggedIn ? "Se reconnecter" : "Se connecter", onLogin)}
       {item("Renommer", onRename)}
       <div className="flex items-center gap-1.5 px-3 py-1.5">
         {ACCOUNT_COLORS.map((c) => (
@@ -492,31 +515,33 @@ function AccountMenu({
         ))}
       </div>
       {/* Stays open on a click: the switch shows the new state. */}
-      <button
-        type="button"
-        role="switch"
-        aria-checked={rotation}
-        onClick={() => {
-          setRotation(!rotation);
-          onRotation(!rotation);
-        }}
-        title="Allumé : un chat ou un terminal dont le compte atteint sa limite peut basculer sur celui-ci. Éteint : jamais choisi par la bascule automatique."
-        className="flex w-full items-center gap-3 px-3 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800"
-      >
-        <span className="flex-1">Rotation automatique</span>
-        <span
-          className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
-            rotation ? "bg-emerald-500" : "bg-zinc-700"
-          }`}
+      {onRotation && (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={rotation}
+          onClick={() => {
+            setRotation(!rotation);
+            onRotation(!rotation);
+          }}
+          title="Allumé : un chat ou un terminal dont le compte atteint sa limite peut basculer sur celui-ci. Éteint : jamais choisi par la bascule automatique."
+          className="flex w-full items-center gap-3 px-3 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800"
         >
+          <span className="flex-1">Rotation automatique</span>
           <span
-            className={`absolute top-0.5 size-3 rounded-full bg-white transition-[left] ${
-              rotation ? "left-[14px]" : "left-0.5"
+            className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
+              rotation ? "bg-emerald-500" : "bg-zinc-700"
             }`}
-          />
-        </span>
-      </button>
-      {account.id !== MAIN_ACCOUNT_ID && (
+          >
+            <span
+              className={`absolute top-0.5 size-3 rounded-full bg-white transition-[left] ${
+                rotation ? "left-[14px]" : "left-0.5"
+              }`}
+            />
+          </span>
+        </button>
+      )}
+      {onRemove && account.id !== MAIN_ACCOUNT_ID && (
         <>
           <div className="my-1 border-t border-zinc-800" />
           {openPanes > 0 ? (

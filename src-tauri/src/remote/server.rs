@@ -943,6 +943,11 @@ mod tests {
             msg(r#"{"t":"invoke","id":4,"cmd":"reminder_set_at","args":{"id":"r"}}"#),
             msg(r#"{"t":"invoke","id":5,"cmd":"reminder_set_repeat","args":{"id":"r"}}"#),
             msg(r#"{"t":"invoke","id":6,"cmd":"reminder_requeue","args":{"doneId":"r"}}"#),
+            // So do its accounts' credits and local model.
+            msg(r#"{"t":"invoke","id":7,"cmd":"credits_refresh"}"#),
+            msg(r#"{"t":"invoke","id":8,"cmd":"local_model_state"}"#),
+            msg(r#"{"t":"invoke","id":9,"cmd":"local_model_stop"}"#),
+            msg(r#"{"t":"listen","event":"local-model-state"}"#),
             msg(r#"{"t":"listen","event":"terminal-render"}"#),
             msg(r#"{"t":"unlisten","event":"terminal-render"}"#),
         ];

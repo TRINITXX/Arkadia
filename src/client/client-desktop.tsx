@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { AccountsPanel } from "@/components/AccountsPanel";
 import { FloatingPromptBar } from "@/components/PromptBar";
 import { RemindersButton } from "@/components/RemindersButton";
 import { Sidepanel } from "@/components/Sidepanel";
@@ -10,6 +11,7 @@ import { ClientPaneTree } from "@/client/client-pane-tree";
 import { toolbarButtonsOf } from "@/client/clientActions";
 import type { ClientLink, ClientStatus } from "@/client/clientLink";
 import { sidebarFromSnapshot } from "@/client/clientSidebar";
+import { useClientAccounts } from "@/client/useClientAccounts";
 import { useClientActions } from "@/client/useClientActions";
 import { useClientReminders } from "@/client/useClientReminders";
 import { useClientSelection } from "@/client/useClientSelection";
@@ -22,6 +24,8 @@ import { useReclaimSize } from "@/lib/useReclaimSize";
 // real components call them, nothing happens.
 function noop() {}
 const NO_HIDDEN_TABS: ReadonlySet<string> = new Set();
+/** Only « Retirer » reads it, and the Mac page has none. */
+const NO_OPEN_PANES: Record<string, number> = {};
 
 /**
  * The desktop's layout on pc1's snapshot: its real sidebar, tab bar and
@@ -43,6 +47,7 @@ export function ClientDesktop({
   const actions = useClientActions(link, sidebar, selection);
   const sessions = useClientSessions(link, snapshot, selection, actions.say);
   const reminders = useClientReminders(link, selection, sessions, actions.say);
+  const accounts = useClientAccounts(link, actions.say);
   const toolbar = useMemo(
     () => toolbarButtonsOf(snapshot.toolbar),
     [snapshot.toolbar],
@@ -112,7 +117,17 @@ export function ClientDesktop({
         activeProjectIds={sidebar.activeProjectIds}
         hiddenTabIds={NO_HIDDEN_TABS}
         accountMarks={sidebar.accountMarks}
-        accountsPanel={null}
+        accountsPanel={
+          accounts.state && (
+            <AccountsPanel
+              state={accounts.state}
+              onSelect={accounts.onSelect}
+              onRename={accounts.onRename}
+              onRecolor={accounts.onRecolor}
+              openPanesByAccount={NO_OPEN_PANES}
+            />
+          )
+        }
         remindersPanel={
           <RemindersButton projects={sidebar.projects} {...reminders} />
         }

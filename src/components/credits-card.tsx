@@ -5,7 +5,6 @@ import {
   creditsLines,
   dollars,
   expiryShort,
-  openConsoleLogin,
   trancheName,
   type CreditsState,
 } from "@/lib/credits";
@@ -23,10 +22,13 @@ const LOGIN_HINT =
 export function CreditsCard({
   credits,
   now,
+  onConsoleLogin,
 }: {
   credits: CreditsState;
   /** Unix ms the expiries read from. */
   now: number;
+  /** Absent: no sign-in button (the Mac page: it opens a window on pc1). */
+  onConsoleLogin?: () => void;
 }) {
   const connected = credits.console === "connected";
   return (
@@ -91,17 +93,20 @@ export function CreditsCard({
             {credits.console === "disconnected"
               ? "Console déconnectée"
               : "Console pas encore connectée"}
+            {!onConsoleLogin && " · connexion depuis le PC"}
           </span>
-          <button
-            type="button"
-            title={LOGIN_HINT}
-            onClick={openConsoleLogin}
-            className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-800"
-          >
-            {credits.console === "disconnected"
-              ? "Se reconnecter à la Console"
-              : "Se connecter à la Console"}
-          </button>
+          {onConsoleLogin && (
+            <button
+              type="button"
+              title={LOGIN_HINT}
+              onClick={onConsoleLogin}
+              className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-800"
+            >
+              {credits.console === "disconnected"
+                ? "Se reconnecter à la Console"
+                : "Se connecter à la Console"}
+            </button>
+          )}
         </div>
       )}
     </div>
