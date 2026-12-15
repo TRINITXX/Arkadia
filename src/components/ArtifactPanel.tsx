@@ -16,6 +16,7 @@ import {
   isSimulator,
   opencliText,
   simulatorPanelWidth,
+  simulatorUrl,
   type ArtifactItem,
 } from "@/lib/artifactTabs";
 import { openUrl } from "@/lib/bridge";
@@ -68,6 +69,10 @@ export interface ChromeShown {
  *  for the app's lifetime). */
 const shownNonce = new Map<string, number>();
 
+/** The address each simulator window was last shown on: another device
+ *  named since reloads it on that one. */
+const shownSimulator = new Map<string, string>();
+
 interface ArtifactPanelProps {
   /** The artifacts of the active Arkadia tab, one tab of the panel each. */
   items: ArtifactItem[];
@@ -117,6 +122,8 @@ export function ArtifactPanel({
   const hidden = useAnyOverlayOpen();
   const active = items.find((i) => i.key === activeKey) ?? items[0];
   const simulator = useSimulatorReady(isSimulator(active), simulatorAttempt);
+  // serve-sim's page on the device the tab shows.
+  const simulatorPage = simulatorUrl(SIMULATOR_URL, active?.udid);
   // The simulator on screen: the panel narrows to the device, the width
   // dragged for the others stays theirs.
   const fixedWidth = isSimulator(active)
@@ -173,13 +180,17 @@ export function ArtifactPanel({
         void invoke("artifact_view_hide_all").catch(() => {});
         return;
       }
-      // The reload button: the stream starts over.
-      const reload = simulatorReload.current;
+      // The reload button, or another device: the stream starts over.
+      const last = shownSimulator.get(active.key);
+      shownSimulator.set(active.key, simulatorPage);
+      const reload =
+        simulatorReload.current ||
+        (last !== undefined && last !== simulatorPage);
       simulatorReload.current = false;
       let current = true;
       invoke("artifact_view_show", {
         key: active.key,
-        url: SIMULATOR_URL,
+        url: simulatorPage,
         account: "",
         bounds: bodyBounds(el),
         reload,
@@ -249,9 +260,10 @@ export function ArtifactPanel({
       .then(() => placeWebview(el))
       .catch((e) => setError(String(e)));
     // Keyed on the artifact and its nonce only: a title change is no reload.
-    // The simulator also waits on serve-sim and its reload button.
+    // The simulator also waits on serve-sim and its reload button, and
+    // follows its device.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeItemKey, activeNonce, simulator, simulatorAttempt]);
+  }, [activeItemKey, activeNonce, simulator, simulatorAttempt, simulatorPage]);
 
   // The panel leaves the screen with its tab: the pages hide and stay as
   // they are, for when the tab comes back.
@@ -382,7 +394,7 @@ export function ArtifactPanel({
               </button>
               <button
                 type="button"
-                onClick={() => void openUrl(SIMULATOR_URL).catch(() => {})}
+                onClick={() => void openUrl(simulatorPage).catch(() => {})}
                 className={iconButton}
                 title="Ouvrir dans le navigateur"
                 aria-label="Ouvrir le simulateur dans le navigateur"

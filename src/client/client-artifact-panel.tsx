@@ -4,14 +4,19 @@ import { ArtifactTabRow } from "@/components/artifact-tab-row";
 import { ClientSimulatorFrame } from "@/client/client-simulator-frame";
 import type { ClientArtifactsApi } from "@/client/useClientArtifacts";
 import { usePanelWidth } from "@/client/usePanelWidth";
-import { SIMULATOR_URL, simulatorPanelWidth } from "@/lib/artifactTabs";
+import {
+  SIMULATOR_URL,
+  simulatorPanelWidth,
+  simulatorUrl,
+} from "@/lib/artifactTabs";
 import { openUrl } from "@/lib/bridge";
 
 const iconButton =
   "flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100";
 
-function openSimulator(): void {
-  void openUrl(SIMULATOR_URL).catch(() => {});
+/** serve-sim's own page on the Mac, on device `udid` (else its own). */
+function openSimulator(udid: string | undefined): void {
+  void openUrl(simulatorUrl(SIMULATOR_URL, udid)).catch(() => {});
 }
 
 /**
@@ -29,8 +34,12 @@ export function ClientArtifactPanel({
   const { items, active, select, openPage, close, closePanel } = artifacts;
   const { width, onResizeStart } = usePanelWidth();
   const [simulatorAttempt, setSimulatorAttempt] = useState(0);
-  const hasSimulator = items.some((i) => i.kind === "simulator");
   const showsSimulator = active?.kind === "simulator";
+  // The simulator on screen, else the panel's first, kept loaded.
+  const simulator = showsSimulator
+    ? active
+    : items.find((i) => i.kind === "simulator");
+  const simulatorUdid = simulator?.udid;
   // As on pc1 (`ArtifactPanel`): narrowed to the device while it shows.
   const fixedWidth = showsSimulator
     ? simulatorPanelWidth(active?.title ?? null)
@@ -74,7 +83,7 @@ export function ClientArtifactPanel({
               </button>
               <button
                 type="button"
-                onClick={openSimulator}
+                onClick={() => openSimulator(simulatorUdid)}
                 className={iconButton}
                 title="Ouvrir dans le navigateur"
                 aria-label="Ouvrir le simulateur dans le navigateur"
@@ -105,12 +114,13 @@ export function ClientArtifactPanel({
           </button>
         </div>
         <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center text-xs text-zinc-500">
-          {hasSimulator && (
+          {simulator && (
             // Hidden, not unmounted, behind another tab: the stream goes on.
             <div className={showsSimulator ? "absolute inset-0" : "hidden"}>
               <ClientSimulatorFrame
                 attempt={simulatorAttempt}
-                onOpen={openSimulator}
+                udid={simulatorUdid}
+                onOpen={() => openSimulator(simulatorUdid)}
               />
             </div>
           )}

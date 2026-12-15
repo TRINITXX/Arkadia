@@ -18,6 +18,7 @@ import {
   isOpenCli,
   isPage,
   isSimulator,
+  isUdid,
   type ArtifactItem,
   type ArtifactsByTab,
 } from "@/lib/artifactTabs";
@@ -144,6 +145,9 @@ export interface RemoteArtifact {
   title: string | null;
   /** A page's link; absent on the other kinds. */
   url?: string;
+  /** The simulator's device (a UDID) once a command named one; absent,
+   *  serve-sim's own. Optional: the iPhone app reads none of it. */
+  udid?: string;
 }
 
 /** A tab's artifact panel, open on the desktop. */
@@ -282,6 +286,7 @@ function remoteArtifact(item: ArtifactItem): RemoteArtifact {
     kind,
     title: item.title,
     ...(kind === "page" ? { url: item.url } : {}),
+    ...(kind === "simulator" && isUdid(item.udid) ? { udid: item.udid } : {}),
   };
 }
 

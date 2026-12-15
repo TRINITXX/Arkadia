@@ -5,15 +5,22 @@
 // watch the simulator's screen over the WebSocket, tap it, call serve-sim's
 // API (host actions are open to loopback clients, and every client of the
 // relay is loopback to serve-sim). Only serve-sim's own page may talk to it.
-// Another site may only load that page (the Mac page frames it), never call
-// anything, and only the Mac page may frame it (`frame-ancestors`: a site
-// framing it unseen would turn the user's clicks into taps). Browsers say
+// Another site may only load that page (the Mac page frames it), on one
+// device at most (`?device=<UDID>`), never call anything, and only the Mac
+// page may frame it (`frame-ancestors`: a site framing it unseen would turn
+// the user's clicks into taps). Browsers say
 // where a request comes from (`Sec-Fetch-Site`, `Origin`; Safari since 16.4,
 // the Mac runs macOS 27); a client that says nothing is no browser page
 // (curl, a script on the Mac), and could reach serve-sim on its own port.
 
 /** The only page that may frame serve-sim's: pc1's Mac page. */
 export const FRAME_ANCESTORS = "frame-ancestors 'self' https://pc1.tailc880c9.ts.net";
+
+/** serve-sim's page another site may load: the bare page, or the page on
+ *  one simulator (`?device=` and its UDID, 8-4-4-4-12 hexadecimal digits),
+ *  nothing more in the address. */
+const FRAMED_PAGE =
+  /^\/(?:\?device=[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})?$/;
 
 /** Hop-by-hop headers: they describe one connection, never passed on. */
 const HOP_BY_HOP = new Set([
@@ -68,8 +75,8 @@ export function allowed({ method, url, headers }, upgrade, port) {
   if (site === 'same-origin' || site === 'none') return true;
   if (site !== undefined) {
     // Another site (or another name of the loopback): loading serve-sim's
-    // bare page, nothing else, not even its page with a query.
-    return headers['sec-fetch-mode'] === 'navigate' && method === 'GET' && url === '/';
+    // page, bare or on one device, nothing else, no other query.
+    return headers['sec-fetch-mode'] === 'navigate' && method === 'GET' && FRAMED_PAGE.test(url);
   }
   // No Fetch Metadata: no browser page, or one that names its origin.
   return origin === undefined || self.has(origin);

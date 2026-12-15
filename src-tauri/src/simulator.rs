@@ -1,9 +1,14 @@
-//! The Mac's iOS simulator as serve-sim serves it on `localhost:3200`, through
-//! the tunnel `~/.claude/hooks/simulator-panel.mjs` keeps up. The last iPhone
-//! tab of the panel closed, nobody watches it: the device serve-sim shows
-//! shuts down (serve-sim's own `/grid/api/shutdown`), and serve-sim, started
-//! with `--exit-on-simulator-shutdown`, exits with it. The next Claude command
-//! on the simulator starts both again (the hook), the device included.
+//! The Mac's iOS simulators as serve-sim serves them on `localhost:3200`,
+//! through the tunnel `~/.claude/hooks/simulator-panel.mjs` keeps up. The
+//! last iPhone tab of the panel closed, nobody watches them: every simulator
+//! serve-sim lists as booted shuts down (serve-sim's own
+//! `/grid/api/shutdown`), all asked at once. serve-sim, started with
+//! `--exit-on-simulator-shutdown <its device>`, watches that one only and
+//! exits a few seconds after it is off: a request sent one after the other
+//! could find it gone, and `/api` names the device of its first state file,
+//! not surely the one it watches. The next Claude command on the simulator
+//! starts serve-sim again (the hook), its device included, and the device
+//! the command names.
 
 use std::time::Duration;
 
@@ -15,22 +20,44 @@ const SERVE_SIM: &str = "http://localhost:3200";
 /// `xcrun simctl shutdown` takes up to 30 s behind serve-sim's answer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(40);
 
-/// The device serve-sim shows, from its `/api` answer: a simulator's UDID
-/// (8-4-4-4-12 hexadecimal digits), else nothing, never any other text.
-fn served_device(api: &Value) -> Option<&str> {
-    let udid = api.get("device")?.as_str()?;
+/// A simulator's UDID: 8-4-4-4-12 hexadecimal digits, nothing else.
+pub(crate) fn is_udid(udid: &str) -> bool {
     let groups: Vec<&str> = udid.split('-').collect();
     let shape = [8, 4, 4, 4, 12];
-    let valid = groups.len() == shape.len()
+    groups.len() == shape.len()
         && groups
             .iter()
             .zip(shape)
-            .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()));
-    valid.then_some(udid)
+            .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Shuts down the simulator serve-sim shows. Nothing listening (no tunnel,
-/// serve-sim already gone) is no error: there is nothing left to stop.
+/// The device serve-sim shows, from its `/api` answer: a simulator's UDID,
+/// else nothing, never any other text.
+fn served_device(api: &Value) -> Option<&str> {
+    api.get("device")?.as_str().filter(|udid| is_udid(udid))
+}
+
+/// What to shut down: every simulator serve-sim's `/grid/api` lists as
+/// booted, and the one it serves (`/api`) even when the grid says nothing.
+fn shutdown_targets(grid: Option<&Value>, served: Option<&str>) -> Vec<String> {
+    let mut order: Vec<String> = grid
+        .and_then(|g| g.get("devices")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get("state").and_then(Value::as_str) == Some("Booted"))
+        .filter_map(|d| d.get("device")?.as_str())
+        .filter(|udid| is_udid(udid) && Some(*udid) != served)
+        .map(str::to_string)
+        .collect();
+    order.dedup();
+    order.extend(served.map(str::to_string));
+    order
+}
+
+/// Shuts down every simulator serve-sim has booted, all at once: each
+/// request starts its `simctl shutdown` on arrival, before serve-sim exits.
+/// Nothing listening (no tunnel, serve-sim already gone) is no error: there
+/// is nothing left to stop. One refusal does not keep the others on.
 #[tauri::command]
 pub async fn simulator_shutdown() -> Result<(), String> {
     let client = reqwest::Client::builder()
@@ -38,26 +65,29 @@ pub async fn simulator_shutdown() -> Result<(), String> {
         .no_proxy()
         .build()
         .map_err(|e| e.to_string())?;
-    let Ok(answer) = client
-        .get(format!("{SERVE_SIM}/api"))
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-    else {
-        return Ok(());
+    let read = |path: &str| {
+        let request = client
+            .get(format!("{SERVE_SIM}{path}"))
+            .timeout(Duration::from_secs(3));
+        async move { request.send().await.ok()?.json::<Value>().await.ok() }
     };
-    let api: Value = answer.json().await.map_err(|e| e.to_string())?;
-    let udid = served_device(&api).ok_or("serve-sim names no simulator")?;
-    let done = client
-        .post(format!("{SERVE_SIM}/grid/api/shutdown"))
-        .json(&serde_json::json!({ "udid": udid }))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !done.status().is_success() {
-        return Err(format!("serve-sim refused: {}", done.status()));
-    }
-    Ok(())
+    let api = read("/api").await;
+    let grid = read("/grid/api").await;
+    let targets = shutdown_targets(grid.as_ref(), api.as_ref().and_then(served_device));
+    let shutdowns = targets.into_iter().map(|udid| {
+        let request = client
+            .post(format!("{SERVE_SIM}/grid/api/shutdown"))
+            .json(&serde_json::json!({ "udid": udid }));
+        async move {
+            match request.send().await {
+                Ok(answer) if answer.status().is_success() => None,
+                Ok(answer) => Some(format!("serve-sim refused {udid}: {}", answer.status())),
+                Err(e) => Some(e.to_string()),
+            }
+        }
+    });
+    let failures = futures_util::future::join_all(shutdowns).await;
+    failures.into_iter().flatten().next().map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -83,5 +113,27 @@ mod tests {
         );
         assert_eq!(served_device(&json!({ "device": 3 })), None);
         assert_eq!(served_device(&json!({})), None);
+    }
+
+    #[test]
+    fn every_booted_simulator_shuts_down() {
+        let served = "CC3B0AA0-BA77-45C3-A4F8-208836CF0216";
+        let duo = "79BD3AD2-9911-4935-B7F0-61DCD4D1C1DF";
+        let ipad = "C2DDE787-C23E-432A-9FB0-F52119B02E68";
+        let grid = json!({ "devices": [
+            { "device": served, "state": "Booted" },
+            { "device": duo, "state": "Booted" },
+            { "device": ipad, "state": "Shutdown" },
+            { "device": "not-a-udid; rm -rf /", "state": "Booted" },
+            { "device": 7, "state": "Booted" },
+        ]});
+        assert_eq!(
+            shutdown_targets(Some(&grid), Some(served)),
+            vec![duo, served]
+        );
+        // No grid (an older serve-sim): the served device still goes.
+        assert_eq!(shutdown_targets(None, Some(served)), vec![served]);
+        assert_eq!(shutdown_targets(Some(&grid), None), vec![served, duo]);
+        assert!(shutdown_targets(Some(&json!({ "devices": "x" })), None).is_empty());
     }
 }

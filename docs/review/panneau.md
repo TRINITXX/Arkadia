@@ -13,4 +13,4 @@ Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/s
 
 - Fermer un artefact (son onglet, le X du panneau, « ouvrir dans le navigateur ») le garde chargé et caché, son de la page compris : choix d'Alexis du 21/10/2026, pour un retour instantané.
 - Le panneau d'artefacts est une fenêtre séparée posée sur le panneau React, et non une vue enfant : voulu, voir « Fonctions `unstable` ».
-- Le dernier onglet « iPhone » fermé éteint le simulateur (`simulator.rs`), même si un `tauri dev` le montre encore. serve-sim quitte quelques secondes après : une commande lancée entre-temps ne le relance pas, la suivante (20 s plus tard) oui. Choix d'Alexis du 15/12/2026.
+- Le dernier onglet « iPhone » fermé éteint chaque simulateur que serve-sim liste allumé, tous à la fois (`simulator.rs`), même si un `tauri dev` le montre encore. serve-sim quitte quelques secondes après : une commande lancée entre-temps ne le relance pas, la suivante (20 s plus tard) oui. Choix d'Alexis du 15/12/2026.

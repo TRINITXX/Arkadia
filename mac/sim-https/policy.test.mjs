@@ -38,9 +38,33 @@ test('a client that is no page (curl, a script on the Mac) passes', () => {
   assert.ok(allowed(req({}, '/helper/x/ws'), true, PORT));
 });
 
-test("another site gets serve-sim's bare page at most", () => {
+test("another site gets serve-sim's page at most, on one device by its UDID", () => {
   const nav = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' };
-  assert.ok(!allowed(req(nav, '/?device=x'), false, PORT));
+  const duo = '79BD3AD2-9911-4935-B7F0-61DCD4D1C1DF';
+  assert.ok(allowed(req(nav, `/?device=${duo}`), false, PORT));
+  assert.ok(allowed(req(nav, `/?device=${duo.toLowerCase()}`), false, PORT));
+  for (const url of [
+    '/?device=x',
+    '/?device=',
+    `/?device=${duo}&exec=1`,
+    `/?device=${duo}#x`,
+    `/?device=${duo}%0A`,
+    `/?device=${duo}0`,
+    `/?device=${duo.slice(1)}`,
+    `/?device=${duo.replace(/-/g, '')}`,
+    `/?device=${duo.replace('7', 'G')}`,
+    `/?x=1&device=${duo}`,
+    `/?Device=${duo}`,
+    `//?device=${duo}`,
+    `/grid?device=${duo}`,
+    `/api?device=${duo}`,
+  ]) {
+    assert.ok(!allowed(req(nav, url), false, PORT), url);
+  }
+  assert.ok(!allowed(req(nav, `/?device=${duo}`, 'POST'), false, PORT));
+  // A probe or a call on that page stays refused.
+  const call = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' };
+  assert.ok(!allowed(req(call, `/?device=${duo}`), false, PORT));
   assert.ok(!allowed(req(nav, '/', 'HEAD'), false, PORT));
   const sameSite = { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'cors', origin: 'https://localhost:8443' };
   assert.ok(!allowed(req(sameSite, '/api/diagnostics'), false, PORT));

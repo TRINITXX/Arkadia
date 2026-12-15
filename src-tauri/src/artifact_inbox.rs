@@ -12,8 +12,9 @@
 //!
 //! The same folder carries the iPhone tab's requests: the `simulator-panel`
 //! Claude Code hook (`~/.claude/hooks/simulator-panel.mjs`) drops
-//! `{"paneId", "simulator": true, "device"}` before a command that drives the
-//! Mac's iOS simulator, and the pane's tab shows the simulator (serve-sim).
+//! `{"paneId", "simulator": true, "device", "udid"}` before a command that
+//! drives the Mac's iOS simulator, and the pane's tab shows the simulator
+//! (serve-sim), the one `udid` names when the command names one.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -45,6 +46,10 @@ struct SimulatorRequest {
     /// The device's name ("iPhone 17 Pro Max"), the tab's label.
     #[serde(default)]
     device: Option<String>,
+    /// The device the command names (its UDID): the tab shows that one.
+    /// Absent, the tab keeps the device it shows, else serve-sim's own.
+    #[serde(default)]
+    udid: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -74,6 +79,13 @@ fn clean_device(device: Option<String>) -> Option<String> {
                 .to_string()
         })
         .filter(|d| !d.is_empty())
+}
+
+/// A UDID goes into the simulator's address (`?device=`): a simulator's
+/// UDID in capitals, or nothing.
+fn clean_udid(udid: Option<String>) -> Option<String> {
+    udid.filter(|u| crate::simulator::is_udid(u))
+        .map(|u| u.to_ascii_uppercase())
 }
 
 fn inbox_dir() -> PathBuf {
@@ -251,6 +263,7 @@ fn take_request(path: &Path, owns: impl Fn(&str) -> bool) -> Option<InboxRequest
     let parsed = match serde_json::from_str::<SimulatorRequest>(raw) {
         Ok(r) if r.simulator => Some(InboxRequest::Simulator(SimulatorRequest {
             device: clean_device(r.device),
+            udid: clean_udid(r.udid),
             ..r
         })),
         _ => serde_json::from_str::<OpenRequest>(raw)
@@ -349,6 +362,7 @@ mod tests {
                 pane_id: "pane-1".into(),
                 simulator: true,
                 device: Some("iPhone 17 Pro Max".into()),
+                udid: None,
             }))
         );
         // Another instance's pane: left for it.
@@ -358,6 +372,34 @@ mod tests {
         assert!(!dir.join("c.json").exists());
         assert_eq!(clean_device(Some("   ".into())), None);
         assert_eq!(clean_device(Some("x".repeat(100))).map(|d| d.len()), Some(64));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simulator_request_names_its_device_by_udid_only() {
+        let dir =
+            std::env::temp_dir().join(format!("arkadia-sim-udid-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).unwrap();
+        write(
+            "duo.json",
+            r#"{"paneId":"pane-1","simulator":true,"device":"iPhone Duo","udid":"79bd3ad2-9911-4935-b7f0-61dcd4d1c1df"}"#,
+        );
+        // Anything but a UDID never reaches the simulator's address.
+        write(
+            "bad.json",
+            r#"{"paneId":"pane-1","simulator":true,"udid":"79BD3AD2-9911-4935-B7F0-61DCD4D1C1DF&x=1"}"#,
+        );
+        let take = |name: &str| take_request(&dir.join(name), |p: &str| p == "pane-1");
+        let udid = |r: Option<InboxRequest>| match r {
+            Some(InboxRequest::Simulator(r)) => r.udid,
+            other => panic!("not a simulator request: {other:?}"),
+        };
+        assert_eq!(
+            udid(take("duo.json")).as_deref(),
+            Some("79BD3AD2-9911-4935-B7F0-61DCD4D1C1DF")
+        );
+        assert_eq!(udid(take("bad.json")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

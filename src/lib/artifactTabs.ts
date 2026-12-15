@@ -34,6 +34,9 @@ export interface ArtifactItem {
   kind?: "chrome" | "opencli" | "simulator";
   /** The pane whose Chrome window this is. */
   paneId?: string;
+  /** The simulator's device (its UDID) once a command named one; absent,
+   *  the device serve-sim serves. */
+  udid?: string;
   /** Said above the window: Claude may browse in another window. */
   note?: string | null;
   /** The pane whose Claude published the page, else the one it was opened
@@ -91,6 +94,20 @@ export const SIMULATOR_URL = "http://localhost:3200";
  *  (`mac/sim-https/`). */
 export const CLIENT_SIMULATOR_URL = "https://localhost:3201";
 
+const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
+
+/** A simulator's UDID (8-4-4-4-12 hexadecimal digits), nothing else. */
+export function isUdid(value: unknown): value is string {
+  return typeof value === "string" && UDID.test(value);
+}
+
+/** serve-sim's page at `base` showing device `udid` (`?device=`, the only
+ *  query the Mac's relay lets another site load), else the device it
+ *  serves. Anything but a UDID is ignored. */
+export function simulatorUrl(base: string, udid: string | undefined): string {
+  return isUdid(udid) ? `${base}/?device=${udid.toUpperCase()}` : base;
+}
+
 /** The key of pane `paneId`'s simulator item. */
 export function simulatorKey(paneId: string): string {
   return `simulator:${paneId}`;
@@ -102,8 +119,10 @@ export const SIMULATOR_LABEL = "iPhone";
 /** The panel's width while it shows the simulator: the narrowest at which
  *  serve-sim's page keeps the device at its full size (it shrinks it
  *  below), plus the 6 px resize strip. Measured on serve-sim 0.1.50 on
- *  15/12/2026: an iPhone 17 Pro Max needs 340 px, an iPad Pro 13" 480. */
+ *  15/12/2026: an iPhone 17 Pro Max needs 340 px, an iPad Pro 13" 480, the
+ *  iPhone Duo 680 (open, it is then the iPad's size). */
 export function simulatorPanelWidth(device: string | null): number {
+  if (device && /\bDuo\b/i.test(device)) return 680 + 6;
   return (device?.startsWith("iPad") ? 480 : 340) + 6;
 }
 
@@ -403,12 +422,14 @@ export function showOpenCli(
 
 /** Pane `paneId`'s simulator tab comes forward in tab `tabId`'s panel, added
  *  as its last tab when the panel did not show it. `device` is the
- *  simulator's name ("iPhone 17 Pro Max"), the tab's label once known. */
+ *  simulator's name ("iPhone 17 Pro Max"), the tab's label once known;
+ *  `udid` the device the command named, if any (else serve-sim's own). */
 export function showSimulator(
   state: ArtifactsByTab,
   tabId: string,
   paneId: string,
   device: string | null,
+  udid?: string | null,
 ): ArtifactsByTab {
   return showWindow(state, tabId, {
     key: simulatorKey(paneId),
@@ -420,14 +441,40 @@ export function showSimulator(
     kind: "simulator",
     paneId,
     note: null,
+    ...(isUdid(udid) ? { udid: udid.toUpperCase() } : {}),
   });
 }
 
-/** What Arkadia learnt of a Chrome or simulator item (profile or device name, note). */
+/** A later command of pane `paneId` on the simulator: one that names a
+ *  device (`udid`) moves its tab to it, label included; one that names none
+ *  keeps the device the tab shows, and only names serve-sim's own device
+ *  when the tab shows that one. A tab the user closed stays closed. */
+export function nameSimulator(
+  state: ArtifactsByTab,
+  paneId: string,
+  device: string | null,
+  udid: string | null,
+): ArtifactsByTab {
+  const key = simulatorKey(paneId);
+  if (isUdid(udid)) {
+    return updateChrome(state, key, {
+      title: device,
+      udid: udid.toUpperCase(),
+    });
+  }
+  const shown = Object.values(state)
+    .flatMap((tab) => tab.items)
+    .find((i) => i.key === key);
+  if (!shown || shown.udid || !device) return state;
+  return updateChrome(state, key, { title: device });
+}
+
+/** What Arkadia learnt of a Chrome or simulator item (profile or device
+ *  name, note, the simulator's device). */
 export function updateChrome(
   state: ArtifactsByTab,
   key: string,
-  patch: Pick<Partial<ArtifactItem>, "title" | "note">,
+  patch: Pick<Partial<ArtifactItem>, "title" | "note" | "udid">,
 ): ArtifactsByTab {
   for (const [tabId, current] of Object.entries(state)) {
     const item = current.items.find((i) => i.key === key);

@@ -1,6 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import { simulatorFrameView } from "@/client/clientArtifacts";
-import { CLIENT_SIMULATOR_URL } from "@/lib/artifactTabs";
+import { CLIENT_SIMULATOR_URL, simulatorUrl } from "@/lib/artifactTabs";
 import { useSimulatorReady } from "@/lib/useSimulatorReady";
 
 /**
@@ -14,16 +14,21 @@ import { useSimulatorReady } from "@/lib/useSimulatorReady";
  * no navigating this page. It mounts once serve-sim answers
  * (`useSimulatorReady`, as the desktop's window opens), the frame's `load`
  * proving nothing: browsers fire it on a failed load too. The link under it
- * opens the simulator in the browser when the frame stays blank.
+ * opens the simulator in the browser when the frame stays blank. Another
+ * device named on pc1 (`udid`) loads the frame again on that one.
  */
 export function ClientSimulatorFrame({
   attempt,
+  udid,
   onOpen,
 }: {
   /** Bumped by the reload button: the wait and the frame start over. */
   attempt: number;
+  /** The device pc1's tab shows; absent, serve-sim's own. */
+  udid: string | undefined;
   onOpen: () => void;
 }) {
+  const src = simulatorUrl(CLIENT_SIMULATOR_URL, udid);
   const { mountFrame, notice } = simulatorFrameView(
     useSimulatorReady(true, attempt, CLIENT_SIMULATOR_URL),
   );
@@ -31,8 +36,8 @@ export function ClientSimulatorFrame({
     <div className="flex size-full min-h-0 flex-col">
       {mountFrame ? (
         <iframe
-          key={attempt}
-          src={CLIENT_SIMULATOR_URL}
+          key={`${attempt}:${src}`}
+          src={src}
           title="Simulateur iPhone"
           sandbox="allow-scripts allow-same-origin"
           referrerPolicy="no-referrer"

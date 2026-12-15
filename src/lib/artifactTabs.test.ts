@@ -9,6 +9,7 @@ import {
   shownArtifact,
   hasPages,
   hasPanel,
+  nameSimulator,
   opencliText,
   openArtifact,
   selectArtifact,
@@ -18,6 +19,7 @@ import {
   showSimulator,
   SIMULATOR_URL,
   simulatorPanelWidth,
+  simulatorUrl,
   updateChrome,
   type ArtifactsByTab,
 } from "@/lib/artifactTabs";
@@ -584,6 +586,57 @@ describe("artifact tabs", () => {
       expect(simulatorPanelWidth("iPhone 17 Pro Max")).toBe(346);
       expect(simulatorPanelWidth(null)).toBe(346);
       expect(simulatorPanelWidth("iPad Pro 13-inch (M5)")).toBe(486);
+      expect(simulatorPanelWidth("iPhone Duo")).toBe(686);
+    });
+
+    const DUO = "79BD3AD2-9911-4935-B7F0-61DCD4D1C1DF";
+    const IPAD = "C2DDE787-C23E-432A-9FB0-F52119B02E68";
+    const shownDevice = (state: ArtifactsByTab) => {
+      const item = state.t1.items.find((i) => i.key === "simulator:p1");
+      return { title: item?.title, udid: item?.udid };
+    };
+
+    it("shows the device the command names, serve-sim's own otherwise", () => {
+      expect(
+        shownDevice(showSimulator({}, "t1", "p1", "iPhone Duo", DUO)),
+      ).toEqual({ title: "iPhone Duo", udid: DUO });
+      expect(
+        shownDevice(showSimulator({}, "t1", "p1", "iPhone 17 Pro Max")),
+      ).toEqual({ title: "iPhone 17 Pro Max", udid: undefined });
+      // Anything but a UDID is no device.
+      expect(
+        showSimulator({}, "t1", "p1", null, "../grid").t1.items[0].udid,
+      ).toBeUndefined();
+    });
+
+    it("moves to the next device named, keeps it when none is", () => {
+      const served = showSimulator({}, "t1", "p1", null);
+      // serve-sim's device gets its name when it comes.
+      const named = nameSimulator(served, "p1", "iPhone 17 Pro Max", null);
+      expect(shownDevice(named)).toEqual({
+        title: "iPhone 17 Pro Max",
+        udid: undefined,
+      });
+      const duo = nameSimulator(named, "p1", "iPhone Duo", DUO.toLowerCase());
+      expect(shownDevice(duo)).toEqual({ title: "iPhone Duo", udid: DUO });
+      // A command that names none: the Duo stays.
+      expect(nameSimulator(duo, "p1", "iPhone 17 Pro Max", null)).toBe(duo);
+      const ipad = nameSimulator(duo, "p1", "iPad Pro 13-inch (M5)", IPAD);
+      expect(shownDevice(ipad)).toEqual({
+        title: "iPad Pro 13-inch (M5)",
+        udid: IPAD,
+      });
+      // A tab the user closed stays closed.
+      const closed = closeArtifact(duo, "t1", "simulator:p1").state;
+      expect(nameSimulator(closed, "p1", "iPad", IPAD)).toBe(closed);
+    });
+
+    it("puts the device in serve-sim's address, a UDID only", () => {
+      expect(simulatorUrl(SIMULATOR_URL, DUO.toLowerCase())).toBe(
+        `${SIMULATOR_URL}/?device=${DUO}`,
+      );
+      expect(simulatorUrl(SIMULATOR_URL, undefined)).toBe(SIMULATOR_URL);
+      expect(simulatorUrl(SIMULATOR_URL, `${DUO}&x=1`)).toBe(SIMULATOR_URL);
     });
   });
 });
