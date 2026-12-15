@@ -32,6 +32,19 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 - Simulateur iPhone dans Arkadia (idée d'Alexis du 14/12) : serve-sim (Evan Bacon, licence Apache 2.0) diffuse le simulateur du Mac dans une page web où on le touche à la souris. Arkadia l'affiche dans un volet, sur pc1 comme sur le Mac. Choix du 15/12 sur maquettes : un onglet du panneau de droite, à côté de Chrome, qui s'ouvre tout seul dès que Claude se sert de l'iPhone virtuel (écartés : iPhone flottant, panneau large avec les outils ouverts).
 - Outil SMS retiré le 15/12 : Claude ne tape jamais lui-même un code de vérification (règle de sécurité), le code reste à Alexis.
 
+## Sessions locales du Mac (grilling du 15/12/2026)
+
+But d'Alexis : travailler en local depuis le Mac grâce à Arkadia, vite même en voyage. Une session « Mac » d'aujourd'hui (réglage par projet, `ssh mac` lancé par pc1) ferait deux allers-retours par touche depuis la Thaïlande.
+
+- Un interrupteur pc1 / Mac, dans l'appli du Mac seulement. Sur « Mac », les nouvelles sessions qu'Alexis ouvre depuis le Mac tournent sur le Mac : terminaux et conversations de la vue chat (serveur des conversations sur le Mac). Celles ouvertes depuis l'écran de pc1 ou l'iPhone restent sur pc1.
+- Les sessions déjà ouvertes restent où elles tournent : seules les nouvelles suivent l'interrupteur.
+- pc1 garde la liste unique des onglets, comme aujourd'hui. Les onglets du Mac y figurent, mais leur calcul et le clavier restent sur le Mac : l'appli du Mac les joint en direct. Elle a toujours besoin de pc1 pour s'ouvrir.
+- Les sessions du Mac se voient partout (écran de pc1, appli iPhone), relayées par pc1, avec un logo Apple à droite.
+- Projet absent du Mac : copié depuis GitHub sur le Mac, puis la session s'y ouvre.
+- Le réglage « Sur le Mac… » par projet disparaît : l'interrupteur suffit.
+- Boutons de la barre et d'invite : toujours sur pc1 (scripts Windows).
+- Pas de secours si pc1 tombe en panne, pour l'instant. L'écran du Mac se pilote depuis l'iPhone par RustDesk.
+
 ## pc1 avant le départ
 
 - Alexis : régler le BIOS pour redémarrer après une coupure de courant (carte Gigabyte Z790 D AX, réglage de retour du courant à passer sur « toujours allumé »), taper son mot de passe pour l'ouverture de session automatique.
@@ -95,6 +108,11 @@ Essai devant le Mac (15/12, 12 h 15-12 h 30, Alexis présent, Chrome 159, macOS 
 - `--headless=new` : l'extension se charge, garde sa connexion à claude.ai, mais ne rejoint jamais le relais (plus de 2 min). Écarté.
 - Frappe par CDP (`Input.insertText`, `dispatchKeyEvent`) : accents, guillemets français, émoji, Entrée arrivent justes.
 - Un Chrome perso sans fenêtre décharge ses profils : son extension se déconnecte.
+
+Mesuré ensuite par ssh (15/12, 13 h) :
+- Relancer le binaire de Chrome avec le même `--user-data-dir`, un autre `--profile-directory` et `--no-startup-window` charge ce profil dans le Chrome en cours, sans fenêtre (« Ouverture dans une session de navigateur existante »). Relancer un profil déjà chargé ne fait rien.
+- Un dossier de profil neuf dont le fichier `Preferences` porte `{"profile":{"name": …}}` avant son premier chargement prend ce nom.
+- `chrome.storage.local` de l'extension connectée porte `accountUuid`, égal au `oauthAccount.accountUuid` du `.claude.json` du compte, à côté de `bridgeDeviceId` : le Mac dit quel compte est connecté dans quel profil sans connaître les emails. Profil sans `accountUuid` : extension absente ou pas connectée.
 
 Sous-lots : 9a appariement et routage sur pc1 ; 9b chats (bascule) et pilule ; essai avec Alexis devant le Mac (Chrome sans fenêtre ou caché derrière, frappe, moments où l'extension le mettrait devant) ; 9c Chrome de Claude sur le Mac (lancement, profils, identifiants remontés à pc1, notification) ; 9d-9e image en direct et saisie ; essai final avec Alexis.
 
