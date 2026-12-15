@@ -1,9 +1,15 @@
 //! Keeps each Claude account's Claude in Chrome pairing on the browser
 //! Alexis uses: the Chrome of the Mac while he is in front of it
-//! (`remote::mac::thin_client_present`: the thin client's word only, the
-//! peer link's waits for the unified app's Chrome lot), the account's
-//! Chrome profile on pc1
-//! otherwise (his choice of 15/12/2026, lot 9 of `docs/portage-mac.md`).
+//! (`remote::mac::chrome_present`: the thin client's word, or the unified
+//! app's peer link once it hears `LINK_SETUP_EVENT`), the account's Chrome
+//! profile on pc1 otherwise (his choice of 15/12/2026, lot 9 of
+//! `docs/portage-mac.md`).
+//!
+//! The unified Mac app reports its browsers over the peer link (the same
+//! `chrome_mac_report`, run as the `peer` webview), hears its setups as
+//! `LINK_SETUP_EVENT` (the thin client keeps `MAC_SETUP_EVENT`: one app
+//! sets a profile up, never both), and pairs the Mac's own accounts as pc1
+//! wants them (`LINK_PAIRING_EVENT`, `apply_link_pairing` on the Mac).
 //!
 //! Measured on 15/12/2026 (Claude Code 2.1.347): a session takes its browser
 //! from `chromeExtension.pairedDeviceId` of its account's `.claude.json` at
@@ -66,6 +72,14 @@ const STARTUP_DELAY: Duration = Duration::from_secs(10);
 /// pc1 -> the Mac page, `{ email, name }`: set up the Chrome of Claude's
 /// profile of this account (`remote::client::EVENTS`, the Mac's link only).
 pub const MAC_SETUP_EVENT: &str = "chrome-mac-setup";
+/// pc1 -> the unified Mac app's peer link, `{ email, name }`: as
+/// `MAC_SETUP_EVENT`, while the thin client is not there to do it
+/// (`remote::client::PEER_EVENTS`, the link's seat only).
+pub const LINK_SETUP_EVENT: &str = "chrome-mac-setup-link";
+/// pc1 -> the unified Mac app's peer link, `[{ accountUuid, deviceId }]`:
+/// the browser pc1 wants each account on, after each pass over every
+/// account. The Mac pairs its own accounts with it (`apply_link_pairing`).
+pub const LINK_PAIRING_EVENT: &str = "chrome-pairing-link";
 /// An account's Mac profile is asked for once per this, at most.
 const SETUP_GAP: Duration = Duration::from_secs(10 * 60);
 /// Entries of a Mac report read, at most: the rest is ignored.
@@ -502,15 +516,23 @@ fn mac_report(profiles: &Value) -> Result<bool, String> {
     Ok(accounts.all_read)
 }
 
-/// The Mac page's report on the Chrome of Claude there: `profiles`, the
+/// Whether the webview `label` speaks for the Mac: the thin client's relay
+/// (`client`) or the unified app's peer link (`peer`), never pc1's own
+/// windows (`main`, popups).
+fn speaks_for_the_mac(label: &str) -> bool {
+    label == crate::remote::client::CLIENT_LABEL || label == crate::remote::client::PEER_LABEL
+}
+
+/// The Mac's report on the Chrome of Claude there: `profiles`, the
 /// profiles whose extension is signed in, `[{ accountUuid, deviceId }]`.
-/// From the Mac's link only: `remote::client::COMMANDS` lets a client device
-/// run it, and pc1's own windows (`main`, popups) are refused here, as they
-/// never speak for the Mac. Arkadia Lab writes nothing. Answers
-/// `{ complete }`: false asks the page to send the same report again.
+/// From the Mac's sockets only: `remote::client::COMMANDS` lets a client
+/// device run it (the thin client page, the unified app's peer link), and
+/// pc1's own windows are refused here (`speaks_for_the_mac`). Arkadia Lab
+/// writes nothing. Answers `{ complete }`: false asks the Mac to send the
+/// same report again.
 #[tauri::command]
 pub async fn chrome_mac_report(webview: tauri::Webview, profiles: Value) -> Result<Value, String> {
-    if webview.label() != crate::remote::client::CLIENT_LABEL {
+    if !speaks_for_the_mac(webview.label()) {
         return Err("only the Mac's page reports its Chrome".into());
     }
     if crate::lab::LAB {
@@ -557,13 +579,30 @@ fn should_ask_setup(
     true
 }
 
+/// Who sets a profile up on the Mac: the thin client when it is there, as
+/// before the unified app; else the unified app's peer link. One app only:
+/// both share Claude's Chrome and its table of profiles, and two at once
+/// would make two profiles for one account.
+fn setup_event(present: crate::remote::mac::ForChrome) -> Option<&'static str> {
+    if present.thin {
+        Some(MAC_SETUP_EVENT)
+    } else if present.link {
+        Some(LINK_SETUP_EVENT)
+    } else {
+        None
+    }
+}
+
 /// A Chrome request of `account` while Alexis is in front of the Mac and the
-/// account has no ready browser there: the Mac page is asked to set its
-/// profile up (`MAC_SETUP_EVENT`). This session stays on pc1 (`decide`).
+/// account has no ready browser there: the Mac is asked to set its profile
+/// up (`setup_event`). This session stays on pc1 (`decide`).
 fn ask_mac_setup(account: &str) {
-    if crate::lab::LAB || !crate::remote::mac::thin_client_present() {
+    if crate::lab::LAB {
         return;
     }
+    let Some(event) = setup_event(crate::remote::mac::chrome_present()) else {
+        return;
+    };
     let Some(email) = crate::accounts::account_email(account).map(|e| e.trim().to_lowercase())
     else {
         return;
@@ -591,8 +630,8 @@ fn ask_mac_setup(account: &str) {
         email: email.clone(),
         name,
     };
-    match app.emit(MAC_SETUP_EVENT, setup) {
-        Ok(()) => log(&format!("mac profile of {email} asked for")),
+    match app.emit(event, setup) {
+        Ok(()) => log(&format!("mac profile of {email} asked for ({event})")),
         Err(e) => log(&format!("mac profile of {email} not asked for: {e}")),
     }
 }
@@ -874,7 +913,7 @@ fn facts(account: &str) -> Facts {
         registry,
         mac,
         current,
-        present: crate::remote::mac::thin_client_present(),
+        present: crate::remote::mac::chrome_present().any(),
     }
 }
 
@@ -1001,10 +1040,128 @@ pub(crate) fn account_of_email(email: &str) -> Option<String> {
     })
 }
 
-/// Every account of the registry, one after the other.
+/// Every account of the registry, one after the other; then the unified
+/// Mac app's link hears where each account is wanted (`LINK_PAIRING_EVENT`).
 pub(crate) fn reconcile_all() {
+    let mut wanted = Vec::new();
     for account in crate::accounts::account_ids() {
-        reconcile(&account);
+        let routed = reconcile(&account);
+        let uuid = crate::accounts::claude_json_of(&account)
+            .as_deref()
+            .and_then(crate::claude_config::read)
+            .and_then(|json| account_uuid_of(&json));
+        wanted.push((uuid, routed.wanted));
+    }
+    let Some(app) = APP.get() else {
+        return;
+    };
+    let pairing = link_pairing(wanted);
+    if let Err(e) = app.emit(LINK_PAIRING_EVENT, &pairing) {
+        log(&format!("pairing not told to the Mac: {e}"));
+    }
+}
+
+/// `oauthAccount.accountUuid` of a `.claude.json`, lowercased, when it is
+/// one.
+fn account_uuid_of(json: &Value) -> Option<String> {
+    let uuid = json
+        .get("oauthAccount")?
+        .get("accountUuid")?
+        .as_str()?
+        .trim()
+        .to_lowercase();
+    is_device_id(&uuid).then_some(uuid)
+}
+
+/// What the Mac's link hears: each account with a uuid and a wanted browser,
+/// `MAX_REPORTED` at most.
+fn link_pairing(wanted: Vec<(Option<String>, Option<String>)>) -> Vec<Value> {
+    wanted
+        .into_iter()
+        .filter_map(|(uuid, device)| Some(json!({ "accountUuid": uuid?, "deviceId": device? })))
+        .take(MAX_REPORTED)
+        .collect()
+}
+
+/// The unified Mac app's link listens to `LINK_PAIRING_EVENT` (a new
+/// socket): a pass over every account tells it where each one is wanted.
+pub(crate) fn link_listening() {
+    queue_reconcile_all();
+}
+
+// ─── The Mac's own accounts (unified app) ───────────────────────────
+
+/// pc1's `LINK_PAIRING_EVENT`, as the Mac reads it: accountUuid -> browser
+/// id, the first `MAX_REPORTED` entries whose two values are lowercase
+/// UUIDs; anything else is ignored.
+fn parse_link_pairing(payload: &Value) -> BTreeMap<String, String> {
+    let mut wanted = BTreeMap::new();
+    for entry in payload.as_array().into_iter().flatten().take(MAX_REPORTED) {
+        let field = |key: &str| entry.get(key).and_then(Value::as_str);
+        if let (Some(uuid), Some(device)) = (field("accountUuid"), field("deviceId")) {
+            if is_device_id(uuid) && is_device_id(device) {
+                wanted
+                    .entry(uuid.to_owned())
+                    .or_insert_with(|| device.to_owned());
+            }
+        }
+    }
+    wanted
+}
+
+/// Points each `.claude.json` of `files` whose account pc1 named at the
+/// browser pc1 wants it on; the others are left alone. The files written,
+/// with their new browser.
+fn pair_files(files: &[PathBuf], wanted: &BTreeMap<String, String>) -> Vec<(PathBuf, String)> {
+    let mut written = Vec::new();
+    for file in files {
+        let Some(uuid) = crate::claude_config::read(file).and_then(|json| account_uuid_of(&json))
+        else {
+            continue;
+        };
+        let Some(device) = wanted.get(&uuid) else {
+            continue;
+        };
+        match write_pairing(file, device, crate::claude_config::LOCK_WAIT) {
+            Ok(Paired::Written) => written.push((file.clone(), device.clone())),
+            Ok(_) => {}
+            Err(e) => log(&format!(
+                "{}: pairing -> {} not written: {e}",
+                file.display(),
+                short(device)
+            )),
+        }
+    }
+    written
+}
+
+/// On the Mac (unified app, `remote::peer_client`): pc1's
+/// `LINK_PAIRING_EVENT` applied to this Mac's own accounts, so its sessions
+/// take the browser pc1's take: the Mac's Chrome while Alexis is in front
+/// of it, pc1's otherwise. Under Claude Code's lock, never in the Lab.
+/// Blocking (a lock may be waited for).
+pub(crate) fn apply_link_pairing(payload: &str) {
+    if crate::lab::LAB {
+        return;
+    }
+    let Ok(payload) = serde_json::from_str::<Value>(payload) else {
+        return;
+    };
+    let wanted = parse_link_pairing(&payload);
+    if wanted.is_empty() {
+        return;
+    }
+    let _one = RECONCILE.lock().unwrap_or_else(|e| e.into_inner());
+    let files: Vec<PathBuf> = crate::accounts::account_ids()
+        .iter()
+        .filter_map(|id| crate::accounts::claude_json_of(id))
+        .collect();
+    for (file, device) in pair_files(&files, &wanted) {
+        log(&format!(
+            "pairing {} -> {} (pc1's choice)",
+            file.display(),
+            short(&device)
+        ));
     }
 }
 
@@ -1740,5 +1897,130 @@ mod tests {
                 .map(|store| copy_store(&store).and_then(|copy| read_bridge_id(&copy.0)));
             println!("{account} ({dir:?}): {read:?}");
         }
+    }
+
+    // ─── Unified Mac app (peer link) ────────────────────────────────
+
+    const ACCOUNT: &str = "0e66a1b2-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
+    const OTHER: &str = "6df14d86-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    fn signed_in_as(uuid: &str, paired: Option<&str>) -> String {
+        let extension = paired.map_or(String::new(), |id| {
+            format!(r#","chromeExtension":{{"pairedDeviceId":"{id}"}}"#)
+        });
+        format!(r#"{{"oauthAccount":{{"accountUuid":"{uuid}"}}{extension}}}"#)
+    }
+
+    #[test]
+    fn only_the_mac_s_sockets_report_its_chrome() {
+        assert!(speaks_for_the_mac("client"));
+        assert!(speaks_for_the_mac("peer"));
+        for other in ["main", "popup-1", "artifact-0", "", "Peer", "peer "] {
+            assert!(!speaks_for_the_mac(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn one_app_sets_a_mac_profile_up_the_thin_client_first() {
+        use crate::remote::mac::ForChrome;
+        let both = ForChrome {
+            thin: true,
+            link: true,
+        };
+        assert_eq!(setup_event(both), Some(MAC_SETUP_EVENT));
+        let thin = ForChrome {
+            thin: true,
+            link: false,
+        };
+        assert_eq!(setup_event(thin), Some(MAC_SETUP_EVENT));
+        let link = ForChrome {
+            thin: false,
+            link: true,
+        };
+        assert_eq!(setup_event(link), Some(LINK_SETUP_EVENT));
+        assert_eq!(setup_event(ForChrome::default()), None);
+    }
+
+    #[test]
+    fn the_mac_hears_each_account_s_wanted_browser() {
+        let told = link_pairing(vec![
+            (Some(ACCOUNT.into()), Some(MAC.into())),
+            // No uuid, or nothing wanted: not told.
+            (None, Some(PC1.into())),
+            (Some(OTHER.into()), None),
+        ]);
+        assert_eq!(told, vec![json!({"accountUuid": ACCOUNT, "deviceId": MAC})]);
+        let many = (0..40)
+            .map(|_| (Some(ACCOUNT.to_owned()), Some(PC1.to_owned())))
+            .collect();
+        assert_eq!(link_pairing(many).len(), MAX_REPORTED);
+        assert_eq!(
+            account_uuid_of(
+                &json!({"oauthAccount": {"accountUuid": " 0E66A1B2-3C4D-4E5F-8A9B-0C1D2E3F4A5B "}})
+            ),
+            Some(ACCOUNT.into())
+        );
+        assert_eq!(
+            account_uuid_of(&json!({"oauthAccount": {"accountUuid": "x"}})),
+            None
+        );
+        assert_eq!(account_uuid_of(&json!({})), None);
+    }
+
+    #[test]
+    fn the_mac_reads_pc1_s_pairing_from_lowercase_uuids_only() {
+        let payload = json!([
+            {"accountUuid": ACCOUNT, "deviceId": MAC},
+            {"accountUuid": ACCOUNT, "deviceId": PC1},
+            {"accountUuid": OTHER, "deviceId": "../../etc"},
+            {"accountUuid": "not-a-uuid", "deviceId": PC1},
+            {"accountUuid": OTHER.to_uppercase(), "deviceId": PC1},
+            {"deviceId": PC1},
+            "junk",
+        ]);
+        let wanted = parse_link_pairing(&payload);
+        // The first entry of an account stays.
+        assert_eq!(
+            wanted,
+            BTreeMap::from([(ACCOUNT.to_owned(), MAC.to_owned())])
+        );
+        assert!(parse_link_pairing(&json!({"accountUuid": ACCOUNT})).is_empty());
+    }
+
+    #[test]
+    fn the_mac_s_own_accounts_follow_pc1_s_pairing() {
+        let dir = temp_dir("link");
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Paired with pc1's browser: moves to the Mac's.
+        let named = claude_json(&a, &signed_in_as(ACCOUNT, Some(PC1)));
+        // An account pc1 did not name: left alone.
+        let other_body = signed_in_as(OTHER, Some(PC1));
+        let other = claude_json(&b, &other_body);
+        // Signed out: left alone.
+        let out = claude_json(&c, r#"{"chromeExtension":{}}"#);
+        let missing = dir.join("none").join(".claude.json");
+        let wanted = BTreeMap::from([(ACCOUNT.to_owned(), MAC.to_owned())]);
+        let files = [named.clone(), other.clone(), out.clone(), missing.clone()];
+        assert_eq!(
+            pair_files(&files, &wanted),
+            vec![(named.clone(), MAC.to_owned())]
+        );
+        assert_eq!(read(&named)["chromeExtension"]["pairedDeviceId"], MAC);
+        assert_eq!(read(&named)["oauthAccount"]["accountUuid"], ACCOUNT);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), other_body);
+        assert_eq!(read(&out)["chromeExtension"], json!({}));
+        assert!(!missing.exists());
+        // Already there: nothing written again. Away: back to pc1's.
+        assert!(pair_files(&files, &wanted).is_empty());
+        let away = BTreeMap::from([(ACCOUNT.to_owned(), PC1.to_owned())]);
+        assert_eq!(
+            pair_files(&files, &away),
+            vec![(named.clone(), PC1.to_owned())]
+        );
+        assert_eq!(read(&named)["chromeExtension"]["pairedDeviceId"], PC1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

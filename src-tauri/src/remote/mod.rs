@@ -13,6 +13,7 @@ pub(crate) mod client;
 pub(crate) mod mac;
 pub(crate) mod mac_presence;
 pub(crate) mod peer;
+pub(crate) mod peer_chrome;
 pub(crate) mod peer_client;
 pub(crate) mod peer_link;
 pub(crate) mod phone;

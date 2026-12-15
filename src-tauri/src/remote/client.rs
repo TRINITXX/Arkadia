@@ -85,7 +85,8 @@ const BLANK: &str = "about:blank";
 /// the desktop's: they open windows or run `claude` on pc1. One more, the
 /// Mac's own word: `chrome_mac_report` writes the registry of the Mac's
 /// Chrome browsers and the accounts' pairing with them (`chrome_pairing`),
-/// from lowercase UUIDs only, and refuses any caller but this webview.
+/// from lowercase UUIDs only, and refuses any caller but this webview and
+/// the peer link's (`PEER_LABEL`).
 ///
 /// A relayed `send_input` is a key at the PC (`FOLLOW.desktop_input`): the
 /// pane goes back to the PC and the iPhone stays quiet while the Mac is
@@ -164,6 +165,20 @@ pub const EVENTS: &[&str] = &[
     // An account Alexis needs on the Mac's Chrome, without a profile there.
     crate::chrome_pairing::MAC_SETUP_EVENT,
 ];
+
+/// Events only the unified Mac app's peer link may hear (`Seat::Peer`),
+/// never the thin client page: who sets a profile of Claude's Chrome up on
+/// the Mac (one app, `chrome_pairing::setup_event`), and the browser pc1
+/// wants each account on, for the Mac's own accounts.
+pub const PEER_EVENTS: &[&str] = &[
+    crate::chrome_pairing::LINK_SETUP_EVENT,
+    crate::chrome_pairing::LINK_PAIRING_EVENT,
+];
+
+/// Whether a session of `seat` may hear `name`.
+pub fn seat_may_hear(seat: Seat, name: &str) -> bool {
+    event_allowed(name) || (seat == Seat::Peer && PEER_EVENTS.contains(&name))
+}
 
 const FRAME_EVENT: &str = "terminal-render";
 const CHAT_EVENT: &str = "chat-event";
@@ -835,7 +850,7 @@ impl Relay {
     }
 
     pub fn listen(&mut self, event: &str) -> Result<(), String> {
-        if !event_allowed(event) {
+        if !seat_may_hear(self.seat, event) {
             return Err(format!("{event} is not open to a client"));
         }
         if self.listening.contains_key(event) {
@@ -1249,6 +1264,14 @@ mod tests {
         assert!(event_allowed("chat-event"));
         assert!(event_allowed("mac-notification"));
         assert!(event_allowed("chrome-mac-setup"));
+        // The peer link's own: never the thin client's.
+        for name in PEER_EVENTS {
+            assert!(!event_allowed(name), "{name}");
+            assert!(!seat_may_hear(Seat::Client, name), "{name}");
+            assert!(seat_may_hear(Seat::Peer, name), "{name}");
+        }
+        assert!(seat_may_hear(Seat::Peer, "chrome-mac-setup"));
+        assert!(!seat_may_hear(Seat::Peer, "chrome-mac-setup-other"));
         assert!(!event_allowed("remote-action"));
         assert!(!event_allowed("popup-state"));
     }

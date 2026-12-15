@@ -528,16 +528,9 @@ fn may_open(opened: &mut HashMap<String, Instant>, email: &str, now: Instant) ->
 
 // ─── Commands ───────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileView {
-    pub dir: String,
-    pub account_uuid: Option<String>,
-    pub device_id: Option<String>,
-    /// Its store did not read and nothing is known of it: both ids null,
-    /// which says nothing (the page drops such a report).
-    pub unread: bool,
-}
+// Declared with the peer link's watch, which pc1 builds and tests too
+// (`remote::peer_chrome`).
+pub use crate::remote::peer_chrome::{ProfileView, ProfilesView};
 
 impl ProfileView {
     fn new(dir: String, ids: Option<Ids>) -> Self {
@@ -550,13 +543,6 @@ impl ProfileView {
             unread,
         }
     }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfilesView {
-    pub running: bool,
-    pub profiles: Vec<ProfileView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -601,6 +587,11 @@ fn signed_in(profiles: Vec<ProfileView>) -> Vec<String> {
 #[tauri::command(async)]
 pub fn mac_chrome_profiles(webview: Webview) -> Result<ProfilesView, String> {
     guard(&webview)?;
+    read_state()
+}
+
+/// `mac_chrome_profiles` for the app itself (`remote::peer_chrome`).
+pub(crate) fn read_state() -> Result<ProfilesView, String> {
     let ud = user_data_dir()?;
     Ok(ProfilesView {
         running: running(&ud),
@@ -613,13 +604,19 @@ pub fn mac_chrome_profiles(webview: Webview) -> Result<ProfilesView, String> {
 #[tauri::command(async)]
 pub fn mac_chrome_start(webview: Webview) -> Result<StartView, String> {
     guard(&webview)?;
+    start_signed_in().map(|loaded| StartView { loaded })
+}
+
+/// `mac_chrome_start` for the app itself (the peer link's watch of Claude's
+/// Chrome, `remote::peer_chrome`): the profiles loaded.
+pub(crate) fn start_signed_in() -> Result<Vec<String>, String> {
     let ud = user_data_dir()?;
     let mut loaded = Vec::new();
     for dir in signed_in(profiles(&ud)) {
         launch(&ud, &dir, None)?;
         loaded.push(dir);
     }
-    Ok(StartView { loaded })
+    Ok(loaded)
 }
 
 /// The profile of the account `email`, made if the Mac has none (named
