@@ -189,7 +189,8 @@ impl Shell {
 
 /// What a pane's process runs.
 enum Program {
-    /// pwsh with Arkadia's prompt hooks (cwd reports, chat aliases).
+    /// pwsh with Arkadia's prompt hooks (cwd reports, chat aliases); on the
+    /// Mac, the user's zsh with the same hooks (`zsh_dotfiles`).
     Shell,
     /// One program, no shell around it (the hidden dictation's `claude`): it
     /// gets no prompt delay, and the pane's process ends with it.
@@ -200,13 +201,14 @@ enum Program {
 }
 
 /// The program of a pane's shell: pc1's pwsh, or the Mac's zsh for a pane
-/// whose project is on the Mac.
+/// whose project is on the Mac. Arkadia running on the Mac itself always
+/// starts its own shell: the ssh to the Mac is pc1's.
 fn shell_program(mac_dir: Option<&str>) -> Program {
     match mac_dir {
-        Some(dir) => Program::Mac {
+        Some(dir) if cfg!(windows) => Program::Mac {
             dir: dir.to_string(),
         },
-        None => Program::Shell,
+        _ => Program::Shell,
     }
 }
 
@@ -546,7 +548,23 @@ pub struct ParseOutput {
 struct OscParser {
     state: OscState,
     buffer: Vec<u8>,
+    paths: PathStyle,
 }
+
+/// How a pane's shell writes its folder: pwsh's `C:\…` on Windows, a POSIX
+/// path elsewhere (the Mac's zsh). Both parse on every platform, for tests.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PathStyle {
+    Windows,
+    Posix,
+}
+
+/// The style of this machine's panes.
+const HOST_PATHS: PathStyle = if cfg!(windows) {
+    PathStyle::Windows
+} else {
+    PathStyle::Posix
+};
 
 enum OscState {
     Normal,
@@ -556,10 +574,11 @@ enum OscState {
 }
 
 impl OscParser {
-    fn new() -> Self {
+    fn new(paths: PathStyle) -> Self {
         Self {
             state: OscState::Normal,
             buffer: Vec::new(),
+            paths,
         }
     }
 
@@ -588,7 +607,7 @@ impl OscParser {
                 }
                 OscState::InOsc => {
                     if b == 0x07 {
-                        if let Some(cwd) = parse_osc7(&self.buffer) {
+                        if let Some(cwd) = parse_osc7(&self.buffer, self.paths) {
                             output.cwds.push(cwd);
                         } else if let Some(req) = parse_osc_open_chat(&self.buffer) {
                             output.open_chats.push(req);
@@ -602,7 +621,7 @@ impl OscParser {
                 }
                 OscState::GotEscInOsc => {
                     if b == b'\\' {
-                        if let Some(cwd) = parse_osc7(&self.buffer) {
+                        if let Some(cwd) = parse_osc7(&self.buffer, self.paths) {
                             output.cwds.push(cwd);
                         } else if let Some(req) = parse_osc_open_chat(&self.buffer) {
                             output.open_chats.push(req);
@@ -622,7 +641,10 @@ impl OscParser {
     }
 }
 
-fn parse_osc7(buffer: &[u8]) -> Option<String> {
+/// The folder an OSC 7 (`7;file://host/path`) reports. pwsh's arrives as is
+/// (`/C:\…`); a POSIX one is percent-encoded, as zsh's (`__arkadia_osc7`) and
+/// most programs' are.
+fn parse_osc7(buffer: &[u8], paths: PathStyle) -> Option<String> {
     let s = std::str::from_utf8(buffer).ok()?;
     let rest = s.strip_prefix("7;")?;
     let after_scheme = rest.strip_prefix("file://")?;
@@ -630,6 +652,9 @@ fn parse_osc7(buffer: &[u8]) -> Option<String> {
         Some(idx) => &after_scheme[idx..],
         None => return None,
     };
+    if paths == PathStyle::Posix {
+        return percent_decode(path);
+    }
     let mut p = path.to_string();
     if p.starts_with('/') && p.len() >= 3 {
         let bytes_p = p.as_bytes();
@@ -638,6 +663,29 @@ fn parse_osc7(buffer: &[u8]) -> Option<String> {
         }
     }
     Some(p.replace('/', "\\"))
+}
+
+/// `%XX` turned back into its byte; a `%` not followed by two hex digits
+/// stays. None if the bytes are not UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    fn hex(b: Option<&u8>) -> Option<u8> {
+        (*b? as char).to_digit(16).map(|d| d as u8)
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let (Some(hi), Some(lo)) = (hex(bytes.get(i + 1)), hex(bytes.get(i + 2))) {
+                out.push(hi << 4 | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
 }
 
 fn is_session_uuid(s: &str) -> bool {
@@ -683,6 +731,7 @@ fn parse_osc_open_chat(buffer: &[u8]) -> Option<OpenChatRequest> {
     })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const PWSH_INIT_SCRIPT: &str = "\
 $global:__arkadia_orig_prompt = $function:prompt
 function global:prompt {
@@ -718,6 +767,194 @@ $initBel = [char]7
 [Console]::Out.Write(\"$initEsc]7;file://localhost/$initCwd$initBel\")
 [Console]::Out.Flush()
 ";
+
+/// Arkadia's zsh startup files for a pane on the Mac, read through `ZDOTDIR`
+/// (as VS Code's and WezTerm's shell integrations do). Each first reads the
+/// user's own file of the same name from their real folder, so their config
+/// (`ccd`, PATH…) loads as in any terminal; `.zshrc` then adds what
+/// `PWSH_INIT_SCRIPT` gives pwsh, and the last file hands `ZDOTDIR` back.
+#[cfg_attr(windows, allow(dead_code))]
+fn zsh_dotfiles() -> [(&'static str, String); 4] {
+    let rc = format!(
+        "{ZSH_HEADER}{ZSH_HISTFILE}{}{ZSH_HOOKS}if [[ ! -o login ]]; then\n{ZSH_RESTORE}fi\n",
+        zsh_source_user(".zshrc")
+    );
+    [
+        (".zshenv", format!("{ZSH_HEADER}{}", zsh_source_user(".zshenv"))),
+        (".zprofile", format!("{ZSH_HEADER}{}", zsh_source_user(".zprofile"))),
+        (".zshrc", rc),
+        (".zlogin", format!("{ZSH_HEADER}{}{ZSH_RESTORE}", zsh_source_user(".zlogin"))),
+    ]
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+const ZSH_HEADER: &str = "# Written by Arkadia for its terminal panes, rewritten at each start.\n";
+
+/// The user's own startup file `name`, read with `ZDOTDIR` as they have it
+/// (`ARKADIA_USER_ZDOTDIR`, empty or absent: none at all, not `$HOME`, so a
+/// `${ZDOTDIR:-…}` of theirs works), then `ZDOTDIR` on Arkadia's again for
+/// its next file. A user file that moves `ZDOTDIR` moves where their later
+/// files are read from, as without Arkadia.
+#[cfg_attr(windows, allow(dead_code))]
+fn zsh_source_user(name: &str) -> String {
+    format!(
+        r#"__arkadia_zdotdir="$ZDOTDIR"
+if [[ -n "$ARKADIA_USER_ZDOTDIR" ]]; then
+  ZDOTDIR="$ARKADIA_USER_ZDOTDIR"
+else
+  unset ZDOTDIR
+fi
+if [[ "${{ZDOTDIR:-$HOME}}" != "$__arkadia_zdotdir" && -f "${{ZDOTDIR:-$HOME}}/{name}" ]]; then
+  source "${{ZDOTDIR:-$HOME}}/{name}"
+fi
+ARKADIA_USER_ZDOTDIR="$ZDOTDIR"
+ZDOTDIR="$__arkadia_zdotdir"
+"#
+    )
+}
+
+/// macOS's /etc/zshrc, read just before `.zshrc`, puts the history in
+/// `${ZDOTDIR:-$HOME}`: Arkadia's folder at that point.
+#[cfg_attr(windows, allow(dead_code))]
+const ZSH_HISTFILE: &str = r#"if [[ "$HISTFILE" == "$ZDOTDIR/.zsh_history" ]]; then
+  HISTFILE="${ARKADIA_USER_ZDOTDIR:-$HOME}/.zsh_history"
+fi
+"#;
+
+/// The shell's `ZDOTDIR` as the user had it, once every startup file is read.
+#[cfg_attr(windows, allow(dead_code))]
+const ZSH_RESTORE: &str = r#"if [[ -n "$ARKADIA_USER_ZDOTDIR" ]]; then
+  export ZDOTDIR="$ARKADIA_USER_ZDOTDIR"
+else
+  unset ZDOTDIR
+fi
+unset ARKADIA_USER_ZDOTDIR __arkadia_zdotdir
+"#;
+
+/// `PWSH_INIT_SCRIPT` for zsh, after the user's `.zshrc`: the folder (OSC 7,
+/// percent-encoded byte by byte like macOS's Terminal does) before each
+/// prompt, the first one included, and the commands that turn the pane into a chat on
+/// the local model, over any alias of the same name.
+#[cfg_attr(windows, allow(dead_code))]
+const ZSH_HOOKS: &str = r#"__arkadia_osc7() {
+  emulate -L zsh
+  local url_path='' i ch hexch LC_CTYPE=C LC_COLLATE=C LC_ALL= LANG=
+  for ((i = 1; i <= ${#PWD}; ++i)); do
+    ch="$PWD[i]"
+    if [[ "$ch" =~ [/._~A-Za-z0-9-] ]]; then
+      url_path+="$ch"
+    else
+      printf -v hexch '%02X' "'$ch"
+      url_path+="%$hexch"
+    fi
+  done
+  printf '\e]7;file://localhost%s\a' "$url_path"
+}
+__arkadia_open_chat() {
+  emulate -L zsh
+  local account="$1" suffix='' a
+  shift
+  __arkadia_osc7
+  while (( $# )); do
+    a="$1"
+    shift
+    if [[ "$a" == -c || "$a" == --continue ]]; then
+      suffix=';continue'
+    elif [[ "$a" == --resume && $# -gt 0 ]]; then
+      suffix=";resume=$1"
+      shift
+    fi
+  done
+  printf '\e]7777;open-chat;%s%s\a' "$account" "$suffix"
+}
+unalias qwen qwenr ccl cclr 2>/dev/null
+function qwen { __arkadia_open_chat local "$@"; }
+function qwenr { __arkadia_open_chat local --continue "$@"; }
+function ccl { __arkadia_open_chat local "$@"; }
+function cclr { __arkadia_open_chat local --continue "$@"; }
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd __arkadia_osc7
+"#;
+
+/// Writes `zsh_dotfiles` into `dir`, each only if it differs, through a
+/// temporary file renamed over it: a pane starting meanwhile reads the old
+/// file or the new one, never half of one.
+#[cfg_attr(windows, allow(dead_code))]
+fn write_zsh_dotfiles(dir: &Path) -> std::io::Result<()> {
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+    std::fs::create_dir_all(dir)?;
+    for (name, text) in zsh_dotfiles() {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+            continue;
+        }
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("{name}.{}-{seq}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, &path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// The folder of `zsh_dotfiles`, written for this start. Named after their
+/// text: two Arkadia running at once (the daily one, a `tauri dev`, the Lab)
+/// never rewrite each other's files under a starting zsh. None if it could
+/// not be written: the pane's zsh then starts without Arkadia's hooks.
+#[cfg(not(windows))]
+fn zsh_integration_dir() -> Option<PathBuf> {
+    let dir = dirs::data_local_dir()?
+        .join("Arkadia")
+        .join(zsh_dir_name(&zsh_dotfiles()));
+    match write_zsh_dotfiles(&dir) {
+        Ok(()) => Some(dir),
+        Err(e) => {
+            crate::popup::log_line(&format!("zsh integration not written: {e}"));
+            None
+        }
+    }
+}
+
+/// `zsh-<hash of the files' text>`.
+#[cfg_attr(windows, allow(dead_code))]
+fn zsh_dir_name(files: &[(&str, String)]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut hasher);
+    format!("zsh-{:016x}", hasher.finish())
+}
+
+/// The user's zsh (`$SHELL` when it is one), else macOS's.
+#[cfg(not(windows))]
+fn zsh_path() -> PathBuf {
+    std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|p| p.file_name().is_some_and(|n| n == "zsh") && p.is_file())
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
+}
+
+/// A pane's interactive login zsh in `cwd`, with Arkadia's hooks
+/// (`zsh_dotfiles`).
+#[cfg(not(windows))]
+fn zsh_command(cwd: &str) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(zsh_path());
+    cmd.arg("-l");
+    cmd.arg("-i");
+    // zsh keeps the folder's name as given (through a symlink) only if PWD
+    // names it, as `reported_cwd` announced it; Arkadia's own PWD is wherever
+    // it was started from.
+    cmd.env("PWD", cwd);
+    if let Some(dir) = zsh_integration_dir() {
+        // A ZDOTDIR of the user's own is where their files are.
+        match std::env::var_os("ZDOTDIR").filter(|d| !d.is_empty() && Path::new(d) != dir) {
+            Some(user) => cmd.env("ARKADIA_USER_ZDOTDIR", user),
+            None => cmd.env_remove("ARKADIA_USER_ZDOTDIR"),
+        }
+        cmd.env("ZDOTDIR", dir);
+    }
+    cmd
+}
 
 /// Locate a real WezTerm install so the `WEZTERM_*` env vars handed to the PTY
 /// stay valid on any machine. Claude Code's status line (and many TUIs) gate
@@ -757,10 +994,19 @@ fn resolve_wezterm_dir() -> Option<PathBuf> {
 
 /// The folder a dormant pane reports, as its pwsh would: the init script's
 /// OSC 7 carries `(Get-Location).Path`, read back by `parse_osc7`, and pwsh
-/// drops a trailing separator but a drive root's.
-fn reported_cwd(cwd: &str) -> String {
+/// drops a trailing separator but a drive root's. zsh's `$PWD` (the Mac) has
+/// none either, but `/`'s.
+fn reported_cwd(cwd: &str, paths: PathStyle) -> String {
+    if paths == PathStyle::Posix {
+        let trimmed = cwd.trim_end_matches('/');
+        return match trimmed {
+            "" if cwd.is_empty() => String::new(),
+            "" => "/".to_string(),
+            _ => trimmed.to_string(),
+        };
+    }
     let osc = format!("7;file://localhost/{cwd}");
-    let path = parse_osc7(osc.as_bytes()).unwrap_or_else(|| cwd.replace('/', "\\"));
+    let path = parse_osc7(osc.as_bytes(), paths).unwrap_or_else(|| cwd.replace('/', "\\"));
     let trimmed = path.trim_end_matches('\\');
     if trimmed.len() == 2 && trimmed.ends_with(':') {
         format!("{trimmed}\\")
@@ -881,7 +1127,7 @@ fn open_pane(
     if dormant && crate::accounts::prepare_launch(session.account.as_deref()).is_some() {
         crate::accounts::pin_memory_dir(Path::new(&session.cwd));
     }
-    let reported = dormant.then(|| reported_cwd(&session.cwd));
+    let reported = dormant.then(|| reported_cwd(&session.cwd, HOST_PATHS));
     state.sessions.lock().insert(session_id.clone(), session);
 
     // Guarantee a snapshot reaches the frontend even if the very first emit
@@ -930,6 +1176,9 @@ fn pane_command(
     account_id: Option<&str>,
 ) -> CommandBuilder {
     let mut cmd = match program {
+        #[cfg(not(windows))]
+        Program::Shell => zsh_command(cwd),
+        #[cfg(windows)]
         Program::Shell => {
             let mut cmd = CommandBuilder::new("pwsh.exe");
             cmd.arg("-NoLogo");
@@ -1064,7 +1313,7 @@ fn start_process(
     let on_mac = matches!(program, Program::Mac { .. });
     thread::spawn(move || {
         let mut buf = [0u8; 8192];
-        let mut osc_parser = OscParser::new();
+        let mut osc_parser = OscParser::new(HOST_PATHS);
         let mut dump_file = dump_path.as_ref().and_then(|p| {
             std::fs::OpenOptions::new()
                 .create(true)
@@ -1852,19 +2101,19 @@ mod tests {
 
     #[test]
     fn a_dormant_pane_reports_its_folder_as_pwsh_would() {
-        assert_eq!(reported_cwd("C:/Users/A B/proj"), r"C:\Users\A B\proj");
-        assert_eq!(reported_cwd(r"C:\Users\x\"), r"C:\Users\x");
-        assert_eq!(reported_cwd("C:/"), r"C:\");
-        assert_eq!(reported_cwd(r"D:\"), r"D:\");
+        assert_eq!(reported_cwd("C:/Users/A B/proj", PathStyle::Windows), r"C:\Users\A B\proj");
+        assert_eq!(reported_cwd(r"C:\Users\x\", PathStyle::Windows), r"C:\Users\x");
+        assert_eq!(reported_cwd("C:/", PathStyle::Windows), r"C:\");
+        assert_eq!(reported_cwd(r"D:\", PathStyle::Windows), r"D:\");
         // What the reader would have parsed from pwsh's own OSC 7.
-        let mut parser = OscParser::new();
+        let mut parser = OscParser::new(PathStyle::Windows);
         let out = parser.feed(b"\x1b]7;file://localhost/C:\\Users\\A B\\proj\x07");
-        assert_eq!(out.cwds, vec![reported_cwd("C:/Users/A B/proj")]);
+        assert_eq!(out.cwds, vec![reported_cwd("C:/Users/A B/proj", PathStyle::Windows)]);
     }
 
     #[test]
     fn osc_open_chat_parses_allowed_accounts_and_rejects_junk() {
-        let mut parser = OscParser::new();
+        let mut parser = OscParser::new(HOST_PATHS);
         let out = parser.feed(b"\x1b]7777;open-chat;local\x07");
         assert_eq!(
             out.open_chats,
@@ -1905,7 +2154,7 @@ mod tests {
     fn osc_open_chat_refuses_accounts_the_aliases_never_send() {
         // Bytes printed by any program (cat, ssh log) must never open a
         // chat on a real account, `api` or Antigravity.
-        let mut parser = OscParser::new();
+        let mut parser = OscParser::new(HOST_PATHS);
         let id = "0f3a2b1c-1111-2222-3333-444455556666";
         for account in ["main", "api", "antigravity", "acc-2", "LOCAL"] {
             for suffix in [String::new(), ";continue".into(), format!(";resume={id}")] {
@@ -1955,6 +2204,7 @@ mod tests {
         assert_eq!(valid_mac_dir(None), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_a_pane_on_the_mac_starts_ssh() {
         assert!(matches!(shell_program(None), Program::Shell));
@@ -1962,5 +2212,211 @@ mod tests {
             shell_program(Some("~/Projets/x")),
             Program::Mac { dir } if dir == "~/Projets/x"
         ));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn on_the_mac_every_pane_runs_its_own_shell() {
+        assert!(matches!(shell_program(None), Program::Shell));
+        assert!(matches!(shell_program(Some("~/Projets/x")), Program::Shell));
+    }
+
+    #[test]
+    fn a_posix_osc7_keeps_its_slashes_and_is_decoded() {
+        let posix = |s: &[u8]| parse_osc7(s, PathStyle::Posix);
+        assert_eq!(
+            posix(b"7;file://localhost/Users/a%20b/%C3%A9t%C3%A9").as_deref(),
+            Some("/Users/a b/été")
+        );
+        // Another host (macOS's Terminal sends its own), a `%` that encodes
+        // nothing, bytes that are no UTF-8.
+        assert_eq!(posix(b"7;file://Mac.local/tmp").as_deref(), Some("/tmp"));
+        assert_eq!(posix(b"7;file://localhost/a%zz%4").as_deref(), Some("/a%zz%4"));
+        assert_eq!(posix(b"7;file://localhost/a%FF"), None);
+        // pc1 keeps reading pwsh's form, never decoded.
+        assert_eq!(
+            parse_osc7(b"7;file://localhost/C:\\a%20b", PathStyle::Windows).as_deref(),
+            Some(r"C:\a%20b")
+        );
+        assert_eq!(
+            parse_osc7(b"7;file://localhost/Users/x", PathStyle::Windows).as_deref(),
+            Some(r"\Users\x")
+        );
+    }
+
+    #[test]
+    fn a_dormant_pane_reports_its_folder_as_the_macs_zsh_would() {
+        assert_eq!(reported_cwd("/Users/a b/proj/", PathStyle::Posix), "/Users/a b/proj");
+        assert_eq!(reported_cwd("/", PathStyle::Posix), "/");
+        // What the reader parses from `__arkadia_osc7`.
+        let mut parser = OscParser::new(PathStyle::Posix);
+        let out = parser.feed(b"\x1b]7;file://localhost/Users/a%20b/proj\x07");
+        assert_eq!(out.cwds, vec![reported_cwd("/Users/a b/proj", PathStyle::Posix)]);
+    }
+
+    /// Byte offset of `needle` in `text`, which must hold it.
+    fn at(text: &str, needle: &str) -> usize {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing from:\n{text}"))
+    }
+
+    #[test]
+    fn each_zsh_file_reads_the_users_own_with_their_zdotdir_then_hands_back() {
+        let files = zsh_dotfiles();
+        let names: Vec<_> = files.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, [".zshenv", ".zprofile", ".zshrc", ".zlogin"]);
+        for (name, text) in &files {
+            let theirs = at(text, r#"ZDOTDIR="$ARKADIA_USER_ZDOTDIR""#);
+            let source = at(text, &format!(r#"source "${{ZDOTDIR:-$HOME}}/{name}""#));
+            let back = at(text, r#"ZDOTDIR="$__arkadia_zdotdir""#);
+            assert!(theirs < source && source < back, "{name}");
+            // Only the last file read gives the user their ZDOTDIR back.
+            let restores = text.contains("unset ARKADIA_USER_ZDOTDIR");
+            assert_eq!(restores, matches!(*name, ".zshrc" | ".zlogin"), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_zshrc_adds_arkadias_hooks_after_the_users_own() {
+        let rc = &zsh_dotfiles()[2].1;
+        let source = at(rc, r#"source "${ZDOTDIR:-$HOME}/.zshrc""#);
+        assert!(at(rc, "HISTFILE=") < source);
+        for hook in [
+            "add-zsh-hook precmd __arkadia_osc7",
+            "\\e]7;file://localhost%s\\a",
+            "\\e]7777;open-chat;%s%s\\a",
+            "unalias qwen qwenr ccl cclr",
+            "function qwen { __arkadia_open_chat local \"$@\"; }",
+            "function qwenr { __arkadia_open_chat local --continue \"$@\"; }",
+            "function ccl { __arkadia_open_chat local \"$@\"; }",
+            "function cclr { __arkadia_open_chat local --continue \"$@\"; }",
+        ] {
+            assert!(at(rc, hook) > source, "{hook}");
+        }
+        // A login shell hands ZDOTDIR back in `.zlogin`, read after.
+        assert!(at(rc, "if [[ ! -o login ]]") > at(rc, "add-zsh-hook"));
+    }
+
+    #[test]
+    fn zsh_files_of_another_text_go_to_another_folder() {
+        let files = zsh_dotfiles();
+        assert_eq!(zsh_dir_name(&files), zsh_dir_name(&zsh_dotfiles()));
+        let mut changed = files.clone();
+        changed[2].1.push('#');
+        assert_ne!(zsh_dir_name(&files), zsh_dir_name(&changed));
+    }
+
+    #[test]
+    fn zsh_files_are_written_whole_and_left_alone_when_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("zsh");
+        write_zsh_dotfiles(&dir).unwrap();
+        for (name, text) in zsh_dotfiles() {
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), text);
+        }
+        let stamp = std::fs::metadata(dir.join(".zshrc")).unwrap().modified().unwrap();
+        write_zsh_dotfiles(&dir).unwrap();
+        assert_eq!(
+            std::fs::metadata(dir.join(".zshrc")).unwrap().modified().unwrap(),
+            stamp
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4, "no temporary file left");
+    }
+
+    /// The real zsh of the Mac, with a home of its own: the user's files load
+    /// in zsh's order, Arkadia's hooks after them, and the folder and chat
+    /// requests it prints parse back.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macs_zsh_loads_the_users_files_then_arkadias_hooks() {
+        let root = tempfile::tempdir().unwrap();
+        let ark = root.path().join("ark");
+        let home = root.path().join("home");
+        let other = root.path().join("other");
+        let xdg_home = root.path().join("xdg-home");
+        let cwd = root.path().join("a é%b");
+        for dir in [&home, &other, &xdg_home.join("xdg"), &cwd] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        write_zsh_dotfiles(&ark).unwrap();
+        for (name, line) in [
+            (".zshenv", "print -n env,"),
+            (".zprofile", "print -n profile,"),
+            (".zshrc", "print -n rc,; alias ccl=ls; ccd() { :; }"),
+            (".zlogin", "print -n login,"),
+        ] {
+            std::fs::write(home.join(name), format!("{line}\n")).unwrap();
+        }
+        std::fs::write(other.join(".zshrc"), "print -n other-rc,\n").unwrap();
+        // The usual XDG setup: a ZDOTDIR only if none is set.
+        std::fs::write(
+            xdg_home.join(".zshenv"),
+            "export ZDOTDIR=\"${ZDOTDIR:-$HOME/xdg}\"\n",
+        )
+        .unwrap();
+        std::fs::write(xdg_home.join("xdg/.zshrc"), "print -n xdg-rc,\n").unwrap();
+        let id = "0f3a2b1c-1111-2222-3333-444455556666";
+        let script = format!(
+            r#"print -n "[${{ZDOTDIR-unset}}][$HISTFILE]"; whence -w qwen qwenr ccl cclr ccd; cclr --resume {id}; qwen -c"#
+        );
+        let run = |home: &Path, user_zdotdir: Option<&Path>| {
+            let mut cmd = std::process::Command::new("/bin/zsh");
+            cmd.args(["-l", "-i", "-c", &script])
+                .current_dir(&cwd)
+                .env("HOME", home)
+                .env("PWD", &cwd)
+                .env("ZDOTDIR", &ark)
+                .env_remove("ARKADIA_USER_ZDOTDIR");
+            if let Some(dir) = user_zdotdir {
+                cmd.env("ARKADIA_USER_ZDOTDIR", dir);
+            }
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+
+        let out = run(&home, None);
+        let home_s = home.to_str().unwrap();
+        let osc7 = "\x1b]7;file://localhost";
+        // The folder goes with the first prompt (precmd), not during startup.
+        assert!(
+            out.starts_with(&format!("env,profile,rc,login,[unset][{home_s}/.zsh_history]")),
+            "{out:?}"
+        );
+        for name in ["qwen", "qwenr", "ccl", "cclr", "ccd"] {
+            assert!(out.contains(&format!("{name}: function")), "{name}: {out:?}");
+        }
+        assert_eq!(out.matches(osc7).count(), 2, "{out:?}");
+        let parsed = OscParser::new(PathStyle::Posix).feed(out.as_bytes());
+        assert_eq!(parsed.cwds, vec![cwd.to_str().unwrap().to_string(); 2]);
+        assert_eq!(
+            parsed.open_chats,
+            vec![
+                OpenChatRequest {
+                    account: "local".into(),
+                    continue_session: false,
+                    resume: Some(id.into()),
+                },
+                OpenChatRequest {
+                    account: "local".into(),
+                    continue_session: true,
+                    resume: None,
+                },
+            ]
+        );
+
+        // A ZDOTDIR of the user's own is where their files are read from,
+        // and stays theirs once the shell is up.
+        let out = run(&home, Some(&other));
+        let other_s = other.to_str().unwrap();
+        assert!(
+            out.starts_with(&format!("other-rc,[{other_s}][{other_s}/.zsh_history]")),
+            "{out:?}"
+        );
+        let out = run(&xdg_home, None);
+        let xdg_s = xdg_home.join("xdg");
+        let xdg_s = xdg_s.to_str().unwrap();
+        assert!(
+            out.starts_with(&format!("xdg-rc,[{xdg_s}][{xdg_s}/.zsh_history]")),
+            "{out:?}"
+        );
     }
 }

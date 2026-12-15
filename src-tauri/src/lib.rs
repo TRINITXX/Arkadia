@@ -611,24 +611,44 @@ fn open_path(path: String) -> Result<(), String> {
 /// terminal that requested it — used by the worktree merge flow, where Arkadia
 /// closes the requesting terminal and the leftover `git worktree remove` must
 /// still run. `cwd` must be a directory NOT inside the worktree being removed.
+/// On the Mac, a login zsh runs it (the PATH a Finder launch lacks).
 #[tauri::command]
 fn run_detached(command: String, cwd: String) -> Result<(), String> {
     use std::process::Command;
-    let mut c = Command::new("pwsh.exe");
-    c.arg("-NoProfile")
-        .arg("-Command")
-        .arg(&command)
-        .current_dir(&cwd);
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let mut c = Command::new("/bin/zsh");
+        c.arg("-lc")
+            .arg(&command)
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // A process group of its own: the hangup of a closed terminal
+            // never reaches it.
+            .process_group(0);
+        let mut child = c.spawn().map_err(|e| e.to_string())?;
+        // Reaped when it ends, so it never lingers as a zombie.
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut c = Command::new("pwsh.exe");
+        c.arg("-NoProfile")
+            .arg("-Command")
+            .arg(&command)
+            .current_dir(&cwd);
         // CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x200):
         // hidden console of its own, independent of the caller's, so a closed
         // PTY can't kill it. NOT DETACHED_PROCESS (0x8): a console-less pwsh
         // exits 0 without ever running `-Command`.
         c.creation_flags(0x0800_0000 | 0x0000_0200);
+        c.spawn().map(|_| ()).map_err(|e| e.to_string())
     }
-    c.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// `resolve_path_at` for a pane: relative paths are tried against the shell's
@@ -1172,6 +1192,7 @@ mod tests {
         line[..byte_pos].chars().count() + offset
     }
 
+    #[cfg(windows)]
     #[test]
     fn run_detached_actually_runs_the_command() {
         // Spawn success is NOT enough: with DETACHED_PROCESS a console-less
@@ -1188,6 +1209,26 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
         assert!(marker.exists(), "detached pwsh never ran the command");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn run_detached_runs_the_command_in_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let cwd = dir.path().to_string_lossy().to_string();
+        assert!(run_detached("pwd > ran.txt".into(), cwd).is_ok());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !fs::read_to_string(&marker).is_ok_and(|s| !s.is_empty())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let ran_in = fs::read_to_string(&marker).expect("detached zsh never ran the command");
+        assert_eq!(
+            fs::canonicalize(ran_in.trim()).unwrap(),
+            fs::canonicalize(dir.path()).unwrap()
+        );
     }
 
     #[test]
