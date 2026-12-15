@@ -251,7 +251,8 @@ pub(super) fn check_invoke(
     let (panes, _) = mac_registry(hub);
     let (args, _) = peer_link::check_invoke(cmd, args, &panes)?;
     if cmd == "chat_command" {
-        return client::peer_chat_command(&args["command"], hub.snapshot().as_deref());
+        let phone = args["phone"].as_u64();
+        return client::peer_chat_command(&args["command"], hub.snapshot().as_deref(), phone);
     }
     Ok(args)
 }
@@ -579,7 +580,9 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
                         log_line("[peer] the Mac's snapshot is too big for pc1, not sent");
                     }
                     Some(s) => {
-                        let msg = format!(r#"{{"t":"peerState","state":{s}}}"#);
+                        // `phoneChats`: this Mac addresses a phone's chat
+                        // lines to it (`peer:phone:<n>`), pc1 may relay them.
+                        let msg = format!(r#"{{"t":"peerState","state":{s},"phoneChats":true}}"#);
                         if out.send(text(msg)).await.is_err() {
                             break;
                         }
@@ -1004,6 +1007,14 @@ mod tests {
                 "type": "phone_replay", "chatId": MAC_CHAT, "to": "peer",
             }}))
         );
+        // For pc1's phone 4: its replay addressed to it, by pc1.
+        let start = json!({"command": {"type": "start", "chatId": MAC_CHAT}, "phone": 4});
+        assert_eq!(
+            check_invoke(true, &hub, "chat_command", start).unwrap()["command"]["to"],
+            "peer:phone:4"
+        );
+        let forged = json!({"command": {"type": "start", "chatId": MAC_CHAT}, "phone": "4"});
+        assert!(check_invoke(true, &hub, "chat_command", forged).is_err());
         let close = json!({"kind": "closeTab", "tabId": "mac-tab-1"});
         assert!(check_action(true, &hub, &close).is_ok());
         assert_eq!(check_action(false, &hub, &close), Err(LOCKED.into()));

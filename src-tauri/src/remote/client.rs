@@ -191,7 +191,7 @@ pub fn client_target(client: u64) -> String {
 /// `wake` stays: the pane sends it for a key typed in a chat asleep.
 ///
 /// The user acting in the chat, as from the phone.
-const CHAT_DOING: &[&str] = &[
+pub(super) const CHAT_DOING: &[&str] = &[
     "send",
     "interrupt",
     "answer",
@@ -209,7 +209,7 @@ const CHAT_DOING: &[&str] = &[
 
 /// Reads whose answer only this client needs: addressed to it (`to`), never
 /// replayed on pc1's column nor the phones.
-const CHAT_READS: &[&str] = &[
+pub(super) const CHAT_READS: &[&str] = &[
     "older",
     "task_output",
     "agent_history",
@@ -329,9 +329,14 @@ fn chat_command(command: &Value, snapshot: Option<&str>, to: String) -> Result<V
 /// pc1's chat command on a chat of the Mac (`peer_client`), already checked
 /// by `peer_link::check_invoke`: rewritten as a client's is, on the account
 /// the Mac's own snapshot gives the chat, its replay and reads addressed to
-/// the link (`peer_link::PEER_TARGET`, `RemoteHub::chat_line`).
-pub(super) fn peer_chat_command(command: &Value, snapshot: Option<&str>) -> Result<Value, String> {
-    chat_command(command, snapshot, super::peer_link::PEER_TARGET.to_string())
+/// the link (`peer_link::PEER_TARGET`, `RemoteHub::chat_line`), or to pc1's
+/// phone `phone` (`peer:phone:<n>`), which pc1 forwards to it alone.
+pub(super) fn peer_chat_command(
+    command: &Value,
+    snapshot: Option<&str>,
+    phone: Option<u64>,
+) -> Result<Value, String> {
+    chat_command(command, snapshot, super::peer_link::peer_target(phone))
 }
 
 /// Whether a chat pane may send a chat command of `kind` from another
@@ -1109,19 +1114,32 @@ mod tests {
     fn pc1_s_chat_commands_on_the_mac_answer_the_link() {
         let snap = Some(SNAPSHOT);
         assert_eq!(
-            peer_chat_command(&json!({"type": "start", "chatId": "chat-1"}), snap),
+            peer_chat_command(&json!({"type": "start", "chatId": "chat-1"}), snap, None),
             Ok(json!({"accountId": "1e37cada", "command": {
                 "type": "phone_replay", "chatId": "chat-1", "to": "peer",
             }}))
         );
-        let older = peer_chat_command(&json!({"type": "older", "chatId": "chat-2"}), snap);
+        let older = peer_chat_command(&json!({"type": "older", "chatId": "chat-2"}), snap, None);
         assert_eq!(older.unwrap()["command"]["to"], "peer");
         let send = json!({"type": "send", "chatId": "chat-2", "text": "x"});
         assert_eq!(
-            peer_chat_command(&send, snap),
+            peer_chat_command(&send, snap, None),
             Ok(json!({"accountId": null, "command": send}))
         );
-        assert!(peer_chat_command(&json!({"type": "send", "chatId": "term-1"}), snap).is_err());
+        assert!(
+            peer_chat_command(&json!({"type": "send", "chatId": "term-1"}), snap, None).is_err()
+        );
+        // For pc1's phone 3: its replay and reads to it alone, by pc1.
+        let start = json!({"type": "start", "chatId": "chat-1"});
+        let replay = peer_chat_command(&start, snap, Some(3)).unwrap();
+        assert_eq!(replay["command"]["to"], "peer:phone:3");
+        let older = json!({"type": "older", "chatId": "chat-2"});
+        let older = peer_chat_command(&older, snap, Some(3)).unwrap();
+        assert_eq!(older["command"]["to"], "peer:phone:3");
+        assert_eq!(
+            peer_chat_command(&send, snap, Some(3)),
+            Ok(json!({"accountId": null, "command": send}))
+        );
     }
 
     /// `start` replays the chat to this client alone, on the snapshot's

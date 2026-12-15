@@ -29,7 +29,7 @@ use serde_json::Value;
 use tauri::State;
 use tokio::sync::{mpsc, oneshot};
 
-use super::client::{chat_kind_allowed, frame_pane};
+use super::client::{chat_kind_allowed, frame_pane, CHAT_DOING, CHAT_READS};
 use super::RemoteHub;
 use crate::popup::log_line;
 
@@ -55,6 +55,22 @@ const MAX_WAITING: usize = 4 * MAX_CALLS;
 /// `to` of a Mac chat line for pc1 alone (its replay, its own reads), as
 /// the Mac's link addresses it.
 pub const PEER_TARGET: &str = "peer";
+/// Prefix of `to` on a Mac chat line for one of pc1's phones alone
+/// (`peer:phone:<n>`, `<n>` its socket on pc1): its replay, its own reads.
+pub const PEER_PHONE_PREFIX: &str = "peer:phone:";
+
+/// `to` of the Mac's lines for pc1 (`None`) or for pc1's phone `phone`.
+pub fn peer_target(phone: Option<u64>) -> String {
+    match phone {
+        Some(n) => format!("{PEER_PHONE_PREFIX}{n}"),
+        None => PEER_TARGET.to_owned(),
+    }
+}
+
+/// The phone of a line addressed `peer:phone:<n>`.
+fn phone_of(to: &str) -> Option<u64> {
+    to.strip_prefix(PEER_PHONE_PREFIX)?.parse().ok()
+}
 
 /// What pc1 reads of a Mac chat line.
 #[derive(serde::Deserialize)]
@@ -95,15 +111,85 @@ pub const EVENTS: &[&str] = &[
 pub const ACTIONS: &[&str] = &["closeTab", "newTab"];
 
 /// What pc1 relays of a phone to the Mac (`send_for_phone`): its terminal
-/// messages on a Mac pane, and `closeTab` of a Mac tab. Never the page's
-/// `set_shown_panes`, `request_render` or `chat_command`.
+/// messages on a Mac pane, its chat commands on a Mac chat (with its
+/// `phone`, `phone_chat_kind`), and `closeTab` of a Mac tab. Never the
+/// page's `set_shown_panes` or `request_render`.
 const PHONE_COMMANDS: &[&str] = &[
     "send_input",
     "resize_terminal",
     "scroll_terminal",
     "send_mouse_event",
+    "chat_command",
 ];
 const PHONE_ACTIONS: &[&str] = &["closeTab"];
+
+/// The one ask whose answer is everyone's that a phone sends
+/// (`phoneChat.ts` `SHARED`): a client's `refresh_branch` is not its.
+const PHONE_CHAT_SHARED: &[&str] = &["mcp_status"];
+
+/// Whether a phone may send a chat command of `kind` to a Mac chat: what
+/// `phoneChatCommand` lets through on pc1 (`client::CHAT_DOING`,
+/// `CHAT_READS`, `PHONE_CHAT_SHARED`). `start` is its `chatOpen` alone,
+/// which the Mac turns into a replay (`client::peer_chat_command`).
+fn phone_chat_kind(kind: &str) -> bool {
+    [CHAT_DOING, CHAT_READS, PHONE_CHAT_SHARED]
+        .iter()
+        .any(|list| list.contains(&kind))
+}
+
+/// A phone's `chatCommand` on Mac chat `chat_id`, as it goes to the Mac:
+/// its own fields with the chat's id, never an address of its own (`to`),
+/// which the Mac sets (`peer:phone:<n>`). `None`: one the phone may not send
+/// on pc1 either (`phoneChatCommand`).
+pub fn phone_chat_command(chat_id: &str, command: &Value) -> Option<Value> {
+    let mut command = command.as_object()?.clone();
+    let kind = command.get("type")?.as_str()?;
+    if !phone_chat_kind(kind) {
+        return None;
+    }
+    command.remove("to");
+    command.insert("chatId".into(), Value::from(chat_id));
+    Some(Value::Object(command))
+}
+
+/// The phone's words for a link failure (`Side::Pc1`'s), `None` for an
+/// error of the Mac itself, shown as it comes.
+pub fn phone_error(e: &str) -> Option<&'static str> {
+    let side = Side::Pc1;
+    if e == side.not_connected() {
+        Some("Le Mac n'est pas connecté : ce message n'est pas parti.")
+    } else if e == side.left() {
+        Some("Le Mac s'est déconnecté : ce message n'est peut-être pas arrivé.")
+    } else if e == side.late() {
+        Some("Le Mac ne répond plus : ce message n'est peut-être pas arrivé.")
+    } else if e == side.busy() {
+        Some("Le lien avec le Mac est saturé : ce message n'est pas parti.")
+    } else if e.ends_with(NOT_THE_MAC_S) {
+        // `check_invoke`: the pane left the Mac's registry meanwhile.
+        Some("Ce volet n'est plus sur le Mac : ce message n'est pas parti.")
+    } else {
+        None
+    }
+}
+
+/// The tail of `check_invoke`'s refusal of a pane the Mac's registry lacks.
+const NOT_THE_MAC_S: &str = ": not a pane of the Mac";
+
+/// The Mac does not relay chats to phones (an older Mac, `set_phone_chats`).
+const MAC_TOO_OLD: &str = "Mettez à jour Arkadia sur le Mac pour suivre ses chats sur l'iPhone.";
+
+/// A phone's chat call held for the Mac's first `peerState` that never
+/// left: no `peerState` in time (`HOLD_WAIT`), or the link dropped.
+const MAC_SILENT: &str = "Le Mac ne répond pas : ce message n'est pas parti, réessayez.";
+
+/// How long a phone's chat call waits for the Mac's first `peerState`
+/// (`PhoneCall::Held`). With `CALL_TIMEOUT` after it, under the phone's own
+/// wait for a reply (`REQUEST_TIMEOUT_MS`, 20 s, `iphone/src/remote/
+/// connection.ts`), which drops a later one without a word.
+const HOLD_WAIT: Duration = Duration::from_secs(8);
+
+/// How many chat calls a phone may have held at once (`HOLD_WAIT`).
+const MAX_HELD: usize = 8;
 
 /// `host` of a Mac tab in the phone's snapshot (`merge_for_phone`).
 pub const MAC_HOST: &str = "mac";
@@ -178,12 +264,20 @@ impl Side {
         }
     }
 
-    /// Whether a chat line addressed `to` may reach this page: pc1 takes
-    /// the Mac's lines for it (`peer`), the Mac the lines pc1 addressed to
-    /// its socket (`client:<n>`: pc1 sends a socket only its own).
+    fn busy(self) -> &'static str {
+        match self {
+            Side::Pc1 => "the link to the Mac is busy",
+            Side::Mac => "the link to pc1 is busy",
+        }
+    }
+
+    /// Whether a chat line addressed `to` may cross: pc1 takes the Mac's
+    /// lines for it (`peer`) or one of its phones (`peer:phone:<n>`, never
+    /// its page: `route_event`), the Mac the lines pc1 addressed to its
+    /// socket (`client:<n>`: pc1 sends a socket only its own).
     fn takes_line_to(self, to: &str) -> bool {
         match self {
-            Side::Pc1 => to == PEER_TARGET,
+            Side::Pc1 => to == PEER_TARGET || phone_of(to).is_some(),
             Side::Mac => to.starts_with(super::client::CLIENT_PREFIX),
         }
     }
@@ -193,7 +287,7 @@ impl Side {
 pub type Answer = Result<Value, String>;
 
 /// What pc1's page asks of the Mac.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum Call {
     Invoke { cmd: String, args: Value },
     Act { action: Value },
@@ -207,6 +301,25 @@ pub struct Relayed {
     /// A frame's Mac pane, when a phone shows it: the payload goes to the
     /// phones watching it (`RemoteHub::relay_peer_event`).
     pub phone_frame: Option<String>,
+    /// A Mac chat line for the phones (`RemoteHub::relay_peer_event`).
+    pub phone_chat: Option<PhoneLine>,
+}
+
+/// A Mac chat server's line (`line`, as the chat server wrote it) for the
+/// phones, each only if it shows the chat (`PeerLink::show_chat_to_phone`).
+#[derive(Debug, PartialEq)]
+pub enum PhoneLine {
+    /// An event of Mac chat `chat`: to the phones showing it.
+    Shown { chat: String, line: String },
+    /// A line for phone `client` alone (`peer:phone:<n>`), addressed to it
+    /// as pc1's own are (`phone:<n>`): to it only if it shows `chat`.
+    One {
+        client: u64,
+        chat: String,
+        line: String,
+    },
+    /// A Mac chat server stopped: to the phones showing a Mac chat.
+    ServerExit { line: String },
 }
 
 /// The peer session in use: its id (the hub's socket id) and its outbox.
@@ -220,6 +333,35 @@ struct Pending {
     session: u64,
     deadline: Instant,
     answer: oneshot::Sender<Answer>,
+}
+
+/// A call queued on the link: its id, its deadline and its answer (`wait`).
+pub type Sent = (u64, Instant, oneshot::Receiver<Answer>);
+
+/// A phone's call on the Mac (`send_for_phone`), for `sent`.
+#[derive(Debug)]
+pub enum PhoneCall {
+    /// Queued on the link.
+    Sent(Sent),
+    /// A chat call made before the session's first `peerState`: whether
+    /// the Mac relays chats to phones is not known yet (`HeldCall`).
+    Held {
+        key: u64,
+        deadline: Instant,
+        rx: oneshot::Receiver<Result<Sent, String>>,
+    },
+}
+
+/// A phone's chat call held until its session's first `peerState`
+/// (`receive_state`): sent then, in order, if the Mac relays chats to
+/// phones, refused if not; failed if the link drops first or after
+/// `HOLD_WAIT`.
+struct HeldCall {
+    key: u64,
+    session: u64,
+    phone: u64,
+    call: Call,
+    reply: oneshot::Sender<Result<Sent, String>>,
 }
 
 /// The Mac as pc1 knows it (or pc1 as the Mac knows it, `Side`): the link,
@@ -259,9 +401,21 @@ struct Inner {
     /// later is told to the Mac then (`receive_state`). Only the registry's
     /// count (`shown_union`). Kept across sessions, as `shown`.
     phones: BTreeMap<u64, String>,
+    /// pc1 only: the chat each phone shows, by its socket id, whether the
+    /// registry knows it yet or not, as `phones`: one that enters it, or a
+    /// link that comes back, replays it to the phone (`receive_state`).
+    phone_chats: BTreeMap<u64, String>,
+    /// The session in use relays its chats to phones (`set_phone_chats`):
+    /// an older Mac ignores `phone` and would answer pc1's page instead.
+    /// Known once it sent its snapshot (`fresh`).
+    mac_phone_chats: bool,
+    /// The phones' chat calls waiting for that (`HeldCall`), in order.
+    held: Vec<HeldCall>,
     /// What the Mac was last told to send frames of (`shown_union`), in the
     /// session in use.
     told: Vec<String>,
+    /// Counts the link's opens and closes (`epoch`).
+    epoch: u64,
     next_id: u64,
     pending: HashMap<u64, Pending>,
     /// The page's side of each call, until `peer_result` takes it.
@@ -281,6 +435,14 @@ impl Inner {
     fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// Fails every held call (`HeldCall`): the link dropped or another
+    /// session replaced theirs.
+    fn fail_held(&mut self) {
+        for held in std::mem::take(&mut self.held) {
+            let _ = held.reply.send(Err(MAC_SILENT.into()));
+        }
     }
 
     /// The Mac panes the Mac sends frames of: the page's (`page`) first,
@@ -375,7 +537,7 @@ pub fn check_invoke(
     }
     let pane = call_pane(cmd, &args).ok_or_else(|| format!("{cmd} without a pane"))?;
     if !panes.contains(pane) {
-        return Err(format!("{cmd}: not a pane of the Mac"));
+        return Err(format!("{cmd}{NOT_THE_MAC_S}"));
     }
     if cmd != "chat_command" {
         return Ok((args, None));
@@ -391,8 +553,15 @@ pub fn check_invoke(
         return Err("a chat command for the Mac names no recipient".into());
     }
     // The Mac runs it on the account its own snapshot gives the chat, never
-    // the caller's.
-    Ok((serde_json::json!({ "command": command }), None))
+    // the caller's. `phone`: pc1's phone it is for, whose replay and reads
+    // the Mac addresses to it (`peer_target`).
+    let mut checked = serde_json::json!({ "command": command });
+    match args.get("phone") {
+        None => {}
+        Some(phone) if phone.is_u64() => checked["phone"] = phone.clone(),
+        Some(_) => return Err("chat command for a phone without its number".into()),
+    }
+    Ok((checked, None))
 }
 
 /// The project ids of a snapshot, active and grouped. Shared by both
@@ -663,7 +832,10 @@ impl PeerLink {
     pub fn open(&self, session: u64, out: mpsc::Sender<Message>) {
         let mut inner = self.inner.lock();
         inner.pending.clear();
+        inner.fail_held();
         inner.fresh = false;
+        inner.mac_phone_chats = false;
+        inner.epoch += 1;
         inner.told.clear();
         inner.link = Some(Link {
             session,
@@ -769,16 +941,128 @@ impl PeerLink {
         let _ = out.try_send(message);
     }
 
-    /// The peer session `session` closed. Its calls fail at once. Returns
-    /// the `peer-state` payload for the page when it was the one in use.
+    /// The peer session `session` closed. Its calls fail at once, its held
+    /// ones too. Returns the `peer-state` payload for the page when it was
+    /// the one in use.
     pub fn close(&self, session: u64) -> Option<String> {
         let mut inner = self.inner.lock();
         if !inner.is_session(session) {
             return None;
         }
         inner.link = None;
+        inner.epoch += 1;
         inner.pending.retain(|_, p| p.session != session);
+        inner.fail_held();
         Some(inner.state_payload())
+    }
+
+    /// Whether session `session`'s Mac relays its chats to pc1's phones
+    /// (`"phoneChats": true` of its `peerState`), told before its snapshot
+    /// (`receive_state`), which settles the phones' held chat calls. A
+    /// session that sent its snapshot without it gets no chat command of a
+    /// phone: an older Mac would address its replay to pc1's page.
+    pub fn set_phone_chats(&self, session: u64, on: bool) {
+        let mut inner = self.inner.lock();
+        if inner.is_session(session) {
+            inner.mac_phone_chats = on;
+        }
+    }
+
+    /// Changes at every open and close of the link: errors of one drop
+    /// share it (`server::MacErrors`).
+    pub fn epoch(&self) -> u64 {
+        self.inner.lock().epoch
+    }
+
+    /// The chat phone `client` shows from now on (`None`: none; the phone's
+    /// session ending). pc1 only. A Mac chat's lines reach a phone only while
+    /// it shows the chat (`relay_event`); one the registry does not know yet
+    /// is kept, replayed to it once the registry names it (`receive_state`).
+    pub fn show_chat_to_phone(&self, client: u64, chat: Option<&str>) {
+        if self.side != Side::Pc1 {
+            return;
+        }
+        let mut inner = self.inner.lock();
+        match chat {
+            Some(c) => inner.phone_chats.insert(client, c.to_owned()),
+            None => inner.phone_chats.remove(&client),
+        };
+    }
+
+    /// Phone `client`'s session ended: its chat calls held for the Mac's
+    /// first `peerState` (`HeldCall`) never leave. Its phone saw them fail
+    /// with the socket and may send them again from a new one. pc1 only.
+    pub fn forget_phone_held(&self, client: u64) {
+        if self.side != Side::Pc1 {
+            return;
+        }
+        self.inner.lock().held.retain(|h| h.phone != client);
+    }
+
+    /// Asks the Mac to replay to their phones the Mac chats they show that
+    /// `entered` keeps (by phone and chat): they missed its lines (the link
+    /// was away, or the chat was not the Mac's yet). Answers are no one's,
+    /// as `no_one_s`.
+    fn replay_phone_chats(&self, inner: &mut Inner, entered: impl Fn(u64, &str) -> bool) {
+        if !inner.mac_phone_chats {
+            return;
+        }
+        let Some(out) = inner.link.as_ref().map(|l| l.out.clone()) else {
+            return;
+        };
+        let due: Vec<(u64, String)> = inner
+            .phone_chats
+            .iter()
+            .filter(|(p, c)| inner.panes.contains(*c) && entered(**p, c))
+            .map(|(p, c)| (*p, c.clone()))
+            .collect();
+        for (phone, chat) in due {
+            let args = serde_json::json!({
+                "command": { "type": "start", "chatId": chat },
+                "phone": phone,
+            });
+            let message = self.no_one_s(inner, "chat_command", args);
+            if out.try_send(message).is_err() {
+                log_line("[remote] the peer link is full: a phone's Mac chat is not replayed");
+                return;
+            }
+        }
+    }
+
+    /// Settles the phones' chat calls held for this session's first
+    /// `peerState`: sent in their order if the Mac relays chats to phones,
+    /// refused if not (`MAC_TOO_OLD`). Returns the phones and chats whose
+    /// replay (`start`) went: no second one is asked (`replay_phone_chats`).
+    fn release_held(&self, inner: &mut Inner, now: Instant) -> Vec<(u64, String)> {
+        let session = inner.link.as_ref().map(|l| l.session);
+        let (held, kept) = std::mem::take(&mut inner.held)
+            .into_iter()
+            .partition(|h| Some(h.session) == session);
+        inner.held = kept;
+        let mut replayed = Vec::new();
+        for held in held {
+            // Its phone gave up (`sent`): never sent after it was told so.
+            if held.reply.is_closed() {
+                continue;
+            }
+            let answer = if inner.mac_phone_chats {
+                let start = match &held.call {
+                    Call::Invoke { args, .. } if args["command"]["type"] == "start" => {
+                        args["command"]["chatId"].as_str().map(str::to_owned)
+                    }
+                    _ => None,
+                };
+                let sent = self.send(inner, held.call, now, false);
+                if let (Ok(_), Some(chat)) = (&sent, start) {
+                    replayed.push((held.phone, chat));
+                }
+                sent
+            } else {
+                Err(MAC_TOO_OLD.into())
+            };
+            let _ = held.reply.send(answer);
+        }
+        replayed
     }
 
     /// The Mac's snapshot. Returns the `peer-state` payload when it changed.
@@ -815,16 +1099,32 @@ impl PeerLink {
         if !inner.is_session(session) {
             return Ok(None);
         }
-        // The same snapshot again (a return): the phone sees it once more.
+        // The same snapshot again (a return): the phone sees it once more,
+        // and its Mac chat is replayed, its lines lost while away. The
+        // session's first: the phones' chat calls held for it go first.
+        let back = !inner.fresh;
         inner.fresh = true;
         if inner.snapshot.as_deref() == Some(raw.as_str()) {
+            if back {
+                let replayed = self.release_held(&mut inner, Instant::now());
+                let again = |p: u64, c: &str| !replayed.iter().any(|(q, d)| *q == p && d == c);
+                self.replay_phone_chats(&mut inner, again);
+            }
             return Ok(None);
         }
         inner.phone = phone;
         inner.snapshot = Some(raw.into());
-        inner.panes = panes;
+        let known = std::mem::replace(&mut inner.panes, panes);
         inner.tabs = tabs;
         inner.projects = projects;
+        let replayed = if back {
+            self.release_held(&mut inner, Instant::now())
+        } else {
+            Vec::new()
+        };
+        self.replay_phone_chats(&mut inner, |p, c| {
+            (back || !known.contains(c)) && !replayed.iter().any(|(q, d)| *q == p && d == c)
+        });
         if self.side == Side::Pc1 {
             // A phone's pane that just entered the registry (watched before
             // the Mac's snapshot: pc1 restarted, the link back later) is
@@ -878,24 +1178,20 @@ impl PeerLink {
             return None;
         }
         // Read before the lock: a chat line can weigh hundreds of KB. One
-        // addressed to someone else than pc1 never crosses.
+        // addressed to someone else than pc1 or its phones never crosses.
         let chat = if name == CHAT_EVENT {
             let line: String = serde_json::from_str(payload).ok()?;
             let head: LineHead = serde_json::from_str(&line).ok()?;
-            if head
-                .to
-                .as_deref()
-                .is_some_and(|to| !self.side.takes_line_to(to))
-            {
+            let to = head.to.as_deref();
+            if to.is_some_and(|to| !self.side.takes_line_to(to)) {
                 return None;
             }
-            Some(head)
+            let phone = to.and_then(phone_of).filter(|_| self.side == Side::Pc1);
+            Some((head, phone, line))
         } else {
             None
         };
-        // TODO(sub-lot 5, part 3): a Mac chat's lines to the phones that
-        // show it (`peer:phone:<n>`, `server_exit`).
-        let (page, phone_frame) = {
+        let (page, phone_frame, phone_chat) = {
             let inner = self.inner.lock();
             if !inner.is_session(session) {
                 return None;
@@ -908,27 +1204,61 @@ impl PeerLink {
                     }
                     let page = inner.shown.contains(&pane);
                     let phone = inner.phones.values().any(|p| *p == pane);
-                    (page, phone.then_some(pane))
+                    (page, phone.then_some(pane), None)
                 }
                 CHAT_EVENT => {
-                    // A chat server that stopped names no chat: all the Mac's
-                    // chats on its account end with it.
-                    let head = chat?;
-                    let mac_chat = head.chat_id.is_some_and(|c| inner.panes.contains(&c));
-                    if !mac_chat && head.kind.as_deref() != Some("server_exit") {
+                    let (head, phone, line) = chat?;
+                    let mac_chat = head.chat_id.filter(|c| inner.panes.contains(c));
+                    let shows = |client: &u64, chat: &str| {
+                        inner.phone_chats.get(client).is_some_and(|c| c == chat)
+                    };
+                    // pc1 refuses an older Mac's chats to its phones
+                    // (`MAC_TOO_OLD`): none of their lines reach one either.
+                    let to_phones = head.to.is_none() && inner.mac_phone_chats;
+                    if let Some(client) = phone {
+                        // A phone's replay or read: that phone alone, while it
+                        // shows the chat, never the page.
+                        let chat = mac_chat.filter(|c| shows(&client, c))?;
+                        let line = PhoneLine::One { client, chat, line };
+                        (false, None, Some(line))
+                    } else if let Some(chat) = mac_chat {
+                        // pc1's own replay and reads (`peer`): the page alone.
+                        let shown = to_phones && inner.phone_chats.values().any(|c| *c == chat);
+                        (true, None, shown.then_some(PhoneLine::Shown { chat, line }))
+                    } else if head.kind.as_deref() == Some("server_exit") {
+                        // A chat server that stopped names no chat: all the
+                        // Mac's chats on its account end with it.
+                        let shown = to_phones
+                            && inner.phone_chats.values().any(|c| inner.panes.contains(c));
+                        (true, None, shown.then_some(PhoneLine::ServerExit { line }))
+                    } else {
                         return None;
                     }
-                    (true, None)
                 }
-                _ => (true, None),
+                _ => (true, None, None),
             }
         };
-        if !page && phone_frame.is_none() {
+        if !page && phone_frame.is_none() && phone_chat.is_none() {
             return None;
         }
         serde_json::from_str::<IgnoredAny>(payload).ok()?;
         let page = page.then(|| format!(r#"{{"name":{},"payload":{payload}}}"#, Value::from(name)));
-        Some(Relayed { page, phone_frame })
+        // A phone's own line, addressed to it as pc1's own are: parsed only
+        // now, once it is sure to go.
+        let phone_chat = match phone_chat {
+            Some(PhoneLine::One { client, chat, line }) => {
+                let mut event: Value = serde_json::from_str(&line).ok()?;
+                event["to"] = Value::from(format!("{}{client}", super::PHONE_PREFIX));
+                let line = event.to_string();
+                Some(PhoneLine::One { client, chat, line })
+            }
+            other => other,
+        };
+        Some(Relayed {
+            page,
+            phone_frame,
+            phone_chat,
+        })
     }
 
     /// Sends a call to the Mac, in the order the page made them (the
@@ -944,12 +1274,10 @@ impl PeerLink {
     /// A phone's call on a Mac pane or tab (pc1 only, `server`): its
     /// terminal messages (`PHONE_COMMANDS`) and `closeTab`, checked as the
     /// page's are. Its answer comes back here for `wait`, never kept for
-    /// `peer_result`; dropping it gives the call up.
-    pub fn send_for_phone(
-        &self,
-        call: Call,
-        now: Instant,
-    ) -> Result<(u64, Instant, oneshot::Receiver<Answer>), String> {
+    /// `peer_result`; dropping it gives the call up. A chat call before the
+    /// session's first `peerState` is held (`PhoneCall::Held`, `sent`): never
+    /// lost nor refused for a Mac only not heard from yet.
+    pub fn send_for_phone(&self, call: Call, now: Instant) -> Result<PhoneCall, String> {
         let listed = match &call {
             Call::Invoke { cmd, .. } => PHONE_COMMANDS.contains(&cmd.as_str()),
             Call::Act { action } => action["kind"]
@@ -959,8 +1287,69 @@ impl PeerLink {
         if self.side != Side::Pc1 || !listed {
             return Err("not open to the phone on the Mac".into());
         }
+        // A chat command names its phone, and is one the phone may send.
+        let chat = match &call {
+            Call::Invoke { cmd, args } if cmd == "chat_command" => Some(args),
+            _ => None,
+        };
+        if let Some(args) = chat {
+            let kind = args["command"]["type"].as_str().unwrap_or_default();
+            if !args["phone"].is_u64() || !(kind == "start" || phone_chat_kind(kind)) {
+                return Err("not open to the phone on the Mac".into());
+            }
+        }
+        let phone = chat.and_then(|args| args["phone"].as_u64());
         let mut inner = self.inner.lock();
-        self.send(&mut inner, call, now, false)
+        if let (Some(phone), Some(session)) = (phone, inner.link.as_ref().map(|l| l.session)) {
+            if !inner.fresh {
+                let held = inner.held.iter().filter(|h| h.phone == phone).count();
+                if held >= MAX_HELD {
+                    return Err(self.side.busy().into());
+                }
+                let key = inner.next_id();
+                let (reply, rx) = oneshot::channel();
+                inner.held.push(HeldCall {
+                    key,
+                    session,
+                    phone,
+                    call,
+                    reply,
+                });
+                let deadline = now + HOLD_WAIT;
+                return Ok(PhoneCall::Held { key, deadline, rx });
+            }
+            if !inner.mac_phone_chats {
+                return Err(MAC_TOO_OLD.into());
+            }
+        }
+        self.send(&mut inner, call, now, false).map(PhoneCall::Sent)
+    }
+
+    /// A phone's call once on the link: at once if it was (`PhoneCall::Sent`),
+    /// else when its session's first `peerState` settles it, failed after
+    /// `HOLD_WAIT` (`MAC_SILENT`). Waited off the session's loop.
+    pub async fn sent(&self, call: PhoneCall) -> Result<Sent, String> {
+        let (key, deadline, mut rx) = match call {
+            PhoneCall::Sent(sent) => return Ok(sent),
+            PhoneCall::Held { key, deadline, rx } => (key, deadline, rx),
+        };
+        let deadline = tokio::time::Instant::from_std(deadline);
+        match tokio::time::timeout_at(deadline, &mut rx).await {
+            Ok(settled) => settled.unwrap_or_else(|_| Err(MAC_SILENT.into())),
+            Err(_) => {
+                let gave_up = {
+                    let mut inner = self.inner.lock();
+                    let before = inner.held.len();
+                    inner.held.retain(|h| h.key != key);
+                    inner.held.len() < before
+                };
+                if gave_up {
+                    return Err(MAC_SILENT.into());
+                }
+                // Settled meanwhile: its outcome is already there.
+                rx.await.unwrap_or_else(|_| Err(MAC_SILENT.into()))
+            }
+        }
     }
 
     /// Checks and queues `call` on the link; `page`: a call of pc1's page,
@@ -975,11 +1364,18 @@ impl PeerLink {
         inner.sweep(now);
         let (cmd, body, shown) = match call {
             Call::Invoke { cmd, args } => {
-                let args = if args.is_null() {
+                let mut args = if args.is_null() {
                     Value::Object(Default::default())
                 } else {
                     args
                 };
+                // Only pc1 itself addresses a phone (`send_for_phone`): the
+                // page's chat lines are its own.
+                if page {
+                    if let Some(args) = args.as_object_mut() {
+                        args.remove("phone");
+                    }
+                }
                 let (mut args, shown) = check_invoke(&cmd, args, &inner.panes)?;
                 // The page's panes, and what the Mac is told: the phones'
                 // too, after the page's.
@@ -1020,10 +1416,7 @@ impl PeerLink {
         let left = self.side.left();
         let out = &inner.link.as_ref().ok_or(self.side.not_connected())?.out;
         out.try_send(text(msg)).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => match self.side {
-                Side::Pc1 => "the link to the Mac is busy".to_string(),
-                Side::Mac => "the link to pc1 is busy".to_string(),
-            },
+            mpsc::error::TrySendError::Full(_) => self.side.busy().to_string(),
             mpsc::error::TrySendError::Closed(_) => left.to_string(),
         })?;
         // Only once queued: the Mac's panes and pc1's filter stay the same.
@@ -1742,12 +2135,15 @@ mod tests {
     async fn a_phone_reaches_only_the_mac_s_terminals_and_tabs() {
         let (link, mut rx) = connected(1);
         let now = Instant::now();
-        let (id, deadline, answer) = link
+        let PhoneCall::Sent((id, deadline, answer)) = link
             .send_for_phone(
                 invoke("send_input", json!({"sessionId": MAC_PANE, "bytes": [104]})),
                 now,
             )
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("a terminal call is never held");
+        };
         let sent = texts(&mut rx);
         assert_eq!(sent[0]["t"], "peerInvoke");
         assert_eq!(sent[0]["id"], id);
@@ -1849,6 +2245,9 @@ mod tests {
             .receive_event(1, CHAT_EVENT, &line("phone:1"))
             .is_none());
         assert!(link.receive_event(1, CHAT_EVENT, &line("peer")).is_none());
+        assert!(link
+            .receive_event(1, CHAT_EVENT, &line("peer:phone:1"))
+            .is_none());
     }
 
     /// The `(cmd, args)` of each call pc1 sent the Mac.
@@ -1886,6 +2285,7 @@ mod tests {
             Relayed {
                 page: None,
                 phone_frame: Some(MAC_PANE.into()),
+                phone_chat: None,
             }
         );
         // The same pane again: asked for a frame, the Mac's panes the same.
@@ -2108,5 +2508,362 @@ mod tests {
         on_mac.show_to_phone(5, Some(PC1_PANE));
         assert!(texts(&mut rx3).is_empty());
         assert!(on_mac.inner.lock().phones.is_empty());
+    }
+
+    /// A Mac chat line as the link carries it: the line, a JSON string.
+    fn chat_line(line: Value) -> String {
+        Value::from(line.to_string()).to_string()
+    }
+
+    /// A line for one phone (`peer:phone:<n>`) goes to that phone alone,
+    /// while it shows the chat, addressed as pc1's own (`phone:<n>`), and
+    /// never to the page; one for no Mac chat, nowhere.
+    #[test]
+    fn a_phone_s_mac_chat_line_reaches_that_phone_never_the_page() {
+        let (link, _rx) = connected(1);
+        link.show_chat_to_phone(5, Some(MAC_CHAT));
+        link.show_chat_to_phone(6, Some(MAC_CHAT));
+        let line = |to: &str| json!({"type": "attached", "chatId": MAC_CHAT, "to": to});
+        assert_eq!(
+            link.relay_event(1, CHAT_EVENT, &chat_line(line("peer:phone:5"))),
+            Relayed {
+                page: None,
+                phone_frame: None,
+                phone_chat: Some(PhoneLine::One {
+                    client: 5,
+                    chat: MAC_CHAT.into(),
+                    line: line("phone:5").to_string(),
+                }),
+            }
+        );
+        // A phone not on that chat, a chat of pc1's, a forged number.
+        link.show_chat_to_phone(6, Some(PC1_PANE));
+        for nowhere in [
+            line("peer:phone:6"),
+            line("peer:phone:7"),
+            line("peer:phone:x"),
+            json!({"type": "attached", "chatId": PC1_PANE, "to": "peer:phone:5"}),
+            json!({"type": "server_exit", "to": "peer:phone:5"}),
+        ] {
+            assert_eq!(
+                link.relay_event(1, CHAT_EVENT, &chat_line(nowhere.clone())),
+                Relayed::default(),
+                "{nowhere}"
+            );
+        }
+        // Phone 5 left the chat: its late answer reaches no one.
+        link.show_chat_to_phone(5, None);
+        assert_eq!(
+            link.relay_event(1, CHAT_EVENT, &chat_line(line("peer:phone:5"))),
+            Relayed::default()
+        );
+    }
+
+    /// A Mac chat's own events reach the page and, when a phone shows the
+    /// chat, the phones; pc1's own replay (`peer`), the page alone. A Mac
+    /// chat server's end goes to the phones only while one shows a Mac chat.
+    #[test]
+    fn a_mac_chat_s_events_reach_the_phones_only_when_one_shows_it() {
+        let (link, _rx) = connected(1);
+        link.set_phone_chats(1, true);
+        let live = json!({"type": "sdk", "chatId": MAC_CHAT});
+        let exit = json!({"type": "server_exit", "accountId": null});
+        let page_only = |line: &Value| {
+            let relayed = link.relay_event(1, CHAT_EVENT, &chat_line(line.clone()));
+            relayed.page.is_some() && relayed.phone_chat.is_none()
+        };
+        assert!(page_only(&live), "no phone on it");
+        assert!(page_only(&exit), "no phone on a Mac chat");
+        link.show_chat_to_phone(5, Some(MAC_CHAT));
+        let relayed = link.relay_event(1, CHAT_EVENT, &chat_line(live.clone()));
+        assert!(relayed.page.is_some());
+        assert_eq!(
+            relayed.phone_chat,
+            Some(PhoneLine::Shown {
+                chat: MAC_CHAT.into(),
+                line: live.to_string(),
+            })
+        );
+        let relayed = link.relay_event(1, CHAT_EVENT, &chat_line(exit.clone()));
+        assert!(relayed.page.is_some());
+        assert_eq!(
+            relayed.phone_chat,
+            Some(PhoneLine::ServerExit {
+                line: exit.to_string()
+            })
+        );
+        let replay = json!({"type": "attached", "chatId": MAC_CHAT, "to": "peer"});
+        assert!(page_only(&replay));
+        // A phone on pc1's chat only: no Mac chat server's end for it.
+        link.show_chat_to_phone(5, Some(PC1_PANE));
+        assert!(page_only(&exit));
+    }
+
+    /// A phone's chat command goes to the Mac with its number, and only
+    /// one the phone may send; never while the Mac does not relay chats to
+    /// phones (an older one). The page never addresses a phone.
+    #[test]
+    fn a_phone_s_chat_command_names_it_and_needs_a_mac_that_relays_it() {
+        let (link, mut rx) = connected(1);
+        let now = Instant::now();
+        let start = || {
+            invoke(
+                "chat_command",
+                json!({"command": {"type": "start", "chatId": MAC_CHAT}, "phone": 5}),
+            )
+        };
+        assert_eq!(
+            link.send_for_phone(start(), now).err(),
+            Some(MAC_TOO_OLD.into())
+        );
+        assert!(texts(&mut rx).is_empty());
+        link.set_phone_chats(1, true);
+        assert!(link.send_for_phone(start(), now).is_ok());
+        assert_eq!(
+            invoked(&mut rx),
+            [(
+                "chat_command".into(),
+                json!({"command": {"type": "start", "chatId": MAC_CHAT}, "phone": 5})
+            )]
+        );
+        for args in [
+            json!({"command": {"type": "send", "chatId": MAC_CHAT}}),
+            json!({"command": {"type": "send", "chatId": MAC_CHAT}, "phone": "5"}),
+            json!({"command": {"type": "close", "chatId": MAC_CHAT}, "phone": 5}),
+            json!({"command": {"type": "phone_replay", "chatId": MAC_CHAT}, "phone": 5}),
+            json!({"command": {"type": "send", "chatId": PC1_PANE}, "phone": 5}),
+        ] {
+            assert!(
+                link.send_for_phone(invoke("chat_command", args.clone()), now)
+                    .is_err(),
+                "{args}"
+            );
+        }
+        assert!(texts(&mut rx).is_empty());
+        // The page's own: whatever it says, never a phone's.
+        let page = invoke(
+            "chat_command",
+            json!({"command": {"type": "start", "chatId": MAC_CHAT}, "phone": 5}),
+        );
+        link.call(page, now).unwrap();
+        assert_eq!(
+            invoked(&mut rx),
+            [(
+                "chat_command".into(),
+                json!({"command": {"type": "start", "chatId": MAC_CHAT}})
+            )]
+        );
+        // A newer session starts unknown: held until its `peerState`.
+        let (out, _rx2) = mpsc::channel(64);
+        link.open(2, out);
+        assert!(matches!(
+            link.send_for_phone(start(), now),
+            Ok(PhoneCall::Held { .. })
+        ));
+    }
+
+    /// A phone's chat command between the link's open and the Mac's first
+    /// `peerState`: held, then sent in order on a `peerState` with
+    /// `phoneChats`, its replay asked once; nothing is sent before.
+    #[tokio::test]
+    async fn a_phone_s_chat_command_waits_for_the_mac_s_first_state() {
+        let link = PeerLink::new(Side::Pc1);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        texts(&mut rx);
+        link.show_chat_to_phone(5, Some(MAC_CHAT));
+        let now = Instant::now();
+        let chat = |command: Value| invoke("chat_command", json!({"command": command, "phone": 5}));
+        let start = json!({"type": "start", "chatId": MAC_CHAT});
+        let send = json!({"type": "send", "chatId": MAC_CHAT, "text": "hi"});
+        let held =
+            [start.clone(), send.clone()].map(|c| link.send_for_phone(chat(c), now).unwrap());
+        assert!(held.iter().all(|c| matches!(c, PhoneCall::Held { .. })));
+        assert!(texts(&mut rx).is_empty(), "nothing before its peerState");
+        link.set_phone_chats(1, true);
+        link.receive_state(1, &mac_snapshot(), Some(PC1_SNAPSHOT))
+            .unwrap();
+        let sent: Vec<Value> = invoked(&mut rx)
+            .into_iter()
+            .filter(|(cmd, _)| cmd == "chat_command")
+            .map(|(_, args)| args["command"].clone())
+            .collect();
+        assert_eq!(sent, [start, send], "in order, no second replay");
+        for call in held {
+            let (id, deadline, answer) = link.sent(call).await.unwrap();
+            link.receive_reply(1, id, Ok(Value::Null));
+            assert_eq!(link.wait(id, deadline, answer).await, Ok(Value::Null));
+        }
+    }
+
+    /// A phone whose session ends while its chat command is held: the
+    /// command never leaves, even once the Mac's `peerState` comes; another
+    /// phone's held one still does.
+    #[tokio::test]
+    async fn a_gone_phone_s_held_chat_command_never_leaves() {
+        let link = PeerLink::new(Side::Pc1);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        texts(&mut rx);
+        let now = Instant::now();
+        let call = |phone: u64, text: &str| {
+            invoke(
+                "chat_command",
+                json!({"command": {"type": "send", "chatId": MAC_CHAT, "text": text}, "phone": phone}),
+            )
+        };
+        let gone = link.send_for_phone(call(5, "gone"), now).unwrap();
+        let kept = link.send_for_phone(call(6, "kept"), now).unwrap();
+        link.forget_phone_held(5);
+        link.set_phone_chats(1, true);
+        link.receive_state(1, &mac_snapshot(), Some(PC1_SNAPSHOT))
+            .unwrap();
+        let sent: Vec<Value> = invoked(&mut rx)
+            .into_iter()
+            .filter(|(cmd, _)| cmd == "chat_command")
+            .map(|(_, args)| args["command"]["text"].clone())
+            .collect();
+        assert_eq!(sent, [json!("kept")]);
+        assert_eq!(link.sent(gone).await.err(), Some(MAC_SILENT.into()));
+        assert!(link.sent(kept).await.is_ok());
+    }
+
+    /// Held, then a `peerState` without `phoneChats` (an older Mac): refused
+    /// with « Mettez à jour », nothing sent; only now, never before it.
+    #[tokio::test]
+    async fn a_held_chat_command_is_refused_by_an_older_mac_s_state() {
+        let link = PeerLink::new(Side::Pc1);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        texts(&mut rx);
+        let older = json!({"command": {"type": "older", "chatId": MAC_CHAT}, "phone": 5});
+        let held = link
+            .send_for_phone(invoke("chat_command", older), Instant::now())
+            .unwrap();
+        link.set_phone_chats(1, false);
+        link.receive_state(1, &mac_snapshot(), Some(PC1_SNAPSHOT))
+            .unwrap();
+        assert_eq!(link.sent(held).await.err(), Some(MAC_TOO_OLD.into()));
+        assert!(invoked(&mut rx)
+            .iter()
+            .all(|(cmd, _)| cmd != "chat_command"));
+    }
+
+    /// A held chat command fails in French when the Mac's `peerState` does
+    /// not come in time, when the link drops or another session replaces
+    /// it, and is never sent after; a phone holds `MAX_HELD` at most.
+    #[tokio::test]
+    async fn a_held_chat_command_fails_in_french_on_silence_or_drop() {
+        let link = PeerLink::new(Side::Pc1);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        texts(&mut rx);
+        let call = |phone: u64| {
+            invoke(
+                "chat_command",
+                json!({"command": {"type": "send", "chatId": MAC_CHAT}, "phone": phone}),
+            )
+        };
+        // Its wait already over: given up, and not sent once the state comes.
+        let late = link
+            .send_for_phone(call(5), Instant::now() - HOLD_WAIT)
+            .unwrap();
+        assert_eq!(link.sent(late).await.err(), Some(MAC_SILENT.into()));
+        // The cap, per phone.
+        let now = Instant::now();
+        let five: Vec<PhoneCall> = (0..MAX_HELD)
+            .map(|_| link.send_for_phone(call(5), now).unwrap())
+            .collect();
+        assert_eq!(
+            link.send_for_phone(call(5), now).err(),
+            Some(Side::Pc1.busy().into())
+        );
+        let six = link.send_for_phone(call(6), now).unwrap();
+        // The link drops: all fail, at once.
+        link.close(1);
+        for held in five.into_iter().chain([six]) {
+            assert_eq!(link.sent(held).await.err(), Some(MAC_SILENT.into()));
+        }
+        // Another session replaces the one it was held for.
+        let (out, _rx2) = mpsc::channel(64);
+        link.open(2, out);
+        let held = link.send_for_phone(call(5), now).unwrap();
+        let (out, mut rx3) = mpsc::channel(64);
+        link.open(3, out);
+        assert_eq!(link.sent(held).await.err(), Some(MAC_SILENT.into()));
+        texts(&mut rx3);
+        link.set_phone_chats(3, true);
+        link.receive_state(3, &mac_snapshot(), Some(PC1_SNAPSHOT))
+            .unwrap();
+        assert!(invoked(&mut rx3)
+            .iter()
+            .all(|(cmd, _)| cmd != "chat_command"));
+        assert!(invoked(&mut rx)
+            .iter()
+            .all(|(cmd, _)| cmd != "chat_command"));
+    }
+
+    /// An older Mac's chats reach no phone (pc1 refuses them): neither a
+    /// chat's own events nor a chat server's end, the page all of them.
+    #[test]
+    fn an_older_mac_s_chat_lines_reach_no_phone() {
+        let (link, _rx) = connected(1);
+        link.set_phone_chats(1, false);
+        link.show_chat_to_phone(5, Some(MAC_CHAT));
+        for line in [
+            json!({"type": "sdk", "chatId": MAC_CHAT}),
+            json!({"type": "server_exit", "accountId": null}),
+        ] {
+            let relayed = link.relay_event(1, CHAT_EVENT, &chat_line(line.clone()));
+            assert!(relayed.page.is_some(), "{line}");
+            assert_eq!(relayed.phone_chat, None, "{line}");
+        }
+    }
+
+    /// The chat each phone shows is replayed to it by the Mac when the Mac's
+    /// snapshot first names it and when the link returns: it missed its
+    /// lines. Never by an older Mac, never a chat it does not have.
+    #[test]
+    fn a_phone_s_mac_chat_is_replayed_when_named_or_back() {
+        let replays = |rx: &mut mpsc::Receiver<Message>| -> Vec<Value> {
+            invoked(rx)
+                .into_iter()
+                .filter(|(cmd, _)| cmd == "chat_command")
+                .map(|(_, args)| args)
+                .collect()
+        };
+        let replay =
+            |phone: u64| json!({"command": {"type": "start", "chatId": MAC_CHAT}, "phone": phone});
+        let link = PeerLink::new(Side::Pc1);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        link.set_phone_chats(1, true);
+        // Shown before the Mac's snapshot names it (pc1 restarted).
+        link.show_chat_to_phone(5, Some(MAC_CHAT));
+        link.show_chat_to_phone(6, Some(PC1_PANE));
+        assert!(replays(&mut rx).is_empty());
+        link.receive_state(1, &mac_snapshot(), Some(PC1_SNAPSHOT))
+            .unwrap();
+        assert_eq!(replays(&mut rx), [replay(5)]);
+        // Another snapshot that still names it: nothing more.
+        let mut more = mac_snapshot();
+        more["active"][0]["tabs"][0]["title"] = json!("renamed");
+        link.receive_state(1, &more, Some(PC1_SNAPSHOT)).unwrap();
+        assert!(replays(&mut rx).is_empty());
+        // The link returns with the same snapshot: replayed again.
+        link.close(1);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(2, out);
+        link.set_phone_chats(2, true);
+        link.receive_state(2, &more, Some(PC1_SNAPSHOT)).unwrap();
+        assert_eq!(replays(&mut rx), [replay(5)]);
+        // An older Mac comes back: nothing asked of it.
+        link.close(2);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(3, out);
+        link.set_phone_chats(3, false);
+        link.receive_state(3, &mac_snapshot(), Some(PC1_SNAPSHOT))
+            .unwrap();
+        assert!(replays(&mut rx).is_empty());
     }
 }

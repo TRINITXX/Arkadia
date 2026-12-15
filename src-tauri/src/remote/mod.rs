@@ -132,7 +132,39 @@ impl RemoteHub {
                 tx.send_replace(Some(payload.into()));
             }
         }
+        if let Some(line) = relayed.phone_chat {
+            self.relay_mac_chat_line(line);
+        }
         relayed.page
+    }
+
+    /// A Mac chat's line to the phones it is for, each only while it shows
+    /// that chat (or, for a chat server's end, a Mac chat).
+    fn relay_mac_chat_line(&self, line: peer_link::PhoneLine) {
+        use peer_link::PhoneLine;
+        let chats = self.chats.lock();
+        match line {
+            PhoneLine::Shown { chat, line } => {
+                for phone in chats.values() {
+                    if phone.chat.as_deref() == Some(chat.as_str()) {
+                        let _ = phone.out.send(chat_message(&line));
+                    }
+                }
+            }
+            PhoneLine::One { client, chat, line } => {
+                let phone = chats.get(&client);
+                if let Some(phone) = phone.filter(|p| p.chat.as_deref() == Some(chat.as_str())) {
+                    let _ = phone.out.send(chat_message(&line));
+                }
+            }
+            PhoneLine::ServerExit { line } => {
+                for phone in chats.values() {
+                    if phone.chat.as_deref().is_some_and(|c| self.peer.owns(c)) {
+                        let _ = phone.out.send(chat_message(&line));
+                    }
+                }
+            }
+        }
     }
 
     /// Whether a connected phone shows `pane` right now.
@@ -224,12 +256,13 @@ impl RemoteHub {
     /// only when a phone shows a chat or the line names one.
     ///
     /// On the Mac, a line addressed to pc1's link (`to: "peer"`, pc1's replay
-    /// and reads, `client::peer_chat_command`) goes to the link alone, and
-    /// nowhere while it is closed.
+    /// and reads, `client::peer_chat_command`, or `peer:phone:<n>`, one of
+    /// pc1's phones') goes to the link alone, and nowhere while it is closed.
     pub fn chat_line(&self, line: &str) -> bool {
+        // `"to":"peer` also starts `"to":"peer:phone:<n>"`.
         let addressed = line.contains(r#""to":"phone:"#)
             || line.contains(r#""to":"client:"#)
-            || line.contains(r#""to":"peer""#);
+            || line.contains(r#""to":"peer"#);
         if !addressed && !self.chats.lock().values().any(|p| p.chat.is_some()) {
             return true;
         }
@@ -238,7 +271,7 @@ impl RemoteHub {
         };
         let chats = self.chats.lock();
         if let Some(to) = head.to {
-            if to == peer_link::PEER_TARGET {
+            if to == peer_link::PEER_TARGET || to.starts_with(peer_link::PEER_PHONE_PREFIX) {
                 if let Some(link) = self.peer_chat.lock().as_ref() {
                     let _ = link.send(client::chat_event_message(line));
                 }
@@ -267,10 +300,15 @@ impl RemoteHub {
     }
 
     /// A chat server stopped (`server_exit`): every phone showing a chat
-    /// hears it, and opens its chat again once the page resumed it.
+    /// hears it, and opens its chat again once the page resumed it. Not one
+    /// showing a Mac chat: the Mac's servers say their own end.
     pub fn chat_server_exit(&self, line: &str) {
         for phone in self.chats.lock().values() {
-            if phone.chat.is_some() {
+            if phone
+                .chat
+                .as_deref()
+                .is_some_and(|c| !self.peer.routes_phone_pane(c))
+            {
                 let _ = phone.out.send(chat_message(line));
             }
         }
@@ -322,9 +360,15 @@ fn publish_state(hub: &Arc<RemoteHub>, snapshot: String) {
         true
     });
     if changed {
-        let hub = hub.clone();
-        tauri::async_runtime::spawn_blocking(move || hub.refresh_phone_state());
+        refresh_phone_state_later(hub);
     }
+}
+
+/// `refresh_phone_state` on a blocking thread: it parses both snapshots and
+/// may wait on `phone_merge`, never on a socket's loop nor the main thread.
+fn refresh_phone_state_later(hub: &Arc<RemoteHub>) {
+    let hub = hub.clone();
+    tauri::async_runtime::spawn_blocking(move || hub.refresh_phone_state());
 }
 
 /// The window's answer to a relayed action (`remote-action`), for the phone
