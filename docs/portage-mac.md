@@ -38,12 +38,21 @@ But d'Alexis : travailler en local depuis le Mac grâce à Arkadia, vite même e
 
 - Un interrupteur pc1 / Mac, dans l'appli du Mac seulement, en bas de la barre latérale au-dessus de « + Project » (« Nouvelles sessions sur », pc1 | Mac ; maquette A choisie le 15/12 : `.screenshots/interrupteur-pc1-mac-a-bas-de-barre_v1.png`). Sur « Mac », les nouvelles sessions qu'Alexis ouvre depuis le Mac tournent sur le Mac : terminaux et conversations de la vue chat (serveur des conversations sur le Mac). Celles ouvertes depuis l'écran de pc1 ou l'iPhone restent sur pc1.
 - Les sessions déjà ouvertes restent où elles tournent : seules les nouvelles suivent l'interrupteur.
-- pc1 garde la liste unique des onglets, comme aujourd'hui. Les onglets du Mac y figurent, mais leur calcul et le clavier restent sur le Mac : l'appli du Mac les joint en direct. Elle a toujours besoin de pc1 pour s'ouvrir.
+- pc1 garde la liste unique des onglets quand il est allumé. Les onglets du Mac y figurent, mais leur calcul et le clavier restent sur le Mac : l'appli du Mac les joint en direct. Le Mac tient lui-même la liste de ses sessions, dès le premier lot.
 - Les sessions du Mac se voient partout (écran de pc1, appli iPhone), relayées par pc1, avec un logo Apple à droite.
 - Projet absent du Mac : copié depuis GitHub sur le Mac, puis la session s'y ouvre.
 - Le réglage « Sur le Mac… » par projet disparaît : l'interrupteur suffit.
 - Boutons de la barre et d'invite : toujours sur pc1 (scripts Windows).
-- Pas de secours si pc1 tombe en panne, pour l'instant. L'écran du Mac se pilote depuis l'iPhone par RustDesk.
+- Compte Claude d'une session du Mac : celui que choisit la rotation de pc1. pc1 éteint, le dernier choisi. Le bouton des comptes reste sur le Mac, avec chaque compte.
+- Sessions du Mac dans « Sessions récentes » : plus tard, chantier à part.
+- Le Mac ne se met jamais en veille (`SleepDisabled`), écran fermé compris : ses sessions tournent.
+
+### pc1 éteint (choix d'Alexis du 15/12/2026 après-midi, remplace « pas de secours »)
+
+- L'appli du Mac s'ouvre quand même : elle garde une copie de la page de pc1, mise à jour à chaque connexion, et ne montre que ses propres sessions (terminaux et chats), sur les projets présents sur le Mac.
+- Les onglets de pc1 restent affichés en gris, impossibles à ouvrir. Les projets sont ceux de pc1 (copie gardée sur le Mac), en gris s'ils manquent sur le Mac.
+- Au retour de pc1, Arkadia le rejoint tout seul, sans fermer les sessions du Mac, qui entrent dans la liste de pc1 (logo Apple, visibles sur pc1 et l'iPhone).
+- L'iPhone ne voit pas les sessions du Mac tant que pc1 est éteint.
 
 ## pc1 avant le départ
 
