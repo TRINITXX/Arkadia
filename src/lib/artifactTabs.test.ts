@@ -18,6 +18,8 @@ import {
   showOpenCli,
   showSimulator,
   SIMULATOR_URL,
+  parseSimulatorWidths,
+  simulatorKind,
   simulatorPanelWidth,
   simulatorUrl,
   updateChrome,
@@ -582,11 +584,35 @@ describe("artifact tabs", () => {
       expect(closesLastSimulator(closeArtifact(two, "t1", "k1"))).toBe(false);
     });
 
-    it("narrows the panel to the device", () => {
-      expect(simulatorPanelWidth("iPhone 17 Pro Max")).toBe(426);
-      expect(simulatorPanelWidth(null)).toBe(426);
-      expect(simulatorPanelWidth("iPad Pro 13-inch (M5)")).toBe(546);
-      expect(simulatorPanelWidth("iPhone Duo")).toBe(706);
+    it("starts the panel narrow, by device", () => {
+      expect(simulatorPanelWidth("iPhone 17 Pro Max")).toBe(366);
+      expect(simulatorPanelWidth(null)).toBe(366);
+      expect(simulatorPanelWidth("iPad Pro 13-inch (M5)")).toBe(426);
+      expect(simulatorPanelWidth("iPhone Duo")).toBe(566);
+    });
+
+    it("tells a device's family by its name", () => {
+      expect(simulatorKind(null)).toBe("iphone");
+      expect(simulatorKind("iPhone 17 Pro Max")).toBe("iphone");
+      expect(simulatorKind("iPad Pro 13-inch (M5)")).toBe("ipad");
+      expect(simulatorKind("iPhone Duo")).toBe("duo");
+    });
+
+    it("keeps only numbers under the three families from a store", () => {
+      expect(
+        parseSimulatorWidths({ iphone: 300, ipad: 450.5, duo: 700 }),
+      ).toEqual({ iphone: 300, ipad: 450.5, duo: 700 });
+      expect(
+        parseSimulatorWidths({
+          iphone: "300",
+          ipad: Number.NaN,
+          duo: null,
+          watch: 200,
+        }),
+      ).toEqual({});
+      expect(parseSimulatorWidths(undefined)).toEqual({});
+      expect(parseSimulatorWidths([300])).toEqual({});
+      expect(parseSimulatorWidths(42)).toEqual({});
     });
 
     const DUO = "79BD3AD2-9911-4935-B7F0-61DCD4D1C1DF";

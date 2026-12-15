@@ -35,6 +35,37 @@ const HOP_BY_HOP = new Set([
   'upgrade',
 ]);
 
+/** Hides serve-sim's « serve-sim » wordmark (a link to its repository, two
+ *  copies) so the device-name pill fits between the side buttons on a narrow
+ *  panel: `visibility`, not `display`, keeps the layout. The page sends no
+ *  Content-Security-Policy, so an inline style applies. The same CSS lives in
+ *  `src-tauri/src/artifact_view.rs` (`HIDE_WORDMARK`, the native window of
+ *  pc1): keep them alike. */
+export const WORDMARK_STYLE =
+  '<style>a[href="https://github.com/EvanBacon/serve-sim"] { visibility: hidden !important; }</style>';
+
+/** `html` with the wordmark hidden: the style goes before the first
+ *  `</head>`; a page without one is left as it is. */
+export function hideWordmark(html) {
+  const at = html.search(/<\/head>/i);
+  return at === -1 ? html : html.slice(0, at) + WORDMARK_STYLE + html.slice(at);
+}
+
+/** Whether an answer is serve-sim's page, readable as it is: HTML, in UTF-8,
+ *  not compressed. */
+export function isRewritablePage(headers) {
+  const type = String(headers['content-type'] ?? '');
+  if (!/^text\/html\b/i.test(type) || /charset\s*=\s*(?!"?utf-?8)/i.test(type)) return false;
+  const encoding = headers['content-encoding'];
+  return encoding === undefined || encoding === 'identity';
+}
+
+/** The request as the relay sends it to serve-sim: end to end, and asking for
+ *  no compression, so the page can be rewritten on its way back. */
+export function upstreamHeaders(headers) {
+  return { ...endToEnd(headers), 'accept-encoding': 'identity' };
+}
+
 /** `headers` (Node's, lower-case) without the hop-by-hop ones. */
 export function endToEnd(headers) {
   const out = {};

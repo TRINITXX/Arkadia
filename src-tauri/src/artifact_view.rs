@@ -194,6 +194,19 @@ const SENT_BRIDGE: &str = r#"(() => {
   }
 })();"#;
 
+/// Runs in the simulator window's pages (on Windows its frames too). Hides
+/// serve-sim's « serve-sim » wordmark (a link to its repository, two copies)
+/// so the device-name pill fits between the side buttons on a narrow panel:
+/// `visibility`, not `display`, keeps the layout. The script runs before the
+/// document has any element: a constructed sheet needs none, nor a CSP
+/// exception. The same CSS lives in `mac/sim-https/policy.mjs`, for the Mac
+/// page: keep them alike.
+const HIDE_WORDMARK: &str = r#"(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('a[href="https://github.com/EvanBacon/serve-sim"] { visibility: hidden !important; }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+})();"#;
+
 fn is_sent_signal(url: &Url) -> bool {
     url.host_str() == Some(SENT_HOST)
 }
@@ -327,7 +340,7 @@ pub async fn artifact_view_show(
     let title_key = key.clone();
     let sent_app = app.clone();
     let sent_key = key.clone();
-    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
         .parent(&main)
         .map_err(|e| e.to_string())?
         // The simulator signs in to nothing: its own folder, never an account's.
@@ -405,9 +418,13 @@ pub async fn artifact_view_show(
                     url,
                 },
             );
-        })
-        .build()
-        .map_err(|e| e.to_string())?;
+        });
+    let builder = if simulator {
+        builder.initialization_script(HIDE_WORDMARK)
+    } else {
+        builder
+    };
+    let window = builder.build().map_err(|e| e.to_string())?;
     let focus_app = app.clone();
     window.on_window_event(move |event| match event {
         tauri::WindowEvent::CloseRequested { api, .. } => api.prevent_close(),

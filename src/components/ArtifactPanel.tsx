@@ -15,9 +15,13 @@ import {
   isOpenCli,
   isSimulator,
   opencliText,
+  parseSimulatorWidths,
+  SIMULATOR_WIDTH_MIN,
+  simulatorKind,
   simulatorPanelWidth,
   simulatorUrl,
   type ArtifactItem,
+  type SimulatorKind,
 } from "@/lib/artifactTabs";
 import { openUrl } from "@/lib/bridge";
 import { useAnyOverlayOpen } from "@/lib/overlays";
@@ -27,16 +31,22 @@ import { useSimulatorReady } from "@/lib/useSimulatorReady";
 /** Own store file: the main saveState() never rewrites it. */
 const STORE_FILE = "artifact-panel.json";
 const KEY_WIDTH = "width";
+/** The widths dragged while the simulator shows, one per device kind. */
+const KEY_SIMULATOR_WIDTHS = "simulatorWidths";
 const WIDTH_DEFAULT = 560;
 const WIDTH_MIN = 360;
 /** Share of the window the panel may take, so the terminals stay usable. */
 const WIDTH_MAX_SHARE = 0.7;
 
-function clampWidth(w: unknown): number {
-  const max = Math.round(window.innerWidth * WIDTH_MAX_SHARE);
+function clampWidth(
+  w: unknown,
+  min: number = WIDTH_MIN,
+  windowWidth: number = window.innerWidth,
+): number {
+  const max = Math.round(windowWidth * WIDTH_MAX_SHARE);
   const wanted =
     typeof w === "number" && Number.isFinite(w) ? w : WIDTH_DEFAULT;
-  return Math.max(WIDTH_MIN, Math.min(max, Math.round(wanted)));
+  return Math.max(min, Math.min(max, Math.round(wanted)));
 }
 
 /** The panel body in physical pixels: where the native webview is laid. */
@@ -110,25 +120,40 @@ export function ArtifactPanel({
   onChromeShown,
   opencliOwner,
 }: ArtifactPanelProps) {
+  // The settled widths: the other tabs', and the simulator's per device kind.
   const [width, setWidth] = useState(() => clampWidth(undefined));
-  const [settledWidth, setSettledWidth] = useState(width);
+  const [simulatorWidths, setSimulatorWidths] = useState<
+    Partial<Record<SimulatorKind, number>>
+  >({});
+  // The width on screen while a drag is going on, else null.
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  // Re-renders the clamp when the window resizes.
+  const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [error, setError] = useState<string | null>(null);
   // Bumped by the reload button of the simulator tab: its page starts over.
   const [simulatorAttempt, setSimulatorAttempt] = useState(0);
   // Set by that button only: a remount or another panel's attempt is no reload.
   const simulatorReload = useRef(false);
-  const widthRef = useRef(width);
+  const simulatorWidthsRef = useRef(simulatorWidths);
   const bodyRef = useRef<HTMLDivElement>(null);
   const hidden = useAnyOverlayOpen();
   const active = items.find((i) => i.key === activeKey) ?? items[0];
   const simulator = useSimulatorReady(isSimulator(active), simulatorAttempt);
   // serve-sim's page on the device the tab shows.
   const simulatorPage = simulatorUrl(SIMULATOR_URL, active?.udid);
-  // The simulator on screen: the panel narrows to the device, the width
-  // dragged for the others stays theirs.
-  const fixedWidth = isSimulator(active)
-    ? simulatorPanelWidth(active?.title ?? null)
-    : null;
+  // The simulator on screen: its width is the one dragged for its device
+  // kind, else the device's own; the width of the other tabs stays theirs.
+  const simulatorTitle = active?.title ?? null;
+  const kind = isSimulator(active) ? simulatorKind(simulatorTitle) : null;
+  const settledWidth =
+    kind === null
+      ? clampWidth(width, WIDTH_MIN, windowWidth)
+      : clampWidth(
+          simulatorWidths[kind] ?? simulatorPanelWidth(simulatorTitle),
+          SIMULATOR_WIDTH_MIN,
+          windowWidth,
+        );
+  const shownWidth = dragWidth ?? settledWidth;
   const {
     snipping,
     src: snipSrc,
@@ -139,23 +164,23 @@ export function ArtifactPanel({
   } = useArtifactSnip(active?.key, onSnipped, onSnipFailed);
 
   useEffect(() => {
-    widthRef.current = width;
-  }, [width]);
+    onWidthChange(settledWidth);
+  }, [settledWidth, onWidthChange]);
 
-  useEffect(() => {
-    onWidthChange(fixedWidth ?? settledWidth);
-  }, [fixedWidth, settledWidth, onWidthChange]);
-
-  // Width: load once.
+  // Widths: load once.
   useEffect(() => {
     let alive = true;
     Store.load(STORE_FILE, { autoSave: false, defaults: {} })
-      .then((s) => s.get<unknown>(KEY_WIDTH))
-      .then((w) => {
-        if (!alive || w === undefined) return;
-        const loaded = clampWidth(w);
-        setWidth(loaded);
-        setSettledWidth(loaded);
+      .then(async (s) => ({
+        w: await s.get<unknown>(KEY_WIDTH),
+        sim: await s.get<unknown>(KEY_SIMULATOR_WIDTHS),
+      }))
+      .then(({ w, sim }) => {
+        if (!alive) return;
+        if (w !== undefined) setWidth(clampWidth(w));
+        const widths = parseSimulatorWidths(sim);
+        simulatorWidthsRef.current = widths;
+        setSimulatorWidths(widths);
       })
       .catch(() => {});
     return () => {
@@ -282,9 +307,8 @@ export function ArtifactPanel({
     if (!el) return;
     const place = () => placeWebview(el);
     const onWindowResize = () => {
-      const clamped = clampWidth(widthRef.current);
-      setWidth(clamped);
-      setSettledWidth(clamped);
+      setWidth((w) => clampWidth(w));
+      setWindowWidth(window.innerWidth);
       place();
     };
     const observer = new ResizeObserver(place);
@@ -318,9 +342,13 @@ export function ArtifactPanel({
     const handle = e.currentTarget;
     handle.setPointerCapture(e.pointerId);
     const startX = e.clientX;
-    const startWidth = widthRef.current;
+    const startWidth = settledWidth;
+    const min = kind === null ? WIDTH_MIN : SIMULATOR_WIDTH_MIN;
+    const dragged = kind;
+    let latest = startWidth;
     const onMove = (ev: PointerEvent) => {
-      setWidth(clampWidth(startWidth + (startX - ev.clientX)));
+      latest = clampWidth(startWidth + (startX - ev.clientX), min);
+      setDragWidth(latest);
     };
     // A release also loses the capture: the second call finds nothing to do.
     let done = false;
@@ -330,10 +358,22 @@ export function ArtifactPanel({
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onUp);
       handle.removeEventListener("lostpointercapture", onUp);
-      setSettledWidth(widthRef.current);
+      setDragWidth(null);
+      if (latest === startWidth) return;
+      let key = KEY_WIDTH;
+      let value: unknown = latest;
+      if (dragged === null) {
+        setWidth(latest);
+      } else {
+        const next = { ...simulatorWidthsRef.current, [dragged]: latest };
+        simulatorWidthsRef.current = next;
+        setSimulatorWidths(next);
+        key = KEY_SIMULATOR_WIDTHS;
+        value = next;
+      }
       Store.load(STORE_FILE, { autoSave: false, defaults: {} })
         .then(async (s) => {
-          await s.set(KEY_WIDTH, widthRef.current);
+          await s.set(key, value);
           await s.save();
         })
         .catch(() => {});
@@ -347,22 +387,12 @@ export function ArtifactPanel({
     "flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100";
 
   return (
-    <div
-      style={{ width: fixedWidth ?? width }}
-      className="flex shrink-0 bg-zinc-950"
-    >
-      {fixedWidth === null ? (
-        <div
-          onPointerDown={onResizeStart}
-          className="w-1.5 shrink-0 cursor-col-resize border-l border-zinc-800 hover:bg-zinc-700"
-          title="Glisser pour changer la largeur"
-        />
-      ) : (
-        <div
-          className="w-1.5 shrink-0 border-l border-zinc-800"
-          title="Largeur ajustée au simulateur"
-        />
-      )}
+    <div style={{ width: shownWidth }} className="flex shrink-0 bg-zinc-950">
+      <div
+        onPointerDown={onResizeStart}
+        className="w-1.5 shrink-0 cursor-col-resize border-l border-zinc-800 hover:bg-zinc-700"
+        title="Glisser pour changer la largeur"
+      />
       <div className="flex min-w-0 flex-1 flex-col">
         {/* The tabs and the buttons share the top row. */}
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-2">

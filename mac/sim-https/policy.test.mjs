@@ -1,7 +1,15 @@
 // node --test mac/sim-https/policy.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowed, answerHeaders, FRAME_ANCESTORS } from './policy.mjs';
+import {
+  allowed,
+  answerHeaders,
+  FRAME_ANCESTORS,
+  hideWordmark,
+  isRewritablePage,
+  upstreamHeaders,
+  WORDMARK_STYLE,
+} from './policy.mjs';
 
 const PORT = 3201;
 const req = (headers, url = '/', method = 'GET') => ({ method, url, headers });
@@ -85,4 +93,30 @@ test('only the Mac page may frame the answer, and connection headers stay behind
   assert.equal(out['keep-alive'], undefined);
   const kept = answerHeaders({ 'content-security-policy': "default-src 'self'" });
   assert.deepEqual(kept['content-security-policy'], ["default-src 'self'", FRAME_ANCESTORS]);
+});
+
+test('the wordmark is hidden by a style before </head>, once', () => {
+  const page = '<html><head><title>x</title></head><body><a href="https://github.com/EvanBacon/serve-sim">serve-sim</a></body></html>';
+  const out = hideWordmark(page);
+  assert.equal(out, page.replace('</head>', `${WORDMARK_STYLE}</head>`));
+  assert.match(WORDMARK_STYLE, /visibility: hidden !important/);
+  assert.equal(hideWordmark('<HTML><HEAD></HEAD></HTML>'), `<HTML><HEAD>${WORDMARK_STYLE}</HEAD></HTML>`);
+  // No head: left as it is.
+  assert.equal(hideWordmark('{"a":1}'), '{"a":1}');
+});
+
+test('only an uncompressed UTF-8 page is rewritten', () => {
+  assert.ok(isRewritablePage({ 'content-type': 'text/html; charset=utf-8' }));
+  assert.ok(isRewritablePage({ 'content-type': 'text/html' }));
+  assert.ok(isRewritablePage({ 'content-type': 'text/html', 'content-encoding': 'identity' }));
+  assert.ok(!isRewritablePage({ 'content-type': 'text/html', 'content-encoding': 'gzip' }));
+  assert.ok(!isRewritablePage({ 'content-type': 'text/html; charset=iso-8859-1' }));
+  assert.ok(!isRewritablePage({ 'content-type': 'multipart/x-mixed-replace; boundary=x' }));
+  assert.ok(!isRewritablePage({ 'content-type': 'application/javascript' }));
+  assert.ok(!isRewritablePage({}));
+});
+
+test('serve-sim is asked for no compression', () => {
+  const out = upstreamHeaders({ 'accept-encoding': 'gzip, br', connection: 'keep-alive', host: 'localhost:3201' });
+  assert.deepEqual(out, { 'accept-encoding': 'identity', host: 'localhost:3201' });
 });

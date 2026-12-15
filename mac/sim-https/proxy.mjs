@@ -18,7 +18,7 @@ import { createServer } from 'node:https';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream';
-import { allowed, answerHeaders, endToEnd } from './policy.mjs';
+import { allowed, answerHeaders, hideWordmark, isRewritablePage, upstreamHeaders } from './policy.mjs';
 
 const dir = import.meta.dirname;
 const PORT = Number(process.env.SIM_HTTPS_PORT) || 3201;
@@ -40,10 +40,26 @@ function onRequest(req, res) {
       port: UPSTREAM,
       method: req.method,
       path: req.url,
-      headers: endToEnd(req.headers),
+      headers: upstreamHeaders(req.headers),
     },
     (answer) => {
-      res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers));
+      const headers = answerHeaders(answer.headers);
+      if (req.method === 'GET' && answer.statusCode === 200 && isRewritablePage(answer.headers)) {
+        // The page itself (small): read whole, wordmark hidden, sent with its
+        // new length.
+        const chunks = [];
+        answer.on('data', (chunk) => chunks.push(chunk));
+        answer.on('end', () => {
+          const body = Buffer.from(hideWordmark(Buffer.concat(chunks).toString('utf8')));
+          headers['content-length'] = String(body.length);
+          res.writeHead(answer.statusCode ?? 502, headers);
+          res.end(body);
+        });
+        // serve-sim gone mid-answer: the page's answer breaks too.
+        answer.on('error', () => res.destroy());
+        return;
+      }
+      res.writeHead(answer.statusCode ?? 502, headers);
       // serve-sim gone mid-answer (a stream when it restarts): the page's
       // answer breaks too, rather than hang or look complete.
       pipeline(answer, res, (e) => {

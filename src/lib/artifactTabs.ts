@@ -116,15 +116,43 @@ export function simulatorKey(paneId: string): string {
 /** Said in the simulator tab when the device's name is not known yet. */
 export const SIMULATOR_LABEL = "iPhone";
 
-/** The panel's width while it shows the simulator, plus the 6 px resize
- *  strip: the device at full size, and room on its sides for serve-sim's
- *  own buttons. On a short panel the device's name rises to the top row,
- *  beside « serve-sim » and the tools buttons: below 420 px it covers them.
- *  Measured on serve-sim 0.1.50 on 15/12/2026: iPhone 17 Pro Max 420 px,
- *  iPad Pro 13" 540, iPhone Duo 700 (open, it is then the iPad's size). */
+export type SimulatorKind = "iphone" | "ipad" | "duo";
+
+/** The family of a device by its name: its width is remembered per family. */
+export function simulatorKind(device: string | null): SimulatorKind {
+  if (device && /\bDuo\b/i.test(device)) return "duo";
+  return device?.startsWith("iPad") ? "ipad" : "iphone";
+}
+
+/** The least the panel may be dragged to while it shows the simulator, below
+ *  the other tabs' 360 px: the device just shrinks. */
+export const SIMULATOR_WIDTH_MIN = 280;
+
+/** The panel's default width while it shows the simulator, plus the 6 px
+ *  resize strip. With serve-sim's wordmark hidden, its device-name pill fits
+ *  between the side buttons: measured on serve-sim 0.1.50 on 15/12/2026, an
+ *  iPhone 17 Pro Max is clean from 364 px, an iPad Pro 13" from 400, and the
+ *  iPhone Duo scales: serve-sim keeps a box of (width - 144) for its widest
+ *  pose (open flat), so in the book pose it fills ~75 % of it; at 560 that is
+ *  ~315 px wide, still usable, and wider leaves empty sides. */
 export function simulatorPanelWidth(device: string | null): number {
-  if (device && /\bDuo\b/i.test(device)) return 700 + 6;
-  return (device?.startsWith("iPad") ? 540 : 420) + 6;
+  const content = { iphone: 360, ipad: 420, duo: 560 }[simulatorKind(device)];
+  return content + 6;
+}
+
+/** The widths dragged per device family, as read from a store: only finite
+ *  numbers under the three known keys, the rest dropped. */
+export function parseSimulatorWidths(
+  raw: unknown,
+): Partial<Record<SimulatorKind, number>> {
+  const out: Partial<Record<SimulatorKind, number>> = {};
+  if (typeof raw !== "object" || raw === null) return out;
+  const record = raw as Record<string, unknown>;
+  for (const kind of ["iphone", "ipad", "duo"] as const) {
+    const w = record[kind];
+    if (typeof w === "number" && Number.isFinite(w)) out[kind] = w;
+  }
+  return out;
 }
 
 /** Whether `change` closed the last simulator tab of every Arkadia tab:
