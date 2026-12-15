@@ -1010,15 +1010,32 @@ fn real_path(p: &Path) -> Option<PathBuf> {
     })
 }
 
+/// `std::path::absolute` with `.` and `..` folded away, as Node's
+/// `path.resolve` does: Windows' version folds them, Unix keeps them.
+fn resolve_lexically(p: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in std::path::absolute(p).ok()?.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 /// Main working tree of the linked worktree whose `.git` file sits in `root`
 /// (the shared git folder itself for a bare repo), checked the way Claude
 /// Code checks it. `None` for a plain repo or a submodule.
 fn linked_worktree_main(root: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(root.join(".git")).ok()?;
     let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
-    let gitdir = std::path::absolute(root.join(gitdir)).ok()?;
+    let gitdir = resolve_lexically(&root.join(gitdir))?;
     let common = fs::read_to_string(gitdir.join("commondir")).ok()?;
-    let common = std::path::absolute(gitdir.join(common.trim())).ok()?;
+    let common = resolve_lexically(&gitdir.join(common.trim()))?;
     if gitdir.parent()? != common.join("worktrees") {
         return None;
     }

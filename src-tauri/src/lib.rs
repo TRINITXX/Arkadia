@@ -1522,9 +1522,10 @@ mod tests {
     fn missing_file_needs_existing_folder_text_ext_and_absolute_path() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().to_string();
+        let sep = std::path::MAIN_SEPARATOR;
         for (line, needle) in [
-            (format!("in {root}\\nope\\keys.txt now"), "keys.txt"),
-            (format!("in {root}\\shot.png now"), "shot.png"),
+            (format!("in {root}{sep}nope{sep}keys.txt now"), "keys.txt"),
+            (format!("in {root}{sep}shot.png now"), "shot.png"),
             ("in notes/keys.txt now".to_string(), "keys.txt"),
         ] {
             let click = click_at(&line, needle, 1);

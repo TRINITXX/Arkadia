@@ -983,7 +983,7 @@ mod tests {
 
     #[test]
     fn each_process_writes_through_its_own_temporary_file() {
-        let tmp = tmp_path(Path::new(r"C:\data\session-index.json"));
+        let tmp = tmp_path(&std::env::temp_dir().join("session-index.json"));
         let name = tmp.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(
             name,

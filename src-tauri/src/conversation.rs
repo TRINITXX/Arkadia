@@ -1150,13 +1150,20 @@ mod tests {
 
     #[test]
     fn resume_cwd_picks_the_folder_the_transcript_lives_under() {
-        let t = r"C:\Users\me\.claude\projects\C--repo-sub\abc.jsonl";
-        let cands = vec![r"C:\repo".to_string(), r"C:\repo\sub\".to_string()];
-        assert_eq!(resume_cwd(Some(t), cands).as_deref(), Some(r"C:\repo\sub\"));
-        assert_eq!(resume_cwd(Some(t), vec![r"C:\other".to_string()]), None);
+        // Native paths: the transcript path is split with the OS separator.
+        let (repo, sub, other, folder) = if cfg!(windows) {
+            (r"C:\repo", r"C:\repo\sub\", r"C:\other", "C--repo-sub")
+        } else {
+            ("/repo", "/repo/sub/", "/other", "-repo-sub")
+        };
+        let t = Path::new("projects").join(folder).join("abc.jsonl");
+        let t = t.to_str().unwrap();
+        let cands = vec![repo.to_string(), sub.to_string()];
+        assert_eq!(resume_cwd(Some(t), cands).as_deref(), Some(sub));
+        assert_eq!(resume_cwd(Some(t), vec![other.to_string()]), None);
         assert_eq!(
-            resume_cwd(None, vec![r"C:\repo".to_string()]).as_deref(),
-            Some(r"C:\repo")
+            resume_cwd(None, vec![repo.to_string()]).as_deref(),
+            Some(repo)
         );
     }
 

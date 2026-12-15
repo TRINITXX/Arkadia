@@ -45,6 +45,11 @@ pub fn run_watcher(
     if !root.exists() {
         std::fs::create_dir_all(&root).ok();
     }
+    // FSEvents reports resolved paths (`/private/var/...` for `/var/...`), which
+    // `handle_event` could no longer strip `root` from. Not on Windows, where
+    // canonical paths carry a `\\?\` prefix the watcher never reports.
+    #[cfg(target_os = "macos")]
+    let root = root.canonicalize().unwrap_or(root);
     watcher.watch(&root, RecursiveMode::Recursive)?;
 
     let quota_hits = QuotaSink {
