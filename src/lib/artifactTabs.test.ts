@@ -19,6 +19,7 @@ import {
   isChrome,
   isChromeDevice,
   isMacChrome,
+  liveMacChrome,
   showChrome,
   showOpenCli,
   showSimulator,
@@ -417,6 +418,21 @@ describe("artifact tabs", () => {
         const shown = showChrome({}, "t1", "p1", "main", bad);
         expect(shown.t1.items[0]).not.toHaveProperty("macDevice");
       }
+    });
+
+    it("shows the Mac's Chrome live on macOS only", () => {
+      const mac = "43992401-827e-44a5-86b9-b79253c0cc09";
+      const onMac = showChrome({}, "t1", "p1", "main", mac).t1.items[0];
+      expect(liveMacChrome(onMac, true)).toBe(mac);
+      // Windows: the tab only says so.
+      expect(liveMacChrome(onMac, false)).toBeUndefined();
+      // No browser of the Mac yet, or not a Chrome tab: nothing live.
+      const onPc1 = showChrome({}, "t1", "p1", "main").t1.items[0];
+      expect(liveMacChrome(onPc1, true)).toBeUndefined();
+      expect(
+        liveMacChrome({ ...onMac, kind: "opencli" }, true),
+      ).toBeUndefined();
+      expect(liveMacChrome(undefined, true)).toBeUndefined();
     });
 
     it("moves to the Mac's Chrome and back, the same state when nothing changes", () => {

@@ -192,6 +192,8 @@ Lot 9d-9e (choix d'Alexis du 15/12 : maquette A, « comme Chrome ») : dans l'on
 
 Sous-lots : 9a appariement et routage sur pc1 ; 9b chats (bascule) et pilule ; essai avec Alexis devant le Mac (Chrome sans fenêtre ou caché derrière, frappe, moments où l'extension le mettrait devant) ; 9c Chrome de Claude sur le Mac (lancement, profils, identifiants remontés à pc1, notification) ; 9d-9e image en direct et saisie ; essai final avec Alexis.
 
+Appli unifiée (15/12, soir) : moteur dans `src-tauri/src/mac_chrome/`, onglet « Chrome » du panneau du Mac fait pour les sessions du Mac (`mac-chrome-view.tsx`, partagé avec le client léger), marqué par le `chrome_browser` du chat ; `chrome_view_prepare` y répond « mac » sans fenêtre. Reste : appariement des sessions de pc1 au Chrome du Mac par le lien pair (`chrome_pairing`), terminaux du Mac (aucun hook Chrome là-bas), démarrage du Chrome de Claude et création des profils par l'appli unifiée (`mac_chrome_start`, `mac_chrome_setup`, encore appelés par le seul client léger).
+
 ---
 
 # Annexe : inventaire du portage complet (écarté le 13/12/2026)

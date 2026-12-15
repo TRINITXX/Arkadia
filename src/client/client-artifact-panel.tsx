@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ExternalLink, RotateCw, X } from "lucide-react";
 import { ArtifactTabRow } from "@/components/artifact-tab-row";
-import { ClientMacChromeView } from "@/client/client-mac-chrome-view";
+import { MacChromeView } from "@/components/mac-chrome-view";
 import { ClientSimulatorFrame } from "@/client/client-simulator-frame";
 import { inMacShell, type MacShellTarget } from "@/client/macShell";
 import type { ClientArtifactsApi } from "@/client/useClientArtifacts";
@@ -132,7 +132,7 @@ export function ClientArtifactPanel({
           )}
           {macChromeDevice && active && (
             <div className="absolute inset-0">
-              <ClientMacChromeView
+              <MacChromeView
                 key={active.key}
                 viewKey={active.key}
                 deviceId={macChromeDevice}

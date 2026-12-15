@@ -57,6 +57,21 @@ export function isMacChrome(item: ArtifactItem | undefined): boolean {
   return item?.kind === "chrome" && isChromeDevice(item.macDevice);
 }
 
+/** The Mac browser a Chrome item shows live in the panel: its `macDevice`
+ *  on macOS (`mac`), where Claude's Chrome runs beside Arkadia
+ *  (`mac_chrome`). None on Windows: that tab only says so. */
+export function liveMacChrome(
+  item: ArtifactItem | undefined,
+  mac: boolean,
+): string | undefined {
+  return mac && item && isMacChrome(item) ? item.macDevice : undefined;
+}
+
+/** A Chrome tab on macOS that no session has taken to the Mac's Chrome
+ *  yet: no window of pc1 is laid on the Mac's panel (`chrome_view`). */
+export const MAC_CHROME_NONE =
+  "Claude n'a pas encore navigué dans le Chrome du Mac.";
+
 const CHROME_DEVICE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 

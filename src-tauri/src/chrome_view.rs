@@ -1766,6 +1766,16 @@ pub async fn chrome_view_prepare(
     let pane = key.clone();
     let asked = std::time::Instant::now();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        // macOS: no window of this module there. The Mac's own sessions
+        // browse in Claude's Chrome of the Mac, shown live by the page
+        // (`mac_chrome`), their tab marked by the chat's `chrome_browser`:
+        // answered at once, no pc1 window, no launch, no pairing written.
+        // pc1's sessions on this Chrome (the pairing lot, over the peer
+        // link) will plug in at `chrome_pairing`, not here. No profile
+        // name: the table read there is pc1's, a Mac tab keeps « Chrome ».
+        if cfg!(target_os = "macos") {
+            return Ok(Prepared::on_mac(String::new(), None));
+        }
         // The account's pairing first.
         let routed = crate::chrome_pairing::reconcile_for_request(&account);
         if !crate::chrome_pairing::runs_pc1_window(engaged.as_deref(), routed.target) {

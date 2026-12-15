@@ -1,14 +1,14 @@
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
-import { ClientMacChromeTabIcon } from "@/client/client-mac-chrome-tab-icon";
-import { tabIconSrc, tabLabel, type ChromeTab } from "@/client/macChromeView";
+import { MacChromeTabIcon } from "@/components/mac-chrome-tab-icon";
+import { tabIconSrc, tabLabel, type ChromeTab } from "@/lib/macChromeView";
 
 /**
  * The tabs of the Mac's Chrome window, drawn as Chrome draws them: icon,
  * truncated title, cross; the tab shown is the lighter one. A click shows a
  * tab, the cross closes it (the Chrome of Claude's own tab).
  */
-export function ClientMacChromeTabs({
+export function MacChromeTabs({
   tabs,
   shownTabId,
   onSelect,
@@ -61,7 +61,7 @@ export function ClientMacChromeTabs({
               className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
               title={label}
             >
-              <ClientMacChromeTabIcon src={tabIconSrc(tab)} />
+              <MacChromeTabIcon src={tabIconSrc(tab)} />
               <span className="truncate">{label}</span>
             </button>
             <button

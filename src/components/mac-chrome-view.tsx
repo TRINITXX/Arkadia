@@ -7,8 +7,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { LoaderCircle, RotateCw } from "lucide-react";
-import { ClientMacChromeBar } from "@/client/client-mac-chrome-bar";
-import { ClientMacChromeTabs } from "@/client/client-mac-chrome-tabs";
+import { MacChromeBar } from "@/components/mac-chrome-bar";
+import { MacChromeTabs } from "@/components/mac-chrome-tabs";
 import {
   classifyKey,
   clickCountOf,
@@ -21,8 +21,8 @@ import {
   type ChromeFrame,
   type KeyLike,
   type ViewSize,
-} from "@/client/macChromeView";
-import { useMacChromeView } from "@/client/useMacChromeView";
+} from "@/lib/macChromeView";
+import { useMacChromeView } from "@/lib/useMacChromeView";
 
 export const MAC_CHROME_TEXT = "Claude navigue dans le Chrome du Mac.";
 
@@ -52,13 +52,13 @@ function keyLike(e: KeyboardEvent): KeyLike {
  * once the image is clicked: named keys and Cmd+A, C, X, V, Z are sent as
  * keys, all the rest (accents, dead keys, IME, emoji) as text, never both.
  */
-export function ClientMacChromeView({
+export function MacChromeView({
   viewKey,
   deviceId,
 }: {
   /** The panel item's key. */
   viewKey: string;
-  /** The Mac's Chrome browser (`RemoteArtifact.macDevice`). */
+  /** The Mac's Chrome browser (the panel item's `macDevice`). */
   deviceId: string;
 }) {
   const view = useMacChromeView({ viewKey, deviceId });
@@ -199,13 +199,13 @@ export function ClientMacChromeView({
 
   return (
     <div className="flex h-full min-h-0 flex-col text-left">
-      <ClientMacChromeTabs
+      <MacChromeTabs
         tabs={state.tabs}
         shownTabId={state.shownTabId}
         onSelect={view.select}
         onClose={view.closeTab}
       />
-      <ClientMacChromeBar
+      <MacChromeBar
         url={shown?.url ?? ""}
         disabled={state.tabs.length === 0}
         onHistory={view.history}

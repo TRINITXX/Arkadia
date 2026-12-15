@@ -26,7 +26,7 @@ import {
   wheelDeltas,
   type ChromeInput,
   type KeyLike,
-} from "@/client/macChromeView";
+} from "@/lib/macChromeView";
 
 const none = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
 const press = (key: string, extra: Partial<KeyLike> = {}): KeyLike => ({

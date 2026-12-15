@@ -1,10 +1,12 @@
 /**
  * The Chrome of Claude on the Mac, shown live in the artifact panel (lot 9e
  * of `docs/portage-mac.md`): the pure side of the view. The shell's
- * `mac_chrome_view_*` commands (`mac/src-tauri/src/chrome_view.rs`) stream
- * the shown tab's image and its window's tabs through a channel and take
- * back clicks, wheel, keys and text. What the shell checks, this checks
- * first (ids, sizes), so a command it would refuse is never sent.
+ * `mac_chrome_view_*` commands stream the shown tab's image and its
+ * window's tabs through a channel and take back clicks, wheel, keys and
+ * text. What the shell checks, this checks first (ids, sizes), so a command
+ * it would refuse is never sent. « The shell » is the native side: the
+ * unified app on macOS (`src-tauri/src/mac_chrome/view.rs`), or the thin
+ * client's Mac app (`mac/src-tauri/src/chrome_view.rs`), same commands.
  */
 
 /** `mac_chrome_view_*`'s `viewId`: 1 to 64 of `[A-Za-z0-9_-]`. */
@@ -35,6 +37,12 @@ export function chromeViewId(key: string): string {
   if (clean === key && key.length >= 1 && key.length <= VIEW_ID_MAX) return key;
   return `${clean.slice(0, VIEW_ID_MAX - 9)}-${hash32(key)}`;
 }
+
+/** Runs a command: the app's (or the Mac shell's) `mac_chrome_*`. */
+export type MacChromeCall = (
+  cmd: string,
+  args?: Record<string, unknown>,
+) => Promise<unknown>;
 
 export interface ViewSize {
   width: number;

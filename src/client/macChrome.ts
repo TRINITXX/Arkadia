@@ -13,6 +13,7 @@
  */
 
 import type { ClientLink } from "@/client/clientLink";
+import type { MacChromeCall } from "@/lib/macChromeView";
 import {
   inMacShell,
   MAC_STATE_EVENT,
@@ -60,11 +61,8 @@ export interface MacChromeSetup {
   name: string;
 }
 
-/** Runs a command: the shell's `mac_chrome_*`, pc1's `chrome_mac_report`. */
-export type MacChromeCall = (
-  cmd: string,
-  args?: Record<string, unknown>,
-) => Promise<unknown>;
+// Runs a command: the shell's `mac_chrome_*`, pc1's `chrome_mac_report`.
+export type { MacChromeCall };
 
 const record = (v: unknown): Record<string, unknown> | null =>
   typeof v === "object" && v !== null && !Array.isArray(v)

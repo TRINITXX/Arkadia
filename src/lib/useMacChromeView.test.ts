@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chromeViewId } from "@/client/macChromeView";
+import { chromeViewId } from "@/lib/macChromeView";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -14,8 +14,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const { OPEN_FAILED, RESIZE_DELAY_MS, useMacChromeView } =
-  await import("@/client/useMacChromeView");
-import type { MacChromeViewApi } from "@/client/useMacChromeView";
+  await import("@/lib/useMacChromeView");
+import type { MacChromeViewApi } from "@/lib/useMacChromeView";
 
 const DEVICE = "f583e94f-41c8-4543-b571-eff4ea656ac3";
 const KEY = "chrome:pane-1";

@@ -9,11 +9,14 @@ import {
   X,
 } from "lucide-react";
 import { ArtifactTabRow } from "@/components/artifact-tab-row";
+import { MAC_CHROME_TEXT, MacChromeView } from "@/components/mac-chrome-view";
 import {
   SIMULATOR_URL,
   isChrome,
   isMacChrome,
   isOpenCli,
+  liveMacChrome,
+  MAC_CHROME_NONE,
   isSimulator,
   opencliText,
   parseSimulatorWidths,
@@ -196,6 +199,10 @@ export function ArtifactPanel({
   const activeItemKey = active?.key;
   const activeNonce = active?.nonce;
   const activeMacDevice = active?.macDevice;
+  // macOS: Claude's Chrome of this Mac, live in the body (`mac_chrome`),
+  // for the Mac's own sessions. pc1's sessions paired with it (the pairing
+  // lot, over the peer link) will come through the same `macDevice`.
+  const liveMacDevice = liveMacChrome(active, isMacOS);
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el || !active) return;
@@ -252,6 +259,13 @@ export function ArtifactPanel({
     if (isMacChrome(active)) {
       // Claude browses in the Mac's Chrome (lot 9d): pc1 has no window to
       // show, the body says so.
+      void invoke("artifact_view_hide_all").catch(() => {});
+      void invoke("chrome_view_hide").catch(() => {});
+      return;
+    }
+    if (isMacOS && active.kind === "chrome") {
+      // macOS: no Chrome window to lay on the body (`chrome_view` is
+      // Windows'): the body says so until a session browses here.
       void invoke("artifact_view_hide_all").catch(() => {});
       void invoke("chrome_view_hide").catch(() => {});
       return;
@@ -539,14 +553,27 @@ export function ArtifactPanel({
             : isOpenCli(active)
               ? opencliText(active?.key ?? "", opencliOwner)
               : isMacChrome(active)
-                ? "Claude navigue dans le Chrome du Mac."
-                : isChrome(active)
-                  ? error
-                    ? `Impossible d'ouvrir Chrome : ${error}`
-                    : "Ouverture de Chrome…"
-                  : error
-                    ? `Impossible d'afficher l'artefact : ${error}`
-                    : "Chargement de l'artefact…"}
+                ? liveMacDevice
+                  ? null
+                  : MAC_CHROME_TEXT
+                : isMacOS && active?.kind === "chrome"
+                  ? MAC_CHROME_NONE
+                  : isChrome(active)
+                    ? error
+                      ? `Impossible d'ouvrir Chrome : ${error}`
+                      : "Ouverture de Chrome…"
+                    : error
+                      ? `Impossible d'afficher l'artefact : ${error}`
+                      : "Chargement de l'artefact…"}
+          {liveMacDevice && active && (
+            <div className="absolute inset-0">
+              <MacChromeView
+                key={active.key}
+                viewKey={active.key}
+                deviceId={liveMacDevice}
+              />
+            </div>
+          )}
           {/* The artifact, frozen while a region is traced over it. */}
           {snipSrc && (
             <div

@@ -5,7 +5,7 @@ import { Globe } from "lucide-react";
  * A Chrome tab's icon: its site's when it is a web address and loads, else
  * a globe.
  */
-export function ClientMacChromeTabIcon({ src }: { src: string | null }) {
+export function MacChromeTabIcon({ src }: { src: string | null }) {
   const [failed, setFailed] = useState<string | null>(null);
   if (!src || failed === src)
     return <Globe size={14} className="shrink-0 text-zinc-400" />;

@@ -11,7 +11,7 @@ import {
   addressText,
   isCompositionKey,
   isSecureUrl,
-} from "@/client/macChromeView";
+} from "@/lib/macChromeView";
 
 const barButton =
   "flex size-7 shrink-0 items-center justify-center rounded-full text-zinc-300 hover:bg-zinc-700 hover:text-zinc-50 disabled:pointer-events-none disabled:text-zinc-600";
@@ -21,7 +21,7 @@ const barButton =
  * address of the tab shown (a click edits it: Enter opens it, Escape gives
  * the address back) and « Voir la vraie fenêtre ».
  */
-export function ClientMacChromeBar({
+export function MacChromeBar({
   url,
   disabled,
   onHistory,

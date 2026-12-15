@@ -7,7 +7,6 @@ import {
   useState,
   type RefObject,
 } from "react";
-import type { MacChromeCall } from "@/client/macChrome";
 import {
   applyViewEvent,
   chromeViewId,
@@ -17,10 +16,11 @@ import {
   isMissingCommand,
   parseViewEvent,
   type ChromeInput,
+  type MacChromeCall,
   type ChromeViewState,
   type InputQueue,
   type ViewSize,
-} from "@/client/macChromeView";
+} from "@/lib/macChromeView";
 
 /** How long the area's size must hold before the shell is told. */
 export const RESIZE_DELAY_MS = 150;
@@ -72,7 +72,7 @@ export function useMacChromeView({
 }: {
   /** The panel item's key (`chrome:<paneId>`): the view's id comes from it. */
   viewKey: string;
-  /** The Mac's Chrome browser (`RemoteArtifact.macDevice`). */
+  /** The Mac's Chrome browser (the panel item's `macDevice`). */
   deviceId: string;
   call?: MacChromeCall;
   createChannel?: () => ChromeChannel;
