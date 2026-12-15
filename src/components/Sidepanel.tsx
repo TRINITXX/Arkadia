@@ -26,9 +26,14 @@ import { aggregate, isActive, type AgentStateValue } from "@/lib/agentState";
 import { sortActiveProjects } from "@/lib/activeOrder";
 import { stripStatusGlyph } from "@/lib/notifLabel";
 import { paneTabTitle } from "@/lib/paneTitle";
-import type { Project, Tab, Workspace } from "@/types";
+import { hostOf, isHostUnreachable } from "@/lib/hostUi";
+import { usePeerState } from "@/lib/paneTransport";
+import { localHost, otherHost } from "@/lib/remoteTabs";
+import type { Host, Project, Tab, Workspace } from "@/types";
 import { AgentBadge } from "./AgentBadge";
 import { AccountDot } from "./AccountDot";
+import { HostLogo } from "./HostLogo";
+import { HostSwitch } from "./HostSwitch";
 import type { AccountMark } from "@/lib/accounts";
 
 interface SidepanelProps {
@@ -89,6 +94,10 @@ interface SidepanelProps {
   /** The « Rappels » button, above « Sessions récentes » (nothing while
    *  no reminder is due). */
   remindersPanel: React.ReactNode;
+  /** Where new tabs open, and its change: the two-logo switch above
+   *  « + Project ». No change handler = no switch. */
+  newTabHost?: Host;
+  onNewTabHostChange?: (host: Host) => void;
 }
 
 const UNGROUPED_ID = "__ungrouped__";
@@ -181,6 +190,10 @@ interface TabAgentState {
    *  in — the badge next to it already says waiting vs. busy. */
   title: string;
   state: AgentStateValue;
+  /** The machine the tab runs on (this one when the tab carries no host). */
+  host: Host;
+  /** The tab belongs to the other machine (it carries its host). */
+  remote: boolean;
 }
 
 function projectAgentStates(
@@ -203,6 +216,8 @@ function projectAgentStates(
       title:
         stripStatusGlyph(paneTabTitle(tab.panes[tab.activePaneId])) || "pwsh",
       state: tabState,
+      host: hostOf(tab.host),
+      remote: tab.host !== undefined && tab.host !== localHost(),
     });
   }
   return states;
@@ -262,7 +277,10 @@ export function Sidepanel({
   accountMarks,
   accountsPanel,
   remindersPanel,
+  newTabHost,
+  onNewTabHostChange,
 }: SidepanelProps) {
+  const { connected: peerConnected } = usePeerState();
   const [activeDrag, setActiveDrag] = useState<DragData | null>(null);
   const [view, setView] = useState<"active" | "inactive">("inactive");
 
@@ -637,6 +655,13 @@ export function Sidepanel({
           Sessions récentes
         </button>
         {accountsPanel}
+        {onNewTabHostChange && (
+          <HostSwitch
+            value={newTabHost ?? localHost()}
+            onChange={onNewTabHostChange}
+            disabledHost={peerConnected ? undefined : otherHost(localHost())}
+          />
+        )}
         <div className="flex gap-1">
           <button
             onClick={onAdd}
@@ -875,6 +900,7 @@ function DraggableProjectRow({
   onContextMenu,
   agentStates,
 }: DraggableProjectRowProps) {
+  const unreachable = isHostUnreachable(project.host, usePeerState().connected);
   const dragData: ProjectDragData = {
     type: "project",
     projectId: project.id,
@@ -907,17 +933,26 @@ function DraggableProjectRow({
       {...attributes}
       {...listeners}
       style={{ borderLeftColor: project.color }}
-      onClick={() => onActivate(project.id)}
+      onClick={() => {
+        if (!unreachable) onActivate(project.id);
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         onContextMenu(project, e.clientX, e.clientY);
       }}
-      className={`group mx-1.5 mb-0.5 cursor-pointer rounded border-l-[3px] py-1.5 pl-2 pr-2 ${
-        active ? "bg-zinc-800 text-zinc-100" : "text-zinc-300 hover:bg-zinc-900"
+      aria-disabled={unreachable || undefined}
+      className={`group mx-1.5 mb-0.5 rounded border-l-[3px] py-1.5 pl-2 pr-2 ${
+        unreachable ? "cursor-default opacity-50" : "cursor-pointer"
+      } ${
+        active
+          ? "bg-zinc-800 text-zinc-100"
+          : unreachable
+            ? "text-zinc-300"
+            : "text-zinc-300 hover:bg-zinc-900"
       } ${isDragging ? "opacity-40" : ""} ${
         isOver ? "ring-1 ring-zinc-600" : ""
       }`}
-      title={project.path}
+      title={unreachable ? `${project.name} · hors ligne` : project.path}
     >
       <ProjectRowContent project={project} agentStates={agentStates} />
     </div>
@@ -937,6 +972,9 @@ function ProjectRowContent({
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm">{project.name}</div>
       </div>
+      {project.host && (
+        <HostLogo host={project.host} className="mt-1 shrink-0 text-zinc-500" />
+      )}
       {agentStates.length > 0 && (
         <span className="mt-1 flex max-w-[84px] shrink-0 flex-wrap items-center justify-end gap-1">
           {agentStates.map(({ tabId, state }) => (
@@ -992,6 +1030,11 @@ function TabAccountDot({ mark }: { mark: AccountMark | undefined }) {
   );
 }
 
+/** The machine a listed tab runs on, at the row's right edge. */
+function TabHostLogo({ host }: { host: Host }) {
+  return <HostLogo host={host} className="shrink-0 text-zinc-500" />;
+}
+
 /** Entry of the flat "Active" list: the project name as a quiet header, all
  *  its tabs (Claude or not) listed underneath as clickable children.
  *  The project's color bar runs along the whole group. Drag the header to
@@ -1012,6 +1055,11 @@ function ActiveProjectGroup({
   agentStates,
   accountMarks,
 }: ActiveProjectGroupProps) {
+  const { connected: peerConnected } = usePeerState();
+  const projectAway = isHostUnreachable(project.host, peerConnected);
+  // A tab of the other machine greys while its link is down: listed, but it
+  // opens nothing.
+  const tabAway = (t: TabAgentState) => t.remote && !peerConnected;
   const {
     attributes,
     listeners,
@@ -1026,6 +1074,7 @@ function ActiveProjectGroup({
   // they do the same thing. From two tabs on, each child needs its own zone.
   const solo = agentStates.length === 1 ? agentStates[0] : null;
   const soloCurrent = solo !== null && active && solo.tabId === currentTabId;
+  const soloAway = solo !== null && tabAway(solo);
 
   const closeAllOnMiddleClick = (e: React.MouseEvent) => {
     // The drag sensor only activates on the primary button, so this never
@@ -1056,7 +1105,10 @@ function ActiveProjectGroup({
         <div
           {...attributes}
           {...listeners}
-          onClick={() => onActivateTab(project.id, solo.tabId)}
+          onClick={() => {
+            if (!soloAway) onActivateTab(project.id, solo.tabId);
+          }}
+          aria-disabled={soloAway || undefined}
           onMouseDown={(e) => {
             // Closes the one listed tab, never the ones hidden from the list:
             // they keep running (a dev server in a shell, say).
@@ -1066,17 +1118,22 @@ function ActiveProjectGroup({
             }
           }}
           onContextMenu={openContextMenu}
-          className={`cursor-pointer rounded px-1.5 py-1 ${
+          className={`rounded px-1.5 py-1 ${
+            soloAway ? "cursor-default opacity-50" : "cursor-pointer"
+          } ${
             soloCurrent
               ? "bg-zinc-800 text-zinc-100"
-              : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+              : soloAway
+                ? "text-zinc-400"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
           }`}
-          title={`${solo.title}\n${project.path}`}
+          title={`${solo.title}\n${project.path}${soloAway ? "\nHors ligne" : ""}`}
         >
           <div className="truncate text-[13px]">{project.name}</div>
           <div className="mt-[1px] flex items-center gap-2 text-xs">
             <TabStateDot state={solo.state} />
             <span className="min-w-0 flex-1 truncate">{solo.title}</span>
+            <TabHostLogo host={solo.host} />
             <TabAccountDot mark={accountMarks[solo.tabId]} />
           </div>
         </div>
@@ -1100,56 +1157,76 @@ function ActiveProjectGroup({
       <div
         {...attributes}
         {...listeners}
-        onClick={() => onActivate(project.id)}
+        onClick={() => {
+          if (!projectAway) onActivate(project.id);
+        }}
         onMouseDown={closeAllOnMiddleClick}
         onContextMenu={openContextMenu}
-        className={`flex cursor-pointer items-center rounded px-1.5 py-1 text-[13px] ${
+        aria-disabled={projectAway || undefined}
+        className={`flex items-center gap-2 rounded px-1.5 py-1 text-[13px] ${
+          projectAway ? "cursor-default opacity-50" : "cursor-pointer"
+        } ${
           active
             ? "text-zinc-100"
-            : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            : projectAway
+              ? "text-zinc-400"
+              : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
         }`}
-        title={project.path}
+        title={projectAway ? `${project.name} · hors ligne` : project.path}
       >
         <span className="min-w-0 flex-1 truncate">{project.name}</span>
+        {project.host && (
+          <HostLogo host={project.host} className="shrink-0 text-zinc-500" />
+        )}
       </div>
       {agentStates.length > 0 && (
         <div className="flex flex-col pb-0.5">
-          {agentStates.map(({ tabId, title, state }) => (
-            <button
-              key={tabId}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onActivateTab(project.id, tabId);
-              }}
-              onMouseDown={(e) => {
-                // Middle-click closes just this tab (same gesture as the tab
-                // bar). Stopped here so it never reaches the group header,
-                // which would close the whole project.
-                if (e.button === 1) {
-                  e.preventDefault();
+          {agentStates.map((entry) => {
+            const { tabId, title, state } = entry;
+            const away = tabAway(entry);
+            return (
+              <button
+                key={tabId}
+                type="button"
+                onClick={(e) => {
                   e.stopPropagation();
-                  onCloseTab(tabId);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onTabContextMenu(tabId, e.clientX, e.clientY);
-              }}
-              className={`flex items-center gap-2 rounded px-1.5 py-[3px] text-left text-xs ${
-                // Only the visible project highlights its current tab — doing it
-                // in every group would light up half the panel.
-                active && tabId === currentTabId
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
-              }`}
-              title={title}
-            >
-              <TabStateDot state={state} />
-              <span className="min-w-0 flex-1 truncate">{title}</span>
-              <TabAccountDot mark={accountMarks[tabId]} />
-            </button>
-          ))}
+                  if (!away) onActivateTab(project.id, tabId);
+                }}
+                aria-disabled={away || undefined}
+                onMouseDown={(e) => {
+                  // Middle-click closes just this tab (same gesture as the tab
+                  // bar). Stopped here so it never reaches the group header,
+                  // which would close the whole project.
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onCloseTab(tabId);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onTabContextMenu(tabId, e.clientX, e.clientY);
+                }}
+                className={`flex items-center gap-2 rounded px-1.5 py-[3px] text-left text-xs ${
+                  away ? "cursor-default opacity-50" : ""
+                } ${
+                  // Only the visible project highlights its current tab — doing it
+                  // in every group would light up half the panel.
+                  active && tabId === currentTabId
+                    ? "bg-zinc-800 text-zinc-100"
+                    : away
+                      ? "text-zinc-400"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                }`}
+                title={away ? `${title}\nHors ligne` : title}
+              >
+                <TabStateDot state={state} />
+                <span className="min-w-0 flex-1 truncate">{title}</span>
+                <TabHostLogo host={entry.host} />
+                <TabAccountDot mark={accountMarks[tabId]} />
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

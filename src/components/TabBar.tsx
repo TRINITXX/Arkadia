@@ -20,6 +20,9 @@ import type { AccountMark } from "@/lib/accounts";
 import { paneTabTitle } from "@/lib/paneTitle";
 import { AccountDot } from "./AccountDot";
 import { isMacOS } from "@/lib/platform";
+import { hostOf, isHostUnreachable } from "@/lib/hostUi";
+import { usePeerState } from "@/lib/paneTransport";
+import { HostLogo } from "./HostLogo";
 
 interface TabBarProps {
   tabs: Tab[];
@@ -57,6 +60,7 @@ export function TabBar({
   windowControls = true,
   leadingGap = false,
 }: TabBarProps) {
+  const { connected: peerConnected } = usePeerState();
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: { distance: 5 },
@@ -112,6 +116,7 @@ export function TabBar({
                 hasBell={!!bellTabs[tab.id] && tab.id !== activeTabId}
                 account={accountMarks[tab.id]}
                 onMac={!!macTabs?.[tab.id]}
+                away={isHostUnreachable(tab.host, peerConnected)}
                 onActivate={onActivate}
                 onClose={onClose}
                 onContextMenu={onContextMenu}
@@ -226,6 +231,8 @@ interface SortableTabProps {
   hasBell: boolean;
   account: AccountMark | undefined;
   onMac: boolean;
+  /** A tab of the other machine whose link is down: greyed, opens nothing. */
+  away: boolean;
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
   onContextMenu: (id: string, x: number, y: number) => void;
@@ -237,6 +244,7 @@ function SortableTab({
   hasBell,
   account,
   onMac,
+  away,
   onActivate,
   onClose,
   onContextMenu,
@@ -253,7 +261,7 @@ function SortableTab({
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
+    opacity: isDragging ? 0.5 : away ? 0.5 : 1,
   };
 
   const title = paneTabTitle(tab.panes[tab.activePaneId]) || "pwsh";
@@ -265,7 +273,10 @@ function SortableTab({
       {...attributes}
       {...listeners}
       data-active-tab={active}
-      onClick={() => onActivate(tab.id)}
+      onClick={() => {
+        if (!away) onActivate(tab.id);
+      }}
+      aria-disabled={away || undefined}
       onAuxClick={(e) => {
         if (e.button === 1) {
           e.preventDefault();
@@ -276,12 +287,16 @@ function SortableTab({
         e.preventDefault();
         onContextMenu(tab.id, e.clientX, e.clientY);
       }}
-      className={`group flex min-w-[120px] max-w-[220px] cursor-pointer items-center gap-2 border-r border-zinc-800 px-3 text-xs ${
+      className={`group flex min-w-[120px] max-w-[220px] items-center gap-2 border-r border-zinc-800 px-3 text-xs ${
+        away ? "cursor-default" : "cursor-pointer"
+      } ${
         active
           ? "bg-zinc-900 text-zinc-100"
-          : "bg-zinc-950 text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200"
+          : away
+            ? "bg-zinc-950 text-zinc-400"
+            : "bg-zinc-950 text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200"
       }`}
-      title={`${title}${hasBell ? " · 🔔" : ""}${onMac ? " · Mac" : ""}${
+      title={`${title}${hasBell ? " · 🔔" : ""}${onMac ? " · Mac" : ""}${away ? " · hors ligne" : ""}${
         account
           ? `
 Compte : ${account.label}`
@@ -305,6 +320,7 @@ Compte : ${account.label}`
       <span className="relative inline-block truncate font-medium">
         {title}
       </span>
+      <HostLogo host={hostOf(tab.host)} className="shrink-0 text-zinc-500" />
       {account && <AccountDot color={account.color} label={account.label} />}
       <button
         type="button"
