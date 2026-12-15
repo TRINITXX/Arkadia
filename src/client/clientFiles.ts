@@ -112,6 +112,21 @@ export function carriesFiles(data: DataTransfer | null): boolean {
 }
 
 /**
+ * Whether a drag over `target` lands in a field that takes dropped text
+ * (input, textarea, editable element). Anywhere else a dropped link or text is
+ * refused: the browser would otherwise open it in place of pc1's page.
+ */
+export function landsInField(target: EventTarget | null): boolean {
+  const el = target as { closest?: (selector: string) => unknown } | null;
+  return (
+    typeof el?.closest === "function" &&
+    el.closest(
+      "input, textarea, [contenteditable]:not([contenteditable='false'])",
+    ) !== null
+  );
+}
+
+/**
  * The pane under (`x`, `y`) in CSS pixels, as `App`'s drop finds it: the
  * first `[data-pane-id]` whose box holds the point.
  */

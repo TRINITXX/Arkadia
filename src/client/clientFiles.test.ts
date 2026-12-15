@@ -4,6 +4,7 @@ import {
   charIndex,
   failuresNotice,
   filesOf,
+  landsInField,
   MAX_UPLOAD,
   paneAt,
   uploadFile,
@@ -140,6 +141,20 @@ describe("what a drop or a paste carries", () => {
     } as unknown as ParentNode;
     expect(paneAt(250, 50, root)).toEqual({ paneId: "b", el: b });
     expect(paneAt(150, 50, root)).toBeNull();
+  });
+});
+
+describe("landsInField", () => {
+  /** A drop target whose nearest ancestor matching a selector is `match`. */
+  const target = (match: unknown) =>
+    ({ closest: () => match }) as unknown as EventTarget;
+
+  it("lets a field take dropped text, refuses it anywhere else", () => {
+    expect(landsInField(target({ tagName: "TEXTAREA" }))).toBe(true);
+    expect(landsInField(target(null))).toBe(false);
+    expect(landsInField(null)).toBe(false);
+    // A text node or the window has no closest(): not a field.
+    expect(landsInField({} as EventTarget)).toBe(false);
   });
 });
 

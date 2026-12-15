@@ -5,6 +5,7 @@ import {
   CLIENT_SHELL,
   failuresNotice,
   filesOf,
+  landsInField,
   messageOf,
   paneAt,
   uploadFiles,
@@ -17,7 +18,9 @@ import { quotePathsForShell, refusedPathsNotice } from "@/lib/shellQuote";
  * does on the desktop: sent to pc1 first (`uploadFiles`), then a chat pane
  * gets their pc1 paths as cards (`dropPathsInChat`) and a terminal gets them
  * quoted for its shell (`quotePathsForShell`). A drop elsewhere opens
- * nothing (the browser would show the file in place of the page).
+ * nothing (the browser would show the file in place of the page). A dragged
+ * link or text is refused too, except in a field (`landsInField`): the Mac
+ * shell (drag handler off) and Safari would navigate away from pc1's page.
  */
 export function useClientDrop(
   activePaneId: string | null,
@@ -32,7 +35,14 @@ export function useClientDrop(
 
   useEffect(() => {
     const onDragOver = (e: DragEvent) => {
-      if (!carriesFiles(e.dataTransfer)) return;
+      if (!carriesFiles(e.dataTransfer)) {
+        // A link or text dropped outside a field would replace the page.
+        if (!landsInField(e.target)) {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+        }
+        return;
+      }
       e.preventDefault();
       if (e.dataTransfer)
         e.dataTransfer.dropEffect = paneAt(e.clientX, e.clientY)
@@ -40,7 +50,10 @@ export function useClientDrop(
           : "none";
     };
     const onDrop = (e: DragEvent) => {
-      if (!carriesFiles(e.dataTransfer)) return;
+      if (!carriesFiles(e.dataTransfer)) {
+        if (!landsInField(e.target)) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       const files = filesOf(e.dataTransfer);
       const target = paneAt(e.clientX, e.clientY);
