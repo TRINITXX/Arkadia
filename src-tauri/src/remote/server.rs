@@ -619,6 +619,12 @@ enum ClientMsg {
         name: String,
         payload: serde_json::Value,
     },
+    /// Peer links only: the Mac's popup took notification `id`
+    /// (`mac::NOTIFICATION_EVENT`): pc1 may stay silent (`mac::tell`).
+    #[serde(rename = "peerNotified")]
+    PeerNotified {
+        id: u64,
+    },
 }
 
 /// Whether a device of `role` may send `msg` on its socket (`peer`: a peer
@@ -627,7 +633,10 @@ enum ClientMsg {
 fn may_send(role: Role, peer: bool, msg: &ClientMsg) -> bool {
     let peer_only = matches!(
         msg,
-        ClientMsg::PeerState { .. } | ClientMsg::PeerReply { .. } | ClientMsg::PeerEvent { .. }
+        ClientMsg::PeerState { .. }
+            | ClientMsg::PeerReply { .. }
+            | ClientMsg::PeerEvent { .. }
+            | ClientMsg::PeerNotified { .. }
     );
     if peer_only {
         return peer && role == Role::Client;
@@ -876,11 +885,10 @@ async fn session(
                     }
                     ClientMsg::Presence { present } => {
                         // A replaced session's page no longer speaks for the Mac.
-                        // The peer link's waits for the notification
-                        // sub-lot: `mac` keeps one socket's report and one
-                        // listener, the thin client page's for now.
-                        if !peer && relay.as_ref().is_some_and(Relay::is_current) {
-                            mac::report(client, present);
+                        // The thin client page and the peer link each keep
+                        // their own report (`mac`).
+                        if relay.as_ref().is_some_and(Relay::is_current) {
+                            mac::report(client, peer, present);
                         }
                     }
                     ClientMsg::Listen { event } => {
@@ -890,8 +898,8 @@ async fn session(
                                 let _ = out.send(error(&e)).await;
                             }
                             // Only a page that hears it may silence the iPhone.
-                            Some(Ok(())) if !peer && event == mac::NOTIFICATION_EVENT => {
-                                mac::listening(client, true);
+                            Some(Ok(())) if event == mac::NOTIFICATION_EVENT => {
+                                mac::listening(client, peer, true);
                             }
                             _ => {}
                         }
@@ -899,8 +907,8 @@ async fn session(
                     ClientMsg::Unlisten { event } => {
                         if let Some(r) = relay.as_mut() {
                             r.unlisten(&event);
-                            if !peer && event == mac::NOTIFICATION_EVENT {
-                                mac::listening(client, false);
+                            if event == mac::NOTIFICATION_EVENT {
+                                mac::listening(client, peer, false);
                             }
                         }
                     }
@@ -926,6 +934,7 @@ async fn session(
                     ClientMsg::PeerEvent { name, payload } => {
                         peer_event(&ctx, client, &name, &payload.to_string());
                     }
+                    ClientMsg::PeerNotified { id } => mac::taken(id),
                     ClientMsg::Sessions { .. } | ClientMsg::Search { .. } => {
                         // A full scan can take seconds: off the socket loop.
                         let app = ctx.app.clone();
@@ -1085,7 +1094,8 @@ fn run(app: &AppHandle, msg: ClientMsg) -> Result<(), String> {
         | ClientMsg::Presence { .. }
         | ClientMsg::PeerState { .. }
         | ClientMsg::PeerReply { .. }
-        | ClientMsg::PeerEvent { .. } => Ok(()),
+        | ClientMsg::PeerEvent { .. }
+        | ClientMsg::PeerNotified { .. } => Ok(()),
         ClientMsg::Input { pane, data } => {
             FOLLOW.phone_input(&pane);
             terminal::write_input(pane, data.into_bytes(), sessions)
@@ -1214,6 +1224,7 @@ mod tests {
             msg(r#"{"t":"peerReply","id":1,"result":null}"#),
             msg(r#"{"t":"peerReply","id":2,"error":"no"}"#),
             msg(r#"{"t":"peerEvent","name":"terminal-closed","payload":"a"}"#),
+            msg(r#"{"t":"peerNotified","id":1}"#),
         ];
         for m in &peer_msgs {
             assert!(may_send(Role::Client, true, m));

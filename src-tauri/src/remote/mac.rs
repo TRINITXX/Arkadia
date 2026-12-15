@@ -3,8 +3,18 @@
 //! whether Alexis is in front of it (window open, lid open, screen unlocked,
 //! awake), and the page tells this PC (`presence` message, client devices
 //! only). While the Mac is there, the iPhone stays quiet and the Mac page
-//! shows the notification. Otherwise today's rule holds: the Livebox and the
-//! panes driven from the iPhone decide (`phone`, `presence`).
+//! shows the notification, the PC ringing as before. Otherwise today's rule
+//! holds: the Livebox and the panes driven from the iPhone decide (`phone`,
+//! `presence`).
+//!
+//! The unified app of the Mac says the same over its peer link
+//! (`peer_client`, `presence` and the listen of `NOTIFICATION_EVENT`), shows
+//! the notification as its own popup and says it took it (`peerNotified`,
+//! by the notification's `id`). Only that word silences the PC: without it
+//! within `ACK_WAIT` (a link half dead keeps counting present until
+//! `PRESENCE_TTL`), the PC rings and today's rule asks the iPhone, as if the
+//! Mac were away (`decide`). Both apps may be open at once: each socket
+//! keeps its own report, and any one present is enough to tell the Mac.
 //!
 //! The shell repeats its state every 60 s: without news for `PRESENCE_TTL`,
 //! or once the client socket closes, the Mac counts as gone. So does a page
@@ -12,7 +22,8 @@
 //! its view torn down): presence comes from the shell, the listen from the
 //! view. A lost Mac must never silence the iPhone.
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{mpsc, LazyLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -24,21 +35,54 @@ use crate::popup::log_line;
 /// How long a presence report holds: two and a half of the shell's beats.
 pub const PRESENCE_TTL: Duration = Duration::from_secs(150);
 
+/// How long the PC waits for the unified Mac to say its popup took a
+/// notification (`peerNotified`) before ringing itself.
+pub const ACK_WAIT: Duration = Duration::from_secs(3);
+
 /// The event the Mac page hears (`client::EVENTS`).
 pub const NOTIFICATION_EVENT: &str = "mac-notification";
 
-/// The last presence report, which client socket sent it, and which socket's
-/// page hears `NOTIFICATION_EVENT`.
+/// What each live Mac socket said: the thin client page's (`client.html`)
+/// and the unified app's peer link (`peer_client`) live side by side, each
+/// with its own report and listen. A closed socket takes its own with it.
 #[derive(Default)]
 pub struct MacPresence {
-    report: Option<Report>,
-    listener: Option<u64>,
+    sockets: HashMap<u64, Socket>,
 }
 
-struct Report {
-    client: u64,
-    present: bool,
-    at: Instant,
+#[derive(Default)]
+struct Socket {
+    /// The last report, and when it came.
+    report: Option<(bool, Instant)>,
+    /// Its page hears `NOTIFICATION_EVENT`.
+    listening: bool,
+    /// The unified app's peer link, which says it took each notification.
+    peer: bool,
+}
+
+/// Who, in front of the Mac, hears the PC's notifications now.
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub struct Present {
+    /// The thin client page (`client.html`, the `mac/` app): it never says
+    /// it took one.
+    pub thin: bool,
+    /// The unified app's peer link: it acknowledges each one.
+    pub peer: bool,
+}
+
+impl Present {
+    pub fn any(self) -> bool {
+        self.thin || self.peer
+    }
+}
+
+impl Socket {
+    fn is_present(&self, now: Instant) -> bool {
+        self.listening
+            && self
+                .report
+                .is_some_and(|(present, at)| present && now.duration_since(at) < PRESENCE_TTL)
+    }
 }
 
 impl MacPresence {
@@ -46,11 +90,7 @@ impl MacPresence {
     /// Whether that changes the verdict (for the log).
     pub fn report(&mut self, client: u64, present: bool, now: Instant) -> bool {
         let before = self.is_present(now);
-        self.report = Some(Report {
-            client,
-            present,
-            at: now,
-        });
+        self.sockets.entry(client).or_default().report = Some((present, now));
         before != self.is_present(now)
     }
 
@@ -59,88 +99,136 @@ impl MacPresence {
     pub fn listening(&mut self, client: u64, on: bool, now: Instant) -> bool {
         let before = self.is_present(now);
         if on {
-            self.listener = Some(client);
-        } else if self.listener == Some(client) {
-            self.listener = None;
+            self.sockets.entry(client).or_default().listening = true;
+        } else if let Some(socket) = self.sockets.get_mut(&client) {
+            socket.listening = false;
         }
         before != self.is_present(now)
     }
 
-    /// The socket of `client` closed. A newer session's report stays.
-    /// Whether the Mac counted as present until now.
+    /// The socket of `client` closed: its report and listen go, the other
+    /// sockets' stay. Whether the Mac counted as present until now.
     pub fn left(&mut self, client: u64, now: Instant) -> bool {
         let before = self.is_present(now);
-        if self.report.as_ref().is_some_and(|r| r.client == client) {
-            self.report = None;
-        }
-        if self.listener == Some(client) {
-            self.listener = None;
-        }
+        self.sockets.remove(&client);
         before && !self.is_present(now)
     }
 
-    /// In front of the Mac, and its page hears the notification.
+    /// Socket `client` is the unified app's peer link.
+    pub fn link(&mut self, client: u64) {
+        self.sockets.entry(client).or_default().peer = true;
+    }
+
+    /// In front of the Mac by one live socket's fresh report, whose page
+    /// hears the notification.
     pub fn is_present(&self, now: Instant) -> bool {
-        self.report.as_ref().is_some_and(|r| {
-            r.present && self.listener == Some(r.client) && now.duration_since(r.at) < PRESENCE_TTL
-        })
+        self.present(now).any()
+    }
+
+    /// `is_present`, told apart by the kind of socket.
+    pub fn present(&self, now: Instant) -> Present {
+        let mut present = Present::default();
+        for socket in self.sockets.values().filter(|s| s.is_present(now)) {
+            if socket.peer {
+                present.peer = true;
+            } else {
+                present.thin = true;
+            }
+        }
+        present
     }
 }
 
 static MAC: LazyLock<Mutex<MacPresence>> = LazyLock::new(Default::default);
 
-/// A new verdict, logged; each account's Claude in Chrome pairing follows
-/// it (`chrome_pairing`, lot 9). A report that only expires
-/// (`PRESENCE_TTL`) is caught at the account's next Chrome request.
-fn log_verdict(present: bool) {
-    log_line(if present {
-        "[mac] present: notifications go to the Mac"
-    } else {
-        "[mac] away: today's rule rings the iPhone"
-    });
-    crate::chrome_pairing::presence_changed();
-}
-
-/// A presence report from the client page of socket `client`.
-pub fn report(client: u64, present: bool) {
+/// Applies `change` to socket `client` (`peer`: the peer link's), and logs
+/// a new verdict. Each account's Claude in Chrome pairing follows the thin
+/// client's alone (`chrome_pairing`, lot 9, `thin_client_present`). A report
+/// that only expires (`PRESENCE_TTL`) is caught at the account's next Chrome
+/// request.
+fn update(client: u64, peer: bool, change: impl FnOnce(&mut MacPresence, Instant)) {
     let mut mac = MAC.lock();
     let now = Instant::now();
-    if mac.report(client, present, now) {
-        log_verdict(mac.is_present(now));
+    let before = mac.present(now);
+    if peer {
+        mac.link(client);
     }
-}
-
-/// The client page of socket `client` starts or stops hearing
-/// `NOTIFICATION_EVENT`.
-pub fn listening(client: u64, on: bool) {
-    let mut mac = MAC.lock();
-    let now = Instant::now();
-    if mac.listening(client, on, now) {
-        log_verdict(mac.is_present(now));
+    change(&mut mac, now);
+    let after = mac.present(now);
+    drop(mac);
+    if before.any() != after.any() {
+        log_line(if after.any() {
+            "[mac] present: notifications go to the Mac"
+        } else {
+            "[mac] away: today's rule rings the iPhone"
+        });
     }
-}
-
-/// The client socket `client` closed.
-pub fn left(client: u64) {
-    if MAC.lock().left(client, Instant::now()) {
-        log_line("[mac] client closed: today's rule rings the iPhone");
+    if before.thin != after.thin {
         crate::chrome_pairing::presence_changed();
     }
 }
 
-/// Whether Alexis is in front of the Mac now.
-pub fn is_present() -> bool {
-    MAC.lock().is_present(Instant::now())
+/// A presence report from the page of socket `client` (`peer`: the peer
+/// link).
+pub fn report(client: u64, peer: bool, present: bool) {
+    update(client, peer, |mac, now| {
+        mac.report(client, present, now);
+    });
 }
 
-/// Where a pane's finish or question rings, besides the PC's own chime.
+/// The page of socket `client` (`peer`: the peer link) starts or stops
+/// hearing `NOTIFICATION_EVENT`.
+pub fn listening(client: u64, peer: bool, on: bool) {
+    update(client, peer, |mac, now| {
+        mac.listening(client, on, now);
+    });
+}
+
+/// The client socket `client` closed.
+pub fn left(client: u64) {
+    update(client, false, |mac, now| {
+        mac.left(client, now);
+    });
+}
+
+/// Whether Alexis is in front of the Mac by the thin client's word alone,
+/// for Claude in Chrome pairing (`chrome_pairing`). The peer link's stays
+/// out until the unified app's Chrome lot (`docs/portage-mac.md`, lot 9):
+/// `chrome_mac_report` and `MAC_SETUP_EVENT` still serve only the `client`
+/// view (`docs/protocole-pc1-mac.md`).
+pub fn thin_client_present() -> bool {
+    MAC.lock().present(Instant::now()).thin
+}
+
+/// Where a pane's finish or question rings besides the PC.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Ring {
-    /// The Mac page shows it; the iPhone stays quiet.
+    /// The Mac tells Alexis; the iPhone stays quiet.
     Mac,
     /// Today's rule chose the iPhone (`phone::notify`).
     Phone,
     Nowhere,
+}
+
+/// Where a finish or question rings besides the PC, and whether the PC
+/// stays silent.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Verdict {
+    pub ring: Ring,
+    pub silent: bool,
+}
+
+/// Once the Mac had its say (`present` when it was told, `taken`: the peer
+/// link said its popup took it). The PC stays silent only for what the
+/// unified Mac took; without its word, the PC rings and the iPhone's rule
+/// holds, as if the Mac were away. The thin client never answers: as before
+/// the peer link, it quiets the iPhone, never the PC.
+pub fn decide(present: Present, taken: bool, phone_rings: impl FnOnce() -> bool) -> Verdict {
+    let taken = present.peer && taken;
+    Verdict {
+        ring: route(taken || present.thin, phone_rings),
+        silent: taken,
+    }
 }
 
 /// The Mac first: in front of it, Alexis needs no iPhone ringing.
@@ -156,35 +244,119 @@ pub fn route(mac_present: bool, phone_rings: impl FnOnce() -> bool) -> Ring {
     }
 }
 
-/// What the Mac page gets: it writes the notification as pc1's compact
-/// toast does (`formatNotifLines`) and keeps its Dock badge.
+/// What the Mac gets: the thin client page writes the notification as pc1's
+/// compact toast does (`formatNotifLines`) and keeps its Dock badge; the
+/// unified app shows it as its own popup (`popup::show_remote_signal`).
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct MacNotification<'a> {
-    pane_id: &'a str,
+pub struct MacNotification<'a> {
+    pub pane_id: &'a str,
     /// "done" | "question".
-    kind: &'a str,
-    /// A turn Claude restarted on its own: the page rings it once per pane.
-    self_woken: bool,
-    project: &'a str,
-    tab: &'a str,
+    pub kind: &'a str,
+    /// A turn Claude restarted on its own: the Mac rings it once per pane.
+    pub self_woken: bool,
+    /// A chat's ❓ round: a question that arms the once-per-pane rule as an
+    /// end does (`popup::told_kind`).
+    pub round: bool,
+    pub project: &'a str,
+    pub tab: &'a str,
 }
 
-/// Hands Claude's `kind` in `pane` to the Mac page.
-pub fn notify(app: &AppHandle, pane: &str, kind: &str, self_woken: bool, project: &str, tab: &str) {
-    let payload = MacNotification {
-        pane_id: pane,
-        kind,
-        self_woken,
-        project,
-        tab,
-    };
-    match app.emit(NOTIFICATION_EVENT, payload) {
-        Ok(()) => log_line(&format!(
-            "[mac] {kind} of pane {pane} emitted for the Mac page"
-        )),
-        Err(e) => log_line(&format!("[mac] notification not sent: {e}")),
+/// The notification as sent: `id`, when the peer link is to say it took it
+/// (`peerNotified`). The thin client page ignores it.
+#[derive(Serialize, Clone)]
+struct Sent<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
+    #[serde(flatten)]
+    note: &'a MacNotification<'a>,
+}
+
+/// The notifications sent to the peer link whose word the PC waits for.
+#[derive(Default)]
+struct Acks {
+    last: u64,
+    waiting: HashMap<u64, mpsc::SyncSender<()>>,
+}
+
+impl Acks {
+    /// A new notification's id, and where its word arrives.
+    fn expect(&mut self) -> (u64, mpsc::Receiver<()>) {
+        self.last += 1;
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.waiting.insert(self.last, tx);
+        (self.last, rx)
     }
+
+    /// The Mac took `id`. False when nobody waits for it any more (late).
+    fn taken(&mut self, id: u64) -> bool {
+        self.waiting
+            .remove(&id)
+            .is_some_and(|tx| tx.try_send(()).is_ok())
+    }
+}
+
+static ACKS: LazyLock<Mutex<Acks>> = LazyLock::new(Default::default);
+
+/// Waits up to `wait` for the word on `id`, then forgets it either way.
+fn wait_taken(acks: &Mutex<Acks>, id: u64, rx: &mpsc::Receiver<()>, wait: Duration) -> bool {
+    let taken = rx.recv_timeout(wait).is_ok();
+    acks.lock().waiting.remove(&id);
+    // A word that landed between the timeout and the removal still counts.
+    taken || rx.try_recv().is_ok()
+}
+
+/// The peer link says the Mac's popup took notification `id`
+/// (`peerNotified`).
+pub fn taken(id: u64) {
+    if !ACKS.lock().taken(id) {
+        log_line(&format!("[mac] the Mac took notification {id} too late"));
+    }
+}
+
+/// Tells the Mac of Claude's finish or question, when Alexis is in front of
+/// it, and decides where else it rings (`decide`). Blocks up to `ACK_WAIT`
+/// while the peer link is present: on the signal's own thread
+/// (`popup::show_signal`). No Mac present: nothing sent, no wait, today's
+/// rule.
+pub fn tell(
+    app: &AppHandle,
+    note: &MacNotification<'_>,
+    phone_rings: impl FnOnce() -> bool,
+) -> Verdict {
+    let present = MAC.lock().present(Instant::now());
+    let taken = present.any() && emit(app, note, present.peer);
+    decide(present, taken, phone_rings)
+}
+
+/// Emits `note` for the Mac; with `ack`, waits for the peer link's word.
+/// Whether the unified Mac took it.
+fn emit(app: &AppHandle, note: &MacNotification<'_>, ack: bool) -> bool {
+    let (pane, kind) = (note.pane_id, note.kind);
+    let expected = ack.then(|| ACKS.lock().expect());
+    let sent = Sent {
+        id: expected.as_ref().map(|(id, _)| *id),
+        note,
+    };
+    if let Err(e) = app.emit(NOTIFICATION_EVENT, sent) {
+        log_line(&format!("[mac] notification not sent: {e}"));
+        if let Some((id, _)) = expected {
+            ACKS.lock().waiting.remove(&id);
+        }
+        return false;
+    }
+    log_line(&format!("[mac] {kind} of pane {pane} emitted for the Mac"));
+    let Some((id, rx)) = expected else {
+        return false;
+    };
+    let taken = wait_taken(&ACKS, id, &rx, ACK_WAIT);
+    if !taken {
+        log_line(&format!(
+            "[mac] no word from the Mac on notification {id} in {} s: the PC rings",
+            ACK_WAIT.as_secs()
+        ));
+    }
+    taken
 }
 
 #[cfg(test)]
@@ -290,6 +462,48 @@ mod tests {
     }
 
     #[test]
+    fn the_thin_client_and_the_peer_link_each_keep_their_report() {
+        let mut mac = MacPresence::default();
+        let t = Instant::now();
+        let (thin, link) = (1, 2);
+        mac.link(link);
+        mac.listening(thin, true, t);
+        mac.listening(link, true, t);
+        assert!(mac.report(thin, true, t));
+        // The link saying away leaves the thin client's present.
+        assert!(!mac.report(link, false, t));
+        assert!(mac.is_present(t));
+        assert_eq!(
+            mac.present(t),
+            Present {
+                thin: true,
+                peer: false
+            }
+        );
+        assert!(!mac.report(link, true, t + Duration::from_secs(100)));
+        assert_eq!(
+            mac.present(t + Duration::from_secs(100)),
+            Present {
+                thin: true,
+                peer: true
+            }
+        );
+        // The thin client closes: the link's report stays.
+        assert!(!mac.left(thin, t + Duration::from_secs(100)));
+        assert!(mac.is_present(t + Duration::from_secs(100)));
+        assert!(!mac.present(t + Duration::from_secs(100)).thin);
+        // Each report goes stale on its own.
+        assert!(!mac.is_present(t + Duration::from_secs(100) + PRESENCE_TTL));
+        // The link closes too: away, and nothing of it remains.
+        assert!(mac.left(link, t + Duration::from_secs(101)));
+        assert!(mac.sockets.is_empty());
+        assert_eq!(
+            route(mac.is_present(t + Duration::from_secs(101)), || true),
+            Ring::Phone
+        );
+    }
+
+    #[test]
     fn only_the_reporting_page_s_listen_counts() {
         let mut mac = MacPresence::default();
         let t = Instant::now();
@@ -300,5 +514,118 @@ mod tests {
         mac.listening(2, true, t);
         assert!(!mac.listening(1, false, t));
         assert!(mac.is_present(t));
+    }
+
+    const PEER: Present = Present {
+        thin: false,
+        peer: true,
+    };
+    const THIN: Present = Present {
+        thin: true,
+        peer: false,
+    };
+
+    #[test]
+    fn the_pc_stays_silent_only_for_what_the_unified_mac_took() {
+        let mut asked = false;
+        let verdict = decide(PEER, true, || {
+            asked = true;
+            true
+        });
+        assert_eq!(
+            verdict,
+            Verdict {
+                ring: Ring::Mac,
+                silent: true
+            }
+        );
+        assert!(!asked, "the iPhone stays quiet");
+    }
+
+    #[test]
+    fn without_the_mac_s_word_the_pc_rings_and_today_s_rule_holds() {
+        // A link half dead, or a popup that refused it: as if away.
+        for (mode, ring) in [
+            (Mode::Away, Ring::Phone),
+            (Mode::Home, Ring::Nowhere),
+            (Mode::Unknown, Ring::Nowhere),
+        ] {
+            let follow = PhoneFollow::default();
+            let verdict = decide(PEER, false, || follow.should_notify("p", mode));
+            assert_eq!(
+                verdict,
+                Verdict {
+                    ring,
+                    silent: false
+                },
+                "{mode:?}"
+            );
+            assert_eq!(
+                verdict.ring,
+                route_for(false, mode),
+                "the Mac absent, {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_thin_client_quiets_the_iphone_never_the_pc() {
+        let mut asked = false;
+        let mut phone = || {
+            asked = true;
+            true
+        };
+        let verdict = decide(THIN, false, &mut phone);
+        assert_eq!(
+            verdict,
+            Verdict {
+                ring: Ring::Mac,
+                silent: false
+            }
+        );
+        // Only the peer link's word counts.
+        assert!(!decide(THIN, true, &mut phone).silent);
+        assert!(!asked);
+        // Both apps open, the unified one silent: the thin page has it.
+        let both = Present {
+            thin: true,
+            peer: true,
+        };
+        assert_eq!(
+            decide(both, false, || true),
+            Verdict {
+                ring: Ring::Mac,
+                silent: false
+            }
+        );
+    }
+
+    #[test]
+    fn no_mac_no_change() {
+        for mode in [Mode::Away, Mode::Home, Mode::Unknown] {
+            let follow = PhoneFollow::default();
+            let verdict = decide(Present::default(), true, || follow.should_notify("p", mode));
+            assert_eq!(verdict.ring, route_for(false, mode));
+            assert!(!verdict.silent);
+        }
+    }
+
+    #[test]
+    fn the_pc_waits_for_the_mac_s_word_then_forgets_it() {
+        let acks = std::sync::Arc::new(Mutex::new(Acks::default()));
+        // The word arrives from the socket's task.
+        let (id, rx) = acks.lock().expect();
+        let link = acks.clone();
+        let answer = std::thread::spawn(move || link.lock().taken(id));
+        assert!(wait_taken(&acks, id, &rx, Duration::from_secs(5)));
+        assert!(answer.join().unwrap());
+        // No word: the wait ends, and a late one finds nobody.
+        let (late, rx) = acks.lock().expect();
+        assert_ne!(late, id);
+        assert!(!wait_taken(&acks, late, &rx, Duration::from_millis(20)));
+        assert!(!acks.lock().taken(late));
+        // An id never sent is ignored.
+        assert!(!acks.lock().taken(999));
+        assert!(acks.lock().waiting.is_empty());
     }
 }

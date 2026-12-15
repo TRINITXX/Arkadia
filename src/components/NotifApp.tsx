@@ -6,7 +6,8 @@ import { resolveActivePalette } from "@/lib/palettes";
 import { CLAUDE_TINT, USER_TINT } from "@/lib/messageTint";
 import { formatNotifLines } from "@/lib/notifLabel";
 import { subscribePopupState } from "@/lib/popupState";
-import type { TerminalPalette } from "@/types";
+import type { Host, TerminalPalette } from "@/types";
+import { HostLogo } from "./HostLogo";
 
 interface WaitingItem {
   pane_id: string;
@@ -15,6 +16,8 @@ interface WaitingItem {
   ts: number;
   project_name: string;
   tab_title: string;
+  /** Another machine's session (on the Mac, one of pc1's): its logo shows. */
+  host?: Host;
 }
 
 // Tab line font bounds (px). The tab name must fit ENTIRELY on one line, so its
@@ -152,6 +155,9 @@ export function NotifApp() {
           >
             ●
           </span>
+          {current?.host && (
+            <HostLogo host={current.host} size={11} className="shrink-0" />
+          )}
           <span
             className="min-w-0 truncate"
             style={{

@@ -1,6 +1,8 @@
 //! Keeps each Claude account's Claude in Chrome pairing on the browser
 //! Alexis uses: the Chrome of the Mac while he is in front of it
-//! (`remote::mac::is_present`), the account's Chrome profile on pc1
+//! (`remote::mac::thin_client_present`: the thin client's word only, the
+//! peer link's waits for the unified app's Chrome lot), the account's
+//! Chrome profile on pc1
 //! otherwise (his choice of 15/12/2026, lot 9 of `docs/portage-mac.md`).
 //!
 //! Measured on 15/12/2026 (Claude Code 2.1.347): a session takes its browser
@@ -559,7 +561,7 @@ fn should_ask_setup(
 /// account has no ready browser there: the Mac page is asked to set its
 /// profile up (`MAC_SETUP_EVENT`). This session stays on pc1 (`decide`).
 fn ask_mac_setup(account: &str) {
-    if crate::lab::LAB || !crate::remote::mac::is_present() {
+    if crate::lab::LAB || !crate::remote::mac::thin_client_present() {
         return;
     }
     let Some(email) = crate::accounts::account_email(account).map(|e| e.trim().to_lowercase())
@@ -872,7 +874,7 @@ fn facts(account: &str) -> Facts {
         registry,
         mac,
         current,
-        present: crate::remote::mac::is_present(),
+        present: crate::remote::mac::thin_client_present(),
     }
 }
 

@@ -25,6 +25,7 @@ import {
   mergeTabs,
   newTabPlace,
   peerProjectIds,
+  remoteTabOfPane,
   shownTabId,
   splitByRoute,
   withFocusedPanes,
@@ -671,6 +672,13 @@ export function App() {
   // (sidebar, tab bar, panes). `tabs` stays this machine's own: the phone's
   // snapshot, the session save, the chats and the artifacts read it.
   const remote = useRemoteHost(projects);
+  // Read by `focusPane` and `openPane`: `remote.tabs` is a new array at each
+  // snapshot of the other machine, and the `focus-pane` listener must not
+  // resubscribe at each (a popup's click would land in the gap).
+  const remoteTabsRef = useRef(remote.tabs);
+  useEffect(() => {
+    remoteTabsRef.current = remote.tabs;
+  }, [remote.tabs]);
   const peerState = usePeerState().state;
   const displayTabs = useMemo(
     () =>
@@ -2900,22 +2908,19 @@ export function App() {
 
   // ─── Pane operations ───────────────────────────────────────────
 
-  const focusPane = useCallback(
-    (tabId: string, paneId: string) => {
-      // The other machine's tab: its snapshot owns the tab, the page only
-      // remembers which pane it focused there.
-      if (remote.tabs.some((t) => t.id === tabId)) {
-        setRemoteFocus((prev) =>
-          prev[tabId] === paneId ? prev : { ...prev, [tabId]: paneId },
-        );
-        return;
-      }
-      setTabs((prev) =>
-        prev.map((t) => (t.id === tabId ? { ...t, activePaneId: paneId } : t)),
+  const focusPane = useCallback((tabId: string, paneId: string) => {
+    // The other machine's tab: its snapshot owns the tab, the page only
+    // remembers which pane it focused there.
+    if (remoteTabsRef.current.some((t) => t.id === tabId)) {
+      setRemoteFocus((prev) =>
+        prev[tabId] === paneId ? prev : { ...prev, [tabId]: paneId },
       );
-    },
-    [remote.tabs],
-  );
+      return;
+    }
+    setTabs((prev) =>
+      prev.map((t) => (t.id === tabId ? { ...t, activePaneId: paneId } : t)),
+    );
+  }, []);
 
   const splitPane = useCallback(
     async (tabId: string, paneId: string, direction: SplitDirection) => {
@@ -3179,16 +3184,28 @@ export function App() {
 
   // Brings a pane forward as the notification's « open in Arkadia » does (a
   // chat's ❓ round shows unfolded), for the one place that path serves twice:
-  // the `focus-pane` event and « Ouvrir » on a launched reminder. False when
-  // the pane no longer exists, so the caller can fall back.
+  // the `focus-pane` event and « Ouvrir » on a launched reminder. A pane of
+  // the other machine (a pc1 session's popup on the Mac) opens its tab in the
+  // sidebar, that pane focused. False when the pane no longer exists, so the
+  // caller can fall back.
   const openPane = useCallback(
     (paneId: string): boolean => {
-      if (!paneToTab.current.has(paneId)) return false;
+      if (!paneToTab.current.has(paneId)) {
+        const remoteTab = remoteTabOfPane(remoteTabsRef.current, paneId);
+        if (!remoteTab) return false;
+        setActiveProjectId(remoteTab.projectId);
+        setActiveTabIdByProject((prev) => ({
+          ...prev,
+          [remoteTab.projectId]: remoteTab.id,
+        }));
+        focusPane(remoteTab.id, paneId);
+        return true;
+      }
       revealPane(paneId);
       openRoundSheet(paneId, liveChatState(paneId).items);
       return true;
     },
-    [revealPane],
+    [revealPane, focusPane],
   );
 
   // The pane an open tab runs a conversation in, for « Ouvrir » on a launched

@@ -11,7 +11,7 @@ Les deux Arkadia se joignent par un seul WebSocket, ouvert par le Mac vers pc1. 
 
 ## Mac vers pc1
 
-Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, `EVENTS`, `chat_command`, `may_act`) : `state` (cliché de pc1), `invoke` / `reply`, `listen` / `unlisten` / `event`, `action` (`newTab`, `closeTab`…). Ses `set_shown_panes` portent sur la vue `peer`, à part de la vue `client`. Sauf la présence : `presence` et l'écoute de `mac-notification` du lien sont acceptées mais sans effet tant que le client léger vit (`mac.rs` ne garde qu'un rapport et un écouteur) ; le sous-lot des notifications passera `mac.rs` à un état par socket.
+Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, `EVENTS`, `chat_command`, `may_act`) : `state` (cliché de pc1), `invoke` / `reply`, `listen` / `unlisten` / `event`, `action` (`newTab`, `closeTab`…). Ses `set_shown_panes` portent sur la vue `peer`, à part de la vue `client`. La présence aussi : `presence` (à chaque changement, toutes les 60 s et à chaque ouverture, `mac_presence.rs`) et l'écoute de `mac-notification` du lien comptent à côté de celles du client léger, `mac.rs` gardant un état par socket. Elle ne pilote pas encore l'appairage de Claude in Chrome, qui ne suit que le client léger (`mac::thin_client_present`) jusqu'au lot Chrome du Mac (voir plus bas).
 
 Messages propres au lien, refusés à toute autre socket (`may_send`) :
 
@@ -20,6 +20,7 @@ Messages propres au lien, refusés à toute autre socket (`may_send`) :
 | `{"t":"peerState","state":<RemoteSnapshot>}` | Cliché du Mac, même forme que celui de pc1. Envoyé à chaque changement et à chaque ouverture du lien. 4 Mo au plus. |
 | `{"t":"peerReply","id":N,"result":…}` ou `{"t":"peerReply","id":N,"error":"…"}` | Réponse à un appel de pc1. |
 | `{"t":"peerEvent","name":"…","payload":<json>}` | Événement du Mac que pc1 écoute. Écrit exactement dans cet ordre de clés : pc1 lit une trame sans l'analyser (`split_event`). |
+| `{"t":"peerNotified","id":N}` | La popup du Mac a pris la notification `mac-notification` d'`id` N. pc1 ne se tait que sur ce mot (`mac::tell`). |
 
 ## pc1 vers Mac
 
@@ -74,7 +75,7 @@ Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réceptio
 1. Fait (15/12) : lien Rust du Mac, « Côté Mac » ci-dessus : socket sortante, reconnexion, `peerState` depuis son `remote_publish_state`, service des appels de pc1 par le relais existant (`client::Relay`, siège `peer`, `PaneViewers`), réponse en `peerReply`. `chat_command` de pc1 réécrit comme pour un client (`start` devient un rejeu adressé au lien, `to: "peer"`).
 2. Page : transport par volet (un volet de pc1 par `invoke`, un volet du Mac par `peer_invoke`), écoute de `peer-event`.
 3. Barre latérale : onglets mêlés, logos Windows / Apple, gris quand l'autre machine est absente.
-4. Notifications : popup d'une session de pc1 sur le Mac, pc1 muet.
+4. Fait (15/12) : notifications. Mac présent, pc1 émet `mac-notification` avec un `id` ; la popup du Mac la montre comme celle d'une session locale (logo Windows, un clic ouvre l'onglet de pc1) et répond `peerNotified`. pc1 se tait, et l'iPhone avec lui, seulement sur ce mot reçu dans les 3 s (`mac::ACK_WAIT`) ; sans lui (lien à moitié mort, compté présent jusqu'à 150 s), pc1 sonne et la règle de l'iPhone s'applique comme Mac absent. Le client léger ne répond jamais : avec lui, pc1 sonne comme avant et seul l'iPhone se tait.
 5. Relais iPhone : pc1 relaie au téléphone les volets du Mac (routage par `PeerLink::owns`), rien quand le Mac est absent.
 
 À régler hors de `remote/` avant le premier essai réel : `artifact_view::ipc_allowed` et `chrome_pairing::chrome_mac_report` ne connaissent que la vue `client`. Sans eux, les commandes relayées du siège `peer` sont refusées.

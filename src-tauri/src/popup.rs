@@ -168,6 +168,19 @@ pub struct WaitingItem {
     pub tab_title: String,
     /// A chat pane (Arkadia Lab): always the compact toast (`compact_for`).
     pub chat: bool,
+    /// The machine the pane runs on when it is not this one: on the Mac, a
+    /// pc1 session heard over the peer link (`show_remote_signal`). Always
+    /// the compact toast, with that machine's logo: no terminal here to
+    /// mirror.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<&'static str>,
+}
+
+impl WaitingItem {
+    /// Whether the item shows as the compact toast whatever the style.
+    fn toast_only(&self) -> bool {
+        self.chat || self.host.is_some()
+    }
 }
 
 /// Managed FIFO of panes awaiting the user. Front (`items[0]`) is shown.
@@ -605,8 +618,9 @@ fn foreground_label() -> String {
 /// unless `mute_self_woken` silences the PC's chime and popup. The POPUP appears only
 /// while the user is away and notifications are on/allowed. Every gate reads
 /// the state now. `chat`: a chat pane's signal, from its page: always the
-/// compact toast. The Mac decides first (`remote::mac`), then the phone with
-/// its own once-per-tab rule.
+/// compact toast. The Mac decides first (`remote::mac`): the PC stays silent
+/// only once the unified Mac took it. Then the phone with its own
+/// once-per-tab rule.
 #[allow(clippy::too_many_arguments)]
 fn show_signal(
     app: &AppHandle,
@@ -621,33 +635,63 @@ fn show_signal(
     let round = chat.as_ref().is_some_and(|c| c.round);
     let chat_tab = chat.map(|c| c.tab);
 
-    // In front of the Mac, its page notifies and the iPhone stays quiet
-    // (`remote::mac`). Otherwise the iPhone rings whatever the PC shows: away
-    // from home for every pane, else for the panes Alexis drives from it
-    // (`remote::phone`). Before the PC's own silence: coming back to a tab on
-    // the phone re-arms it there, not on the PC. A chat names its tab itself:
-    // its shell's title is the idle shell's.
-    let ring = crate::remote::mac::route(crate::remote::mac::is_present(), || {
+    // The labels the compact notification, the Mac and the phone show (the
+    // mirror popup ignores them). Project name is frontend-registered; the
+    // tab title is the pane's live terminal title, or a chat's title from
+    // its page (its shell's title is the idle shell's).
+    let project_name = uuid::Uuid::parse_str(&pane_id)
+        .ok()
+        .and_then(|u| registry.project_name_for_pane(u))
+        .unwrap_or_default();
+    let chat = chat_tab.is_some();
+    let tab_title = chat_tab.unwrap_or_else(|| {
+        let sessions = app.state::<crate::terminal::SessionMap>();
+        crate::terminal::session_title(sessions.inner(), &pane_id).unwrap_or_default()
+    });
+
+    // In front of the Mac, it is told and the iPhone stays quiet; the PC
+    // falls silent only once the unified Mac says it took it, up to
+    // `mac::ACK_WAIT` later (`remote::mac::tell`). Otherwise the iPhone rings
+    // whatever the PC shows: away from home for every pane, else for the
+    // panes Alexis drives from it (`remote::phone`). Before the PC's own
+    // silence: coming back to a tab on the phone re-arms it there, not on
+    // the PC.
+    let note = crate::remote::mac::MacNotification {
+        pane_id: &pane_id,
+        kind: &kind,
+        self_woken,
+        round,
+        project: &project_name,
+        tab: &tab_title,
+    };
+    let verdict = crate::remote::mac::tell(app, &note, || {
         crate::remote::phone::FOLLOW.should_notify(&pane_id, crate::remote::presence::current())
     });
-    if ring != crate::remote::mac::Ring::Nowhere {
-        let project = uuid::Uuid::parse_str(&pane_id)
-            .ok()
-            .and_then(|u| registry.project_name_for_pane(u))
-            .unwrap_or_default();
-        let tab = match &chat_tab {
-            Some(tab) => tab.clone(),
-            None => {
-                let sessions = app.state::<crate::terminal::SessionMap>();
-                crate::terminal::session_title(sessions.inner(), &pane_id).unwrap_or_default()
-            }
-        };
-        if ring == crate::remote::mac::Ring::Mac {
-            crate::remote::mac::notify(app, &pane_id, &kind, self_woken, &project, &tab);
-        } else {
-            crate::remote::phone::notify(&pane_id, &kind, self_woken, &project, &tab);
-        }
+    if verdict.ring == crate::remote::mac::Ring::Phone {
+        crate::remote::phone::notify(&pane_id, &kind, self_woken, &project_name, &tab_title);
     }
+
+    let item = WaitingItem {
+        pane_id,
+        kind,
+        cwd,
+        ts,
+        project_name,
+        tab_title,
+        chat,
+        host: None,
+    };
+    // The unified Mac's popup took it: pc1 stays silent (lot 7 of
+    // `docs/portage-mac.md`).
+    show_here(app, item, self_woken, round, verdict.silent);
+}
+
+/// This machine's side of a finish or question: the badge, the chime and the
+/// popup, by the rules of `show_signal`. `silent`: the badge only, another
+/// machine tells it.
+fn show_here(app: &AppHandle, item: WaitingItem, self_woken: bool, round: bool, silent: bool) {
+    let pane_id = item.pane_id.clone();
+    let kind = item.kind.clone();
 
     // News for the taskbar dot whatever the PC shows next (muted, toast busy,
     // fullscreen, style off): only a pane whose popup is up keeps it out.
@@ -662,6 +706,12 @@ fn show_signal(
         away: !foreground,
         epoch,
     };
+    if silent {
+        log_line(&format!(
+            "pane {pane_id} — the Mac took it: no chime, no popup here"
+        ));
+        return;
+    }
 
     let queue = app.state::<PopupQueue>();
     let already_told = queue.told_while_away.lock().contains(&pane_id);
@@ -722,45 +772,23 @@ fn show_signal(
         return;
     }
 
-    // Enrich with the labels the compact notification shows (the mirror popup
-    // ignores them). Project name is frontend-registered; the tab title is the
-    // pane's live terminal title, or a chat's title from its page.
-    let project_name = uuid::Uuid::parse_str(&pane_id)
-        .ok()
-        .and_then(|u| registry.project_name_for_pane(u))
-        .unwrap_or_default();
-    let chat = chat_tab.is_some();
-    let tab_title = chat_tab.unwrap_or_else(|| {
-        let sessions = app.state::<crate::terminal::SessionMap>();
-        crate::terminal::session_title(sessions.inner(), &pane_id).unwrap_or_default()
-    });
-
     // The compact toast shows ONE notification at a time: while it is up for
     // another pane, drop the rest (nothing re-appears when it's closed).
-    if compact_for(style, chat)
+    if compact_for(style, item.toast_only())
         && queue
             .items
             .lock()
             .iter()
-            .any(|i| i.pane_id != pane_id && compact_for(style, i.chat))
+            .any(|i| i.pane_id != pane_id && compact_for(style, i.toast_only()))
     {
         log_line("compact notification busy — dropping this signal");
         return;
     }
 
     log_line(&format!(
-        "showing notification (style {style}, chat {chat}) for pane {pane_id}"
+        "showing notification (style {style}, chat {}, host {:?}) for pane {pane_id}",
+        item.chat, item.host
     ));
-
-    let item = WaitingItem {
-        pane_id,
-        kind,
-        cwd,
-        ts,
-        project_name,
-        tab_title,
-        chat,
-    };
 
     {
         let mut q = queue.items.lock();
@@ -773,6 +801,7 @@ fn show_signal(
             existing.tab_title = item.tab_title.clone();
             // Switched between chat and terminal since: its window changes.
             existing.chat = item.chat;
+            existing.host = item.host;
         } else {
             // A new conversation goes BEHIND the others, in arrival order — the
             // active (front) popup is never disrupted by a fresh notification.
@@ -1039,7 +1068,7 @@ fn window_label(pane_id: &str, compact: bool) -> String {
 
 /// Label of the window showing a queued item under the style (`compact_for`).
 fn item_label(item: &WaitingItem, style: u8) -> String {
-    window_label(&item.pane_id, compact_for(style, item.chat))
+    window_label(&item.pane_id, compact_for(style, item.toast_only()))
 }
 
 /// Creates the window showing a pane, or returns the existing one. `compact`
@@ -1383,10 +1412,10 @@ fn sync_popups(app: &AppHandle) {
     // item, bottom-right; mirror popups cascade by their own stack index,
     // above the toast while it is up (the Lab mixes both: its chat panes
     // always use the toast).
-    let lift = mirror_lift(items.iter().any(|i| compact_for(style, i.chat)));
+    let lift = mirror_lift(items.iter().any(|i| compact_for(style, i.toast_only())));
     let mut stack = 0;
     for item in &items {
-        let compact = compact_for(style, item.chat);
+        let compact = compact_for(style, item.toast_only());
         let (index, raise) = if compact {
             (0, 0.0)
         } else {
@@ -1433,7 +1462,7 @@ fn emit_state(app: &AppHandle) {
     let toast = PopupStatePayload {
         items: items
             .iter()
-            .filter(|i| compact_for(style, i.chat))
+            .filter(|i| compact_for(style, i.toast_only()))
             .cloned()
             .collect(),
     };
@@ -1842,6 +1871,106 @@ pub fn popup_chat_signal(
     });
 }
 
+/// What pc1 sends the Mac's popup (`remote::mac::MacNotification`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteSignal {
+    /// pc1 waits for the Mac's word on it (`peerNotified`).
+    #[serde(default)]
+    id: Option<u64>,
+    pane_id: String,
+    kind: String,
+    #[serde(default)]
+    self_woken: bool,
+    /// A chat's ❓ round (`told_kind`).
+    #[serde(default)]
+    round: bool,
+    #[serde(default)]
+    project: String,
+    #[serde(default)]
+    tab: String,
+}
+
+/// Longest project or tab name shown for another machine's pane.
+const REMOTE_LABEL_MAX: usize = 200;
+
+/// One line, control characters out, `REMOTE_LABEL_MAX` characters at most.
+fn remote_label(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(REMOTE_LABEL_MAX)
+        .collect()
+}
+
+/// pc1's notification, checked, as the Mac shows it.
+struct RemoteNote {
+    item: WaitingItem,
+    /// Claude restarted on its own (`chat_self_woken`).
+    self_woken: bool,
+    round: bool,
+    /// The id pc1 waits for the word on.
+    id: Option<u64>,
+}
+
+/// pc1's notification as the Mac's queue item. Refused: a pane id that is
+/// not a UUID (window labels and the page's lookups go by it), a kind that
+/// is neither `done` nor `question`.
+fn remote_item(payload: &str, ts: u64) -> Result<RemoteNote, String> {
+    let signal: RemoteSignal = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+    if uuid::Uuid::parse_str(&signal.pane_id).is_err() {
+        return Err(format!("not a pane id: {:?}", signal.pane_id));
+    }
+    if !matches!(signal.kind.as_str(), "done" | "question") {
+        return Err(format!("unknown kind {:?}", signal.kind));
+    }
+    let self_woken = chat_self_woken(&signal.kind, signal.round, signal.self_woken);
+    let item = WaitingItem {
+        pane_id: signal.pane_id,
+        kind: signal.kind,
+        cwd: String::new(),
+        ts,
+        project_name: remote_label(&signal.project),
+        tab_title: remote_label(&signal.tab),
+        chat: false,
+        host: Some("pc1"),
+    };
+    Ok(RemoteNote {
+        item,
+        self_woken,
+        round: signal.round,
+        id: signal.id,
+    })
+}
+
+/// The Mac: a pc1 session finished or asks (`remote::mac::NOTIFICATION_EVENT`,
+/// heard over the peer link while Alexis is in front of the Mac). Shown as a
+/// local session's, chime, Dock badge and Touch ID gate included, as the
+/// compact toast with pc1's logo; a click opens its tab, one of pc1's in the
+/// sidebar (`focus-pane`). On a thread of its own: the chime blocks it.
+/// The id to tell pc1 the popup took (`peerNotified`): none for a refused
+/// notification, so pc1 rings it itself.
+pub fn show_remote_signal(app: &AppHandle, payload: &str) -> Option<u64> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let note = match remote_item(payload, ts) {
+        Ok(note) => note,
+        Err(e) => {
+            log_line(&format!("pc1 notification refused: {e}"));
+            return None;
+        }
+    };
+    log_line(&format!(
+        "pc1 signal: pane {} {} selfWoken={} round={}",
+        note.item.pane_id, note.item.kind, note.self_woken, note.round
+    ));
+    let app = app.clone();
+    let id = note.id;
+    std::thread::spawn(move || show_here(&app, note.item, note.self_woken, note.round, false));
+    id
+}
+
 /// Mirror the "auto-scroll to reply" frontend setting into the backend, which
 /// drives the terminal scroll directly from the Stop/PreToolUse hook.
 #[tauri::command]
@@ -1888,7 +2017,7 @@ pub fn popup_open_in_main(pane_id: String, app: AppHandle, queue: State<'_, Popu
 
 #[cfg(test)]
 mod tests {
-    use super::{badge_dot_rgba, badge_level, BadgeState};
+    use super::{badge_dot_rgba, badge_level, remote_item, BadgeState, REMOTE_LABEL_MAX};
     use super::{cascade_xy, chat_self_woken, mirror_lift, told_kind, NOTIF_W, POPUP_H, POPUP_W};
     use super::{
         chime_allowed, compact_for, mute_self_woken, note_told, signal_folder,
@@ -2146,5 +2275,52 @@ mod tests {
             vetoed: false
         }
         .in_arkadia());
+    }
+
+    /// pc1's notification on the Mac: the compact toast with pc1's logo,
+    /// its labels cleaned, anything malformed refused.
+    #[test]
+    fn a_pc1_notification_becomes_a_toast_of_pc1() {
+        let pane = "1d2e3f40-0000-4000-8000-000000000001";
+        let payload = format!(
+            r#"{{"paneId":"{pane}","kind":"question","selfWoken":true,"project":"Arka\ndia","tab":"{}"}}"#,
+            "t".repeat(300)
+        );
+        let note = remote_item(&payload, 7).unwrap();
+        let item = &note.item;
+        assert_eq!(item.pane_id, pane);
+        assert_eq!(item.kind, "question");
+        assert_eq!(item.host, Some("pc1"));
+        assert!(item.toast_only() && !item.chat);
+        assert!(compact_for(STYLE_MIRROR, item.toast_only()));
+        assert_eq!(item.project_name, "Arkadia");
+        assert_eq!(item.tab_title.chars().count(), REMOTE_LABEL_MAX);
+        assert_eq!(item.ts, 7);
+        // A real ask never restarts on its own; no id, no word to pc1.
+        assert!(!note.self_woken && !note.round);
+        assert_eq!(note.id, None);
+        let done = format!(r#"{{"id":3,"paneId":"{pane}","kind":"done","selfWoken":true}}"#);
+        let note = remote_item(&done, 0).unwrap();
+        assert!(note.self_woken);
+        assert_eq!(note.id, Some(3));
+        let json = serde_json::to_value(note.item).unwrap();
+        assert_eq!(json["host"], "pc1");
+        // A chat's ❓ round: a question that keeps the flag and arms the
+        // once-per-tab rule as an end (`told_kind`).
+        let round =
+            format!(r#"{{"paneId":"{pane}","kind":"question","selfWoken":true,"round":true}}"#);
+        let note = remote_item(&round, 0).unwrap();
+        assert_eq!(note.item.kind, "question");
+        assert!(note.self_woken && note.round);
+        assert_eq!(told_kind(&note.item.kind, note.round), "done");
+
+        for bad in [
+            r#"{"paneId":"tab-1","kind":"done"}"#.to_string(),
+            format!(r#"{{"paneId":"{pane}","kind":"alert"}}"#),
+            format!(r#"{{"paneId":"{pane}"}}"#),
+            "not json".to_string(),
+        ] {
+            assert!(remote_item(&bad, 0).is_err(), "{bad}");
+        }
     }
 }

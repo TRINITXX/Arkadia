@@ -205,6 +205,20 @@ export function withFocusedPanes(
   });
 }
 
+/**
+ * The other machine's tab holding `paneId`, for its notification's « open
+ * in Arkadia » (a pc1 session's popup on the Mac). Null when no tab of the
+ * other machine has it (closed there since).
+ */
+export function remoteTabOfPane(
+  remoteTabs: readonly Tab[],
+  paneId: string,
+): Tab | null {
+  return (
+    remoteTabs.find((tab) => collectPaneIds(tab.tree).includes(paneId)) ?? null
+  );
+}
+
 // ─── A tab asked of the other machine ────────────────────────────────────────
 
 /** How long a requested tab is waited for before the wait is dropped. */

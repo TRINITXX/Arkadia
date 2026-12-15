@@ -12,6 +12,7 @@ import {
   peerProjectIds,
   pendingTab,
   PENDING_TAB_MS,
+  remoteTabOfPane,
   settlePending,
   shownTabId,
   splitByRoute,
@@ -194,6 +195,17 @@ describe("mergeProjects and mergeTabs", () => {
       ["t1", undefined],
       ["mac-t2", "mac"],
     ]);
+  });
+});
+
+describe("remoteTabOfPane", () => {
+  it("finds the other machine's tab holding a notified pane", () => {
+    const tabs = [
+      tab("t1", "p", "pc1", ["a"]),
+      tab("t2", "q", "pc1", ["b", "c"]),
+    ];
+    expect(remoteTabOfPane(tabs, "c")?.id).toBe("t2");
+    expect(remoteTabOfPane(tabs, "gone")).toBeNull();
   });
 });
 

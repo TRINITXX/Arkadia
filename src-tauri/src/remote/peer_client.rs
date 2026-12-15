@@ -13,7 +13,11 @@
 //!   `ACTIONS`: `closeTab`, `newTab`; `EVENTS`) against its own snapshot, then runs through the
 //!   client relay on its hidden `peer` webview (`client::Relay`, `run_as`):
 //!   frames only for the panes pc1 shows (`PaneViewers`);
-//! - the Mac publishes its snapshot (`peerState`) at every open and change.
+//! - the Mac publishes its snapshot (`peerState`) at every open and change;
+//! - the Mac says whether Alexis is in front of it (`presence`,
+//!   `mac_presence`) and hears pc1's notifications (`mac-notification`),
+//!   shown as its own popups (`popup::show_remote_signal`): in front of the
+//!   Mac, pc1 stays silent (`remote::mac`).
 //!
 //! The link reconnects on its own, 1 s then doubling up to 30 s. Replaced by
 //! another launch of the Mac's app (`{"t":"replaced"}`, close 4001), it waits
@@ -36,13 +40,15 @@ use serde::Deserialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::{
     self, client::IntoClientRequest, http::HeaderValue, Message as WsMessage,
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::client::{self, Cut, Relay, Seat};
+use super::mac::NOTIFICATION_EVENT;
+use super::mac_presence;
 use super::peer_link::{self, snapshot_ids, Answer, Side};
 use super::RemoteHub;
 use crate::popup::log_line;
@@ -77,6 +83,8 @@ const GATE_POLL: Duration = Duration::from_millis(500);
 const REPLACED_CODE: u16 = 4001;
 /// `t` of the Mac's answers to pc1's calls.
 const PEER_REPLY: &str = "peerReply";
+/// The Mac's popup took a pc1 notification (`mac::taken`).
+const PEER_NOTIFIED: &str = "peerNotified";
 const LOCKED: &str = "the Mac is locked";
 
 /// Where pc1 is.
@@ -200,6 +208,11 @@ pub(super) trait Host: Send + Sync + 'static {
     /// Asks the Mac's window for a checked action, as a phone's: its answer
     /// comes back through `remote_reply` to `client`.
     fn act(&self, client: u64, id: u64, action: Value) -> Result<(), String>;
+    /// Whether Alexis is in front of the Mac, kept fresh (`mac_presence`).
+    fn presence(&self) -> watch::Receiver<bool>;
+    /// A pc1 session finished or asks: the Mac's popup shows it. The id
+    /// pc1 waits for the word on (`peerNotified`), when the popup took it.
+    fn notify(&self, payload: &str) -> Option<u64>;
 }
 
 /// The Mac's panes and tabs pc1 may reach: those of the Mac's own snapshot,
@@ -429,8 +442,18 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
     let actor = hub.add_client(acts);
     *hub.peer_chat.lock() = Some(events);
     hub.peer.open(link, out.clone());
+    // pc1's notifications, while Alexis is in front of the Mac: pc1 counts
+    // the Mac present only once its page (here, the link) hears them.
+    let listen = serde_json::json!({ "t": "listen", "event": NOTIFICATION_EVENT });
+    if out.try_send(text(listen.to_string())).is_err() {
+        log_line("[peer] the link is full before its first messages left");
+    }
     let mut own = hub.watch_state();
     own.mark_changed();
+    // Presence goes at once (the first tick), on each change and every
+    // `HEARTBEAT`: pc1 forgets a report after `mac::PRESENCE_TTL`.
+    let mut presence = host.presence();
+    let mut heartbeat = tokio::time::interval(mac_presence::HEARTBEAT);
     let mut end = End::Closed;
     // pc1 gone without a FIN: its own task, as pc1's `watch_pongs`, since
     // the loop may wait on a full outbox. Cut, the writer goes and the
@@ -459,6 +482,22 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
                 if let Some((name, payload)) =
                     peer_link::split_tagged(raw.as_str(), Side::Mac.event_tag())
                 {
+                    if name == NOTIFICATION_EVENT {
+                        // One that lands while the Mac is away (lid shut,
+                        // locked, window closed, before Touch ID: its
+                        // `presence: false` still on the way) chimes as a
+                        // local session's would, its popup held until the
+                        // unlock (`popup::show_if_queued`), but gets no
+                        // word: pc1 and the iPhone ring (`mac::tell`).
+                        let shown = host.notify(payload);
+                        if let Some(id) = shown.filter(|_| *presence.borrow()) {
+                            let taken = serde_json::json!({ "t": PEER_NOTIFIED, "id": id });
+                            if out.send(text(taken.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(event) = hub.peer.receive_event(link, name, payload) {
                         host.emit(peer_link::EVENT, event);
                     }
@@ -546,6 +585,21 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
                         }
                     }
                     None => {}
+                }
+            }
+            changed = presence.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let present = *presence.borrow_and_update();
+                if out.send(text(mac_presence::message(present))).await.is_err() {
+                    break;
+                }
+            }
+            _ = heartbeat.tick() => {
+                let present = *presence.borrow();
+                if out.send(text(mac_presence::message(present))).await.is_err() {
+                    break;
                 }
             }
             Some(reply) = acts_rx.recv() => {
@@ -656,6 +710,14 @@ impl Host for AppHost {
             .emit_to("main", "remote-action", relayed)
             .map_err(|e| format!("the Mac's window is unreachable: {e}"))
     }
+
+    fn presence(&self) -> watch::Receiver<bool> {
+        mac_presence::watch(&self.app)
+    }
+
+    fn notify(&self, payload: &str) -> Option<u64> {
+        crate::popup::show_remote_signal(&self.app, payload)
+    }
 }
 
 /// Starts the link to pc1 when `peer-link.json` exists. From `remote::spawn`,
@@ -724,6 +786,8 @@ mod tests {
         ran: Mutex<Vec<(String, Value)>>,
         listening: Mutex<Vec<String>>,
         events: Mutex<Option<mpsc::UnboundedSender<Message>>>,
+        present: watch::Sender<bool>,
+        notified: Mutex<Vec<String>>,
     }
 
     /// A Mac's hub (its `PeerLink` faces pc1, whatever system runs the test).
@@ -742,6 +806,8 @@ mod tests {
             ran: Mutex::default(),
             listening: Mutex::default(),
             events: Mutex::default(),
+            present: watch::channel(true).0,
+            notified: Mutex::default(),
         })
     }
 
@@ -785,6 +851,13 @@ mod tests {
             let reply = json!({"t": "reply", "id": id, "result": {"ok": true}});
             out.try_send(text(reply.to_string())).unwrap();
             Ok(())
+        }
+        fn presence(&self) -> watch::Receiver<bool> {
+            self.present.subscribe()
+        }
+        fn notify(&self, payload: &str) -> Option<u64> {
+            self.notified.lock().push(payload.to_owned());
+            serde_json::from_str::<Value>(payload).ok()?["id"].as_u64()
         }
     }
 
@@ -982,19 +1055,57 @@ mod tests {
         assert_eq!(path, "/ws?peer=1&page=launch-1");
         assert_eq!(origin, "https://pc1.example.ts.net");
 
-        // First: the events the Mac hears from pc1, and its own snapshot.
+        // First: the events the Mac hears from pc1, pc1's notifications,
+        // its own snapshot and whether Alexis is in front of it.
         let mut listens = Vec::new();
         let mut state = None;
-        while listens.len() < peer_link::EVENTS.len() || state.is_none() {
+        let mut present = None;
+        while listens.len() <= peer_link::EVENTS.len() || state.is_none() || present.is_none() {
             let msg = next_json(&mut pc1).await;
             match msg["t"].as_str() {
                 Some("listen") => listens.push(msg["event"].as_str().unwrap().to_owned()),
                 Some("peerState") => state = Some(msg["state"].clone()),
+                Some("presence") => present = msg["present"].as_bool(),
                 other => panic!("unexpected {other:?}"),
             }
         }
-        assert_eq!(listens, peer_link::EVENTS);
+        let mut expected: Vec<&str> = peer_link::EVENTS.to_vec();
+        expected.push(NOTIFICATION_EVENT);
+        assert_eq!(listens, expected);
         assert_eq!(state.unwrap()["active"][0]["tabs"][0]["id"], "mac-tab-1");
+        assert_eq!(present, Some(true));
+        // Alexis leaves the Mac: pc1 hears it at once.
+        fake.present.send_replace(false);
+        assert_eq!(
+            next_json(&mut pc1).await,
+            json!({"t": "presence", "present": false})
+        );
+        // Away, the Mac still takes pc1's notification but gives no word:
+        // pc1 and the iPhone ring.
+        let away = format!(
+            r#"{{"t":"event","name":"mac-notification","payload":{{"id":6,"paneId":"{PC1_PANE}","kind":"done"}}}}"#
+        );
+        pc1.send(WsMessage::text(away)).await.unwrap();
+        until(|| fake.notified.lock().len() == 1).await;
+        // Back at the Mac: the next one reaches the Mac's popup, never its
+        // page, and the Mac says it took it (no word on 6 came before).
+        fake.present.send_replace(true);
+        assert_eq!(
+            next_json(&mut pc1).await,
+            json!({"t": "presence", "present": true})
+        );
+        let note = format!(
+            r#"{{"t":"event","name":"mac-notification","payload":{{"id":7,"paneId":"{PC1_PANE}","kind":"done"}}}}"#
+        );
+        pc1.send(WsMessage::text(note)).await.unwrap();
+        assert_eq!(
+            next_json(&mut pc1).await,
+            json!({"t": "peerNotified", "id": 7})
+        );
+        assert_eq!(
+            fake.notified.lock()[1],
+            format!(r#"{{"id":7,"paneId":"{PC1_PANE}","kind":"done"}}"#)
+        );
 
         // pc1's snapshot and events reach the Mac's page.
         send(&mut pc1, json!({"t": "state", "state": pc1_snapshot()})).await;
