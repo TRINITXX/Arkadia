@@ -596,6 +596,17 @@ fn may_send(role: Role, msg: &ClientMsg) -> bool {
     role == Role::Client || !client_only
 }
 
+/// Whether a device of `role` may run `action` on the desktop: the Mac
+/// page's own actions (its artifact panel) need a client device, the rest is
+/// the phone's protocol.
+fn may_act(role: Role, action: &serde_json::Value) -> bool {
+    let client_only = matches!(
+        action.get("kind").and_then(|v| v.as_str()),
+        Some("artifactClose" | "artifactClosePanel")
+    );
+    role == Role::Client || !client_only
+}
+
 /// The pane an `action` makes driven from the phone (`FOLLOW.phone_action`):
 /// a button the phone pressed for it. Never the Mac's: Alexis at the Mac
 /// is at a screen of the PC, and the iPhone stays quiet for that pane.
@@ -738,6 +749,15 @@ async fn session(
                         }
                     }
                     ClientMsg::Action { id, action } => {
+                        if !may_act(role, &action) {
+                            let refused = serde_json::json!({
+                                "t": "reply",
+                                "id": id,
+                                "result": { "error": CLIENT_ONLY },
+                            });
+                            let _ = out.send(text(refused.to_string())).await;
+                            continue;
+                        }
                         if let Some(pane) = phone_driven_pane(role, &action) {
                             FOLLOW.phone_action(pane, std::time::Instant::now());
                         }
@@ -1090,6 +1110,22 @@ mod tests {
         assert_eq!(phone_driven_pane(Role::Client, &action), None);
         let no_pane = serde_json::json!({ "kind": "newTab" });
         assert_eq!(phone_driven_pane(Role::Phone, &no_pane), None);
+    }
+
+    /// The Mac page closes pc1's artifacts; the phone has no panel to close.
+    #[test]
+    fn only_a_client_device_may_close_artifacts() {
+        for action in [
+            serde_json::json!({ "kind": "artifactClose", "tabId": "t", "key": "artifact-1" }),
+            serde_json::json!({ "kind": "artifactClosePanel", "tabId": "t" }),
+        ] {
+            assert!(!may_act(Role::Phone, &action), "{action}");
+            assert!(may_act(Role::Client, &action), "{action}");
+        }
+        let shared = serde_json::json!({ "kind": "closeTab", "tabId": "t" });
+        assert!(may_act(Role::Phone, &shared));
+        assert!(may_act(Role::Client, &shared));
+        assert!(may_act(Role::Phone, &serde_json::json!({})));
     }
 
     #[test]

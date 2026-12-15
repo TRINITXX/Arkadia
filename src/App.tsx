@@ -724,6 +724,7 @@ export function App() {
       activeProjectId,
       activeTabIdByProject,
       reminders: remindersSignal,
+      artifacts,
     }),
     [
       projects,
@@ -743,6 +744,7 @@ export function App() {
       activeProjectId,
       activeTabIdByProject,
       remindersSignal,
+      artifacts,
     ],
   );
   useRemoteSnapshot(loaded, remoteSnapshotInput);
@@ -3895,6 +3897,31 @@ export function App() {
         case "autoSwitch":
           setAutoSwitchOnLimit(action.on);
           return {};
+        // The Mac page's artifact panel (Rust refuses these to the phone):
+        // closed as the desktop's own buttons close it.
+        case "artifactClose": {
+          const { tabId, key } = action;
+          if (
+            typeof tabId !== "string" ||
+            typeof key !== "string" ||
+            !Object.prototype.hasOwnProperty.call(artifactsRef.current, tabId)
+          ) {
+            return { error: "onglet introuvable" };
+          }
+          changeArtifacts((state) => closeArtifact(state, tabId, key));
+          return {};
+        }
+        case "artifactClosePanel": {
+          const { tabId } = action;
+          if (
+            typeof tabId !== "string" ||
+            !Object.prototype.hasOwnProperty.call(artifactsRef.current, tabId)
+          ) {
+            return { error: "onglet introuvable" };
+          }
+          changeArtifacts((state) => closePanel(state, tabId));
+          return {};
+        }
         case "chatOpen": {
           const pane = tabsRef.current
             .map((t) => t.panes[action.chatId])
@@ -4010,6 +4037,7 @@ export function App() {
       findLivePane,
       accounts,
       chatHandlers,
+      changeArtifacts,
     ],
   );
   useRemoteActions(handleRemoteAction);

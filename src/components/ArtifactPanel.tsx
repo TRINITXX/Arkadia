@@ -3,15 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { Store } from "@tauri-apps/plugin-store";
 import {
   ExternalLink,
-  Globe,
   RotateCw,
   Scissors,
-  Smartphone,
   TriangleAlert,
   X,
 } from "lucide-react";
+import { ArtifactTabRow } from "@/components/artifact-tab-row";
 import {
-  SIMULATOR_LABEL,
   SIMULATOR_URL,
   isChrome,
   isOpenCli,
@@ -126,20 +124,10 @@ export function ArtifactPanel({
     imageRef: snipImageRef,
     layerHandlers: snipLayerHandlers,
   } = useArtifactSnip(active?.key, onSnipped, onSnipFailed);
-  const tablistRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     widthRef.current = width;
   }, [width]);
-
-  // Tabs beyond the row scroll (wheel, no bar): the one on screen is brought
-  // into view, a new artifact being the last one.
-  useEffect(() => {
-    tablistRef.current
-      ?.querySelector('[aria-selected="true"]')
-      // The whole tab, its close button included, not only its title.
-      ?.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [active?.key, items.length, snipping]);
 
   useEffect(() => {
     onWidthChange(settledWidth);
@@ -355,75 +343,12 @@ export function ArtifactPanel({
               Trace la zone. Échap pour annuler.
             </span>
           ) : (
-            <div
-              ref={tablistRef}
-              role="tablist"
-              aria-label="Artefacts de cet onglet"
-              onWheel={(e) => {
-                e.currentTarget.scrollLeft += e.deltaY;
-              }}
-              className="flex min-w-0 flex-1 gap-0.5 self-end overflow-x-auto [scrollbar-width:none]"
-            >
-              {items.map((item) => {
-                const isActive = item.key === active?.key;
-                const label =
-                  item.title?.trim() ||
-                  (isSimulator(item)
-                    ? SIMULATOR_LABEL
-                    : isChrome(item)
-                      ? "Chrome"
-                      : "Artefact");
-                return (
-                  <div
-                    key={item.key}
-                    className={`group flex min-w-24 max-w-44 items-center gap-1.5 rounded-t-md pl-2.5 pr-1 text-xs ${
-                      isActive
-                        ? "bg-[#f3f0e8] font-semibold text-zinc-900"
-                        : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      onClick={() => onSelect(item.key)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 truncate py-1.5 text-left"
-                      title={label}
-                    >
-                      {isSimulator(item) ? (
-                        <Smartphone size={12} className="shrink-0" />
-                      ) : (
-                        isChrome(item) && (
-                          <Globe size={12} className="shrink-0" />
-                        )
-                      )}
-                      <span className="truncate">{label}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onCloseItem(item.key)}
-                      className={`flex size-5 shrink-0 items-center justify-center rounded ${
-                        isActive
-                          ? "text-zinc-500 hover:bg-zinc-300 hover:text-zinc-900"
-                          : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
-                      }`}
-                      title={
-                        isSimulator(item)
-                          ? "Retirer du panneau (le simulateur reste allumé sur le Mac)"
-                          : isChrome(item)
-                            ? isOpenCli(item)
-                              ? "Retirer du panneau (la fenêtre reste ouverte pour OpenCLI)"
-                              : "Retirer du panneau (la fenêtre reste ouverte pour Claude)"
-                            : "Fermer cet artefact"
-                      }
-                      aria-label={`Fermer ${label}`}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+            <ArtifactTabRow
+              items={items}
+              activeKey={active?.key}
+              onSelect={onSelect}
+              onClose={onCloseItem}
+            />
           )}
           {isSimulator(active) && (
             <>

@@ -117,7 +117,14 @@ export type RemoteAction =
    *  resumed as a chat when no tab runs it any more. */
   | { kind: "reminderOpen"; doneId: string }
   /** « Voir tout »: the whole prompt (`text`); `done`, of a history entry. */
-  | { kind: "reminderPrompt"; id: string; done: boolean };
+  | { kind: "reminderPrompt"; id: string; done: boolean }
+  /**
+   * The Mac page's artifact panel, closed on the desktop as its own buttons
+   * close it: one item of tab `tabId`'s panel, or the whole panel. Client
+   * devices only: Rust refuses them to the phone (`remote::server`).
+   */
+  | { kind: "artifactClose"; tabId: string; key: string }
+  | { kind: "artifactClosePanel"; tabId: string };
 
 /** `tabId`: the tab the phone should open next (new or reused). */
 export interface RemoteActionResult {

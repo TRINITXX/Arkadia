@@ -14,6 +14,14 @@ import {
 } from "@/lib/agentState";
 import type { AccountMark, AccountsState } from "@/lib/accounts";
 import {
+  hasPanel,
+  isOpenCli,
+  isPage,
+  isSimulator,
+  type ArtifactItem,
+  type ArtifactsByTab,
+} from "@/lib/artifactTabs";
+import {
   isPseudoAccount,
   pseudoAccountKind,
   type PseudoAccountKind,
@@ -123,6 +131,28 @@ export interface RemoteButton {
   keys?: true;
 }
 
+/** One tab of a tab's artifact panel, as a client device shows it. */
+export interface RemoteArtifact {
+  key: string;
+  /** `page`: a claude.ai page, which only pc1 can show (its own window per
+   *  account): the client opens `url` in a browser. `simulator`: the Mac's
+   *  iOS simulator, served on the Mac itself. `chrome` and `opencli`: a
+   *  window of pc1. */
+  kind: "page" | "simulator" | "chrome" | "opencli";
+  /** The page's title, the simulator's device or Chrome's profile, once
+   *  known (null: the desktop's default label). */
+  title: string | null;
+  /** A page's link; absent on the other kinds. */
+  url?: string;
+}
+
+/** A tab's artifact panel, open on the desktop. */
+export interface RemoteArtifacts {
+  items: RemoteArtifact[];
+  /** The item on the desktop's screen. */
+  activeKey: string;
+}
+
 export interface RemoteSnapshot {
   /** The sidebar "Active" list. */
   active: RemoteProject[];
@@ -145,6 +175,10 @@ export interface RemoteSnapshot {
    *  again (`remoteReminders`). Absent from a desktop built before
    *  14/12/2026: no badge, the screen asks for the PC's rebuild. */
   reminders?: RemoteRemindersSignal;
+  /** The artifact panel of each tab that shows one, by tab id, for a client
+   *  device: a tab without one is absent. Absent from a desktop built before
+   *  15/12/2026: no panel on the client. */
+  artifacts?: Record<string, RemoteArtifacts>;
 }
 
 export interface RemoteSnapshotInput {
@@ -165,6 +199,7 @@ export interface RemoteSnapshotInput {
   activeProjectId: string | null;
   activeTabIdByProject: Record<string, string>;
   reminders?: RemoteRemindersSignal;
+  artifacts?: ArtifactsByTab;
 }
 
 export function badgeOf(state: AgentStateValue | undefined): RemoteBadge {
@@ -232,6 +267,37 @@ export function roughTree(tree: PaneTree): PaneTree {
     first: roughTree(tree.first),
     second: roughTree(tree.second),
   };
+}
+
+function remoteArtifact(item: ArtifactItem): RemoteArtifact {
+  const kind = isPage(item)
+    ? "page"
+    : isSimulator(item)
+      ? "simulator"
+      : isOpenCli(item)
+        ? "opencli"
+        : "chrome";
+  return {
+    key: item.key,
+    kind,
+    title: item.title,
+    ...(kind === "page" ? { url: item.url } : {}),
+  };
+}
+
+/** The panels the desktop shows (`hasPanel`): a parked page alone is none. */
+export function remoteArtifacts(
+  byTab: ArtifactsByTab,
+): Record<string, RemoteArtifacts> {
+  const panels: Record<string, RemoteArtifacts> = {};
+  for (const [tabId, tab] of Object.entries(byTab)) {
+    if (!hasPanel(tab)) continue;
+    panels[tabId] = {
+      items: tab.items.map(remoteArtifact),
+      activeKey: tab.activeKey,
+    };
+  }
+  return panels;
 }
 
 function remoteTab(
@@ -334,5 +400,6 @@ export function buildRemoteSnapshot(
     activeProjectId: input.activeProjectId,
     activeTabIdByProject: input.activeTabIdByProject,
     reminders: input.reminders,
+    artifacts: input.artifacts && remoteArtifacts(input.artifacts),
   };
 }

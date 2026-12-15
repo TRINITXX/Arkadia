@@ -6,12 +6,14 @@ import { Sidepanel } from "@/components/Sidepanel";
 import { SessionsOverlay } from "@/components/sessions/sessions-overlay";
 import { TabBar } from "@/components/TabBar";
 import { Toolbar } from "@/components/Toolbar";
+import { ClientArtifactPanel } from "@/client/client-artifact-panel";
 import { ClientConfirm } from "@/client/client-confirm";
 import { ClientPaneTree } from "@/client/client-pane-tree";
 import { toolbarButtonsOf } from "@/client/clientActions";
 import type { ClientLink, ClientStatus } from "@/client/clientLink";
 import { sidebarFromSnapshot } from "@/client/clientSidebar";
 import { useClientAccounts } from "@/client/useClientAccounts";
+import { useClientArtifacts } from "@/client/useClientArtifacts";
 import { useClientDrop } from "@/client/useClientDrop";
 import { useClientActions } from "@/client/useClientActions";
 import { useClientReminders } from "@/client/useClientReminders";
@@ -50,6 +52,12 @@ export function ClientDesktop({
   const sessions = useClientSessions(link, snapshot, selection, actions.say);
   const reminders = useClientReminders(link, selection, sessions, actions.say);
   const accounts = useClientAccounts(link, actions.say);
+  const artifacts = useClientArtifacts(
+    link,
+    snapshot,
+    selection.tab?.id,
+    actions.say,
+  );
   useClientDrop(selection.activePaneId, actions.say);
   useMacNotifications(link, selection.showPane);
   const toolbar = useMemo(
@@ -157,55 +165,64 @@ export function ClientDesktop({
           disabled={!project}
           windowControls={false}
         />
-        {/* No settings, Chrome, sidepanel, account or chat switch yet: the
+        {/* The artifact panel opens below the tab bar, beside the toolbar
+            and the panes, as on the desktop. */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {/* No settings, Chrome, sidepanel, account or chat switch yet: the
             buttons only run on pc1. */}
-        <Toolbar
-          buttons={toolbar}
-          onRunAction={actions.runToolbarButton}
-          disabled={!project}
-          sidepanelOpen
-        />
-        {/* Positioned: the chat panes fill this box, not the window. */}
-        <div
-          ref={paneHostRef}
-          className="relative flex min-h-0 flex-1 overflow-hidden"
-        >
-          {tab ? (
-            <ClientPaneTree
-              key={tab.id}
-              link={link}
-              tree={tab.tree}
-              panes={panes}
-              palette={snapshot.palette}
-              activePaneId={activePaneId}
-              onActivate={(paneId) => selection.selectPane(tab.id, paneId)}
-              say={actions.say}
+            <Toolbar
+              buttons={toolbar}
+              onRunAction={actions.runToolbarButton}
+              disabled={!project}
+              sidepanelOpen
             />
-          ) : (
-            <div className="m-auto px-6 text-center text-sm text-zinc-500">
-              {project ? (
-                <>
-                  <p>Aucun onglet ouvert dans ce projet.</p>
-                  <button
-                    type="button"
-                    onClick={actions.newTab}
-                    className="mt-3 rounded border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800"
-                  >
-                    Ouvrir un onglet
-                  </button>
-                </>
+            {/* Positioned: the chat panes fill this box, not the window. */}
+            <div
+              ref={paneHostRef}
+              className="relative flex min-h-0 flex-1 overflow-hidden"
+            >
+              {tab ? (
+                <ClientPaneTree
+                  key={tab.id}
+                  link={link}
+                  tree={tab.tree}
+                  panes={panes}
+                  palette={snapshot.palette}
+                  activePaneId={activePaneId}
+                  onActivate={(paneId) => selection.selectPane(tab.id, paneId)}
+                  say={actions.say}
+                />
               ) : (
-                <p>Choisissez un projet dans la barre latérale.</p>
+                <div className="m-auto px-6 text-center text-sm text-zinc-500">
+                  {project ? (
+                    <>
+                      <p>Aucun onglet ouvert dans ce projet.</p>
+                      <button
+                        type="button"
+                        onClick={actions.newTab}
+                        className="mt-3 rounded border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800"
+                      >
+                        Ouvrir un onglet
+                      </button>
+                    </>
+                  ) : (
+                    <p>Choisissez un projet dans la barre latérale.</p>
+                  )}
+                </div>
+              )}
+              {promptBarShown && promptButtons && (
+                <FloatingPromptBar
+                  hostRef={paneHostRef}
+                  buttons={promptButtons}
+                  onRunAction={actions.runPromptButton}
+                  background={snapshot.palette.bg}
+                />
               )}
             </div>
-          )}
-          {promptBarShown && promptButtons && (
-            <FloatingPromptBar
-              hostRef={paneHostRef}
-              buttons={promptButtons}
-              onRunAction={actions.runPromptButton}
-              background={snapshot.palette.bg}
-            />
+          </div>
+          {tab && artifacts.items.length > 0 && (
+            <ClientArtifactPanel key={tab.id} artifacts={artifacts} />
           )}
         </div>
       </div>

@@ -349,6 +349,83 @@ describe("buildRemoteSnapshot", () => {
     expect(buildRemoteSnapshot(input({})).activeProjectId).toBeNull();
   });
 
+  it("sends each tab's open artifact panel, a page's link only", () => {
+    const snap = buildRemoteSnapshot(
+      input({
+        artifacts: {
+          t1: {
+            activeKey: "simulator:p1",
+            items: [
+              {
+                key: "artifact-1",
+                url: "https://claude.ai/artifact/abc",
+                accountId: "main",
+                title: "Plan",
+                nonce: 2,
+                fromPaneId: "p1",
+              },
+              {
+                key: "simulator:p1",
+                url: "http://localhost:3200",
+                accountId: "",
+                title: "iPhone 17 Pro",
+                nonce: 1,
+                kind: "simulator",
+                paneId: "p1",
+              },
+              {
+                key: "chrome:p1",
+                url: "",
+                accountId: "main",
+                title: null,
+                nonce: 1,
+                kind: "chrome",
+                note: "Claude navigue ailleurs",
+              },
+              {
+                key: "opencli:p1",
+                url: "",
+                accountId: "",
+                title: "X / Reddit",
+                nonce: 1,
+                kind: "opencli",
+              },
+            ],
+          },
+          // A closed panel keeps its page parked: no panel on the Mac.
+          t2: {
+            activeKey: "",
+            items: [],
+            parked: {
+              key: "artifact-2",
+              url: "https://claude.ai/artifact/def",
+              accountId: "main",
+              title: null,
+              nonce: 1,
+            },
+          },
+        },
+      }),
+    );
+    expect(snap.artifacts).toEqual({
+      t1: {
+        activeKey: "simulator:p1",
+        items: [
+          {
+            key: "artifact-1",
+            kind: "page",
+            title: "Plan",
+            url: "https://claude.ai/artifact/abc",
+          },
+          { key: "simulator:p1", kind: "simulator", title: "iPhone 17 Pro" },
+          { key: "chrome:p1", kind: "chrome", title: null },
+          { key: "opencli:p1", kind: "opencli", title: "X / Reddit" },
+        ],
+      },
+    });
+    expect(buildRemoteSnapshot(input({})).artifacts).toBeUndefined();
+  });
+
   it("carries the « Rappels » signal as it is, and none when there is none", () => {
     const reminders = { due: 2, stamp: "1a2b3c4d" };
     expect(buildRemoteSnapshot(input({ reminders })).reminders).toEqual(
