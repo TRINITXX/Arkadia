@@ -1,5 +1,6 @@
 //! Reminders left for Arkadia by `~/.claude/scripts/rappel.mjs`: one JSON
-//! file per reminder in `%LOCALAPPDATA%\Arkadia\reminders\<id>.json`
+//! file per reminder in `%LOCALAPPDATA%\Arkadia\reminders\<id>.json` (on the
+//! Mac `~/Library/Application Support/Arkadia/reminders`)
 //! (`{ id, conversation, subject, prompt, at, createdAt, repeat? }`, `at` in
 //! ISO UTC). Arkadia is not open all the time: the page reads the folder at
 //! startup, then every minute, and lists those that fell due beside the
@@ -17,7 +18,7 @@
 //!
 //! A reminder with a `repeat` is a series, one file for all of it. Claimed
 //! (launched or dismissed), it leaves a copy in `done\` (id
-//! `<id>_<timestamp>`, `seriesId: <id>`) and its own file gets the next `at`:
+//! `<id>_<its due time>`, `seriesId: <id>`) and its own file gets the next `at`:
 //! the first step of `every` days, weeks or months from `anchorAt` that is
 //! strictly after now, so a series left alone for 3 days comes back once.
 //! `anchorAt` (local date and time, no zone) is where the rhythm started: a
@@ -32,6 +33,18 @@
 //!
 //! Arkadia Lab and a debug build (`tauri dev`) leave the folder to the daily
 //! instance: they list nothing, so one reminder is never launched twice.
+//!
+//! The folder is one list for pc1 and the Mac: Syncthing (folder
+//! `a-arkadia-reminders`, send and receive on both sides) copies it between
+//! them, so both daily instances may see the same file. A claim is a rename,
+//! which is atomic on one machine only; across the two it is made idempotent
+//! by names every machine works out alike: a series' passage goes to
+//! `done\<id>_<its due time>` (never the time of the claim), and a claim
+//! refuses (`rappel déjà pris`) when that file, or the `done\<id>` of a
+//! single reminder taken the same way, is already there, a copy that the
+//! other machine's claim brought. What stays open is the sync's own delay
+//! (a second or two with its file watcher, 10 s at worst by its scan): two claims of one reminder inside it both succeed, and
+//! the conflict copy Syncthing then keeps (`*.sync-conflict-*`) is ignored.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -193,8 +206,16 @@ fn done_file_of(dir: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(dir.join("done").join(format!("{id}.json")))
 }
 
-/// The folder's readable `.json` files, temp files left out. The id is the
-/// file's name, whatever the file says.
+/// A copy Syncthing keeps when both machines changed a file at once
+/// (`<name>.sync-conflict-<date>-<time>-<device>.json`): never a reminder.
+fn is_conflict_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.contains(".sync-conflict-"))
+}
+
+/// The folder's readable `.json` files, temp and conflict files left out. The
+/// id is the file's name, whatever the file says.
 fn read_all<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<(String, T)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -203,7 +224,10 @@ fn read_all<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<(String, T)> {
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            if !path.is_file() || path.extension().is_none_or(|e| e != "json") {
+            if !path.is_file()
+                || path.extension().is_none_or(|e| e != "json")
+                || is_conflict_file(&path)
+            {
                 return None;
             }
             let id = path.file_stem()?.to_str()?.to_owned();
@@ -433,6 +457,50 @@ fn history_id(done_dir: &Path, id: &str, now: DateTime<Utc>) -> Result<String, S
     Ok(name)
 }
 
+/// A series passage's history id, `<id>_<its due time, UTC>`: the same on
+/// every machine, unlike the time of the claim, so a passage that the other
+/// machine already took (its copy came through Syncthing) is refused here
+/// instead of launched a second time under another name.
+fn passage_history_id(
+    done_dir: &Path,
+    id: &str,
+    fields: &Map<String, Value>,
+) -> Result<String, String> {
+    let at = fields
+        .get("at")
+        .and_then(Value::as_str)
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+        .ok_or("date du rappel illisible")?
+        .with_timezone(&Utc);
+    let name = format!("{id}_{}", at.format("%Y%m%dT%H%M%S"));
+    if !valid_id(&name) {
+        return Err(format!("identifiant de rappel invalide : {name}"));
+    }
+    if done_dir.join(format!("{name}.json")).exists() {
+        return Err(format!("rappel déjà pris : {id}"));
+    }
+    Ok(name)
+}
+
+/// Whether the history file `older` is this very reminder, already claimed
+/// (it carries `doneAt`, which a claim writes): the other machine took it and
+/// its copy of `done\` came here before its removal from the folder did.
+fn already_claimed(older: &Path, live: &Map<String, Value>) -> bool {
+    let Ok(mut done) = read_object(older) else {
+        return false;
+    };
+    if !done.contains_key("doneAt") {
+        return false;
+    }
+    let mut live = live.clone();
+    for fields in [&mut done, &mut live] {
+        for key in HISTORY_FIELDS.iter().chain(&["id"]) {
+            fields.remove(*key);
+        }
+    }
+    done == live
+}
+
 /// « Lancer », « × » and « Arrêter » take it: its file moves to `done\` in
 /// one rename, which fails once the file is gone (taken or put off
 /// elsewhere): never two chats. Then the file gets `outcome` and `doneAt`,
@@ -441,8 +509,12 @@ fn history_id(done_dir: &Path, id: &str, now: DateTime<Utc>) -> Result<String, S
 /// That file is written to a temp file first and renamed into place right
 /// after the claim's rename, so a crash can only lose the series between two
 /// renames. An older file of `done\` with the reminder's id is left alone:
-/// the claim goes under a new name (`<id>_<timestamp>`, as a passage of a
-/// series). Gives the id of the history file.
+/// the claim goes under a new name (`<id>_<timestamp>`). A series passage is
+/// named after its due time instead (`passage_history_id`). Gives the id of
+/// the history file. A claim of what a history file
+/// already holds (a passage's `done\<id>_<due time>`, a reminder's
+/// `done\<id>`) is refused, as one of a file that is gone: the other machine
+/// took it first.
 fn claim_in(dir: &Path, id: &str, outcome: Outcome, now: DateTime<Utc>) -> Result<String, String> {
     let file = file_of(dir, id)?;
     let taken = || format!("rappel déjà pris : {id}");
@@ -455,8 +527,14 @@ fn claim_in(dir: &Path, id: &str, outcome: Outcome, now: DateTime<Utc>) -> Resul
     let mut rearm = next.is_some();
     let done_dir = dir.join("done");
     std::fs::create_dir_all(&done_dir).map_err(|e| e.to_string())?;
-    let older = done_dir.join(format!("{id}.json")).exists();
-    let done_id = if rearm || older {
+    let older_file = done_dir.join(format!("{id}.json"));
+    let older = older_file.exists();
+    if older && already_claimed(&older_file, &peek) {
+        return Err(taken());
+    }
+    let done_id = if rearm {
+        passage_history_id(&done_dir, id, &peek)?
+    } else if older {
         history_id(&done_dir, id, now)?
     } else {
         id.to_owned()
@@ -762,10 +840,13 @@ pub async fn reminder_find_session(done_id: String) -> Result<Option<SessionEntr
 }
 
 /// Whether a changed path is a reminder file: a `.json` straight in the
-/// folder. `done\` (the folder itself or what it holds) and the temp files
-/// (`<id>.json.tmp`, `.<id>.next.tmp`) are left out.
+/// folder. `done\` (the folder itself or what it holds), the temp files
+/// (`<id>.json.tmp`, `.<id>.next.tmp`) and Syncthing's conflict copies are
+/// left out.
 fn is_reminder_file(dir: &Path, path: &Path) -> bool {
-    path.parent() == Some(dir) && path.extension().is_some_and(|e| e == "json")
+    path.parent() == Some(dir)
+        && path.extension().is_some_and(|e| e == "json")
+        && !is_conflict_file(path)
 }
 
 /// A burst of changes (a temp file written then renamed, a claim) is one
@@ -792,6 +873,11 @@ pub fn spawn_watcher(app: AppHandle) {
 fn run_watcher(app: &AppHandle, dir: &Path) -> notify::Result<()> {
     // Missing on a fresh machine: the watch would fail.
     std::fs::create_dir_all(dir)?;
+    // FSEvents reports real paths, so a symlinked data folder must be resolved
+    // for `is_reminder_file` to recognise them (Windows keeps its own paths:
+    // `canonicalize` there gives a `\\?\` form the watcher never reports).
+    #[cfg(target_os = "macos")]
+    let dir = &std::fs::canonicalize(dir)?;
     let (tx, rx) = channel::<notify::Result<Event>>();
     let mut watcher = RecommendedWatcher::new(tx, Config::default())?;
     watcher.watch(dir, RecursiveMode::NonRecursive)?;
@@ -892,6 +978,10 @@ mod tests {
         assert!(!is_reminder_file(dir, &dir.join("done")));
         assert!(!is_reminder_file(dir, &dir.join("done").join("abc-1.json")));
         assert!(!is_reminder_file(dir, Path::new("C:/data/abc-1.json")));
+        assert!(!is_reminder_file(
+            dir,
+            &dir.join("abc-1.sync-conflict-20261215-101010-ABCDEFG.json")
+        ));
     }
 
     #[test]
@@ -900,10 +990,15 @@ mod tests {
         write(dir.path(), "abc-1.json", ONE);
         write(dir.path(), "abc-2.json.tmp", ONE);
         write(dir.path(), "broken.json", "{ not json");
+        // What Syncthing keeps when both machines changed a file: not a reminder.
+        let conflict = "abc-1.sync-conflict-20261215-101010-ABCDEFG.json";
+        write(dir.path(), conflict, ONE);
         std::fs::create_dir(dir.path().join("done")).unwrap();
         write(&dir.path().join("done"), "old.json", ONE);
+        write(&dir.path().join("done"), conflict, ONE);
         let list = list_in(dir.path());
         assert_eq!(list.len(), 1);
+        assert_eq!(history_in(dir.path()).len(), 1);
         assert_eq!(list[0].id, "abc-1");
         assert_eq!(list[0].conversation, "Arkadia");
         assert_eq!(
@@ -1025,6 +1120,92 @@ mod tests {
         let again = claim_in(dir.path(), "s1", Outcome::Dismissed, now).unwrap();
         assert_ne!(again, done_id);
         assert_eq!(at_of(dir.path(), "s1"), local(2026, 12, 12, 9, 0));
+    }
+
+    #[test]
+    fn a_passage_is_named_after_its_due_time_not_its_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = local(2026, 12, 10, 9, 0);
+        write(dir.path(), "s1.json", &series_file("s1", at, DAILY));
+        let done_id = claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Launched,
+            local(2026, 12, 10, 9, 30),
+        )
+        .unwrap();
+        assert_eq!(
+            done_id,
+            format!("s1_{}", at.format("%Y%m%dT%H%M%S")),
+            "the claim's time never enters the name"
+        );
+    }
+
+    #[test]
+    fn a_passage_the_other_machine_took_is_not_launched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = local(2026, 12, 10, 9, 0);
+        let text = series_file("s1", at, DAILY);
+        write(dir.path(), "s1.json", &text);
+        let first = claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Launched,
+            local(2026, 12, 10, 9, 0),
+        )
+        .unwrap();
+        let live = std::fs::read_to_string(dir.path().join("s1.json")).unwrap();
+        // This machine's file is still the old passage (the claim's rename has not
+        // reached it yet), but the other machine's history copy has.
+        write(dir.path(), "s1.json", &text);
+        let err = claim_in(
+            dir.path(),
+            "s1",
+            Outcome::Launched,
+            local(2026, 12, 10, 9, 0) + Duration::seconds(3),
+        )
+        .unwrap_err();
+        assert!(err.contains("déjà pris"), "{err}");
+        assert_eq!(done_names(dir.path()), vec![format!("{first}.json")]);
+        // Nothing was moved or re-armed by the refusal.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("s1.json")).unwrap(),
+            text
+        );
+        assert_ne!(live, text);
+    }
+
+    #[test]
+    fn a_single_reminder_the_other_machine_took_is_not_launched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "abc-1.json", ONE);
+        claim_in(dir.path(), "abc-1", Outcome::Launched, Utc::now()).unwrap();
+        let taken = std::fs::read_to_string(dir.path().join("done").join("abc-1.json")).unwrap();
+        // The other machine's history copy is here, its removal of the file not yet.
+        write(dir.path(), "abc-1.json", ONE);
+        let err = claim_in(dir.path(), "abc-1", Outcome::Launched, Utc::now()).unwrap_err();
+        assert!(err.contains("déjà pris"), "{err}");
+        assert_eq!(done_names(dir.path()), vec!["abc-1.json".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("done").join("abc-1.json")).unwrap(),
+            taken
+        );
+    }
+
+    #[test]
+    fn a_new_reminder_with_an_id_already_in_the_history_is_still_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "abc-1.json", ONE);
+        claim_in(dir.path(), "abc-1", Outcome::Launched, Utc::now()).unwrap();
+        // Same id, another reminder (another prompt): not what the history holds.
+        write(
+            dir.path(),
+            "abc-1.json",
+            &ONE.replace("Lis la sonde.", "Autre chose."),
+        );
+        let done_id = claim_in(dir.path(), "abc-1", Outcome::Launched, Utc::now()).unwrap();
+        assert_ne!(done_id, "abc-1");
+        assert_eq!(done_names(dir.path()).len(), 2);
     }
 
     #[test]
