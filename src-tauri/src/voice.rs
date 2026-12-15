@@ -37,11 +37,23 @@ fn voice_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Arkadia")
-        .join(if crate::lab::LAB {
-            "voice-lab"
-        } else {
-            "voice"
-        })
+        .join(dir_name(
+            crate::lab::LAB,
+            cfg!(all(target_os = "macos", debug_assertions)),
+        ))
+}
+
+/// The Lab's own, and a debug build's on the Mac: the installed Arkadia (and
+/// the old Mac app) share `Application Support/Arkadia` with it, and each
+/// start rewrites `settings.json` with its own exe as the hook.
+fn dir_name(lab: bool, mac_debug: bool) -> &'static str {
+    if lab {
+        "voice-lab"
+    } else if mac_debug {
+        "voice-dev"
+    } else {
+        "voice"
+    }
 }
 
 /// The capture folder when this process was started as the hook.
@@ -197,6 +209,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("arkadia-voice-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn each_instance_keeps_its_own_folder() {
+        assert_eq!(dir_name(false, false), "voice");
+        assert_eq!(dir_name(true, false), "voice-lab");
+        assert_eq!(dir_name(false, true), "voice-dev");
+        assert_eq!(dir_name(true, true), "voice-lab");
     }
 
     #[test]

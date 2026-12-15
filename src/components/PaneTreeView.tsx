@@ -8,7 +8,7 @@ import type {
 } from "@/types";
 import { Terminal } from "./Terminal";
 import { TerminalWebGPU } from "./TerminalWebGPU";
-import { PaneInputRail } from "./PaneInputRail";
+import { TerminalLeaf } from "./terminal-leaf";
 import { ChatPane } from "./chat/chat-pane";
 
 interface PaneTreeViewProps {
@@ -116,20 +116,14 @@ export function PaneTreeView({
       />
     );
     return (
-      <div className="relative h-full w-full">
-        {terminal}
-        {isActive && inputRailEnabled && (
-          // Keyed: a pane swapped in place gets a fresh rail, not the previous
-          // pane's pending send.
-          <PaneInputRail
-            key={pane.id}
-            paneId={pane.id}
-            font={font}
-            useWebGPU={useWebGPU}
-            onToast={onToast}
-          />
-        )}
-      </div>
+      <TerminalLeaf
+        paneId={pane.id}
+        terminal={terminal}
+        showRail={isActive && inputRailEnabled}
+        font={font}
+        useWebGPU={useWebGPU}
+        onToast={onToast}
+      />
     );
   }
 

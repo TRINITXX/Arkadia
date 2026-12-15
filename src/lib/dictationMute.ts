@@ -8,6 +8,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { isMacOS } from "@/lib/platform";
 import type { RenderPayload } from "@/types";
 import { inputRowIndex, isDictating } from "@/lib/terminalChrome";
 
@@ -27,6 +28,9 @@ export const MAX_MUTE_MS = 10 * 60_000;
 type Send = (muted: boolean) => void;
 
 const sendToRust: Send = (muted) => {
+  // Windows' volume mixer: the Mac has none to mute Chrome in (the Rust side
+  // would only ignore the word), and keeps Chrome's sound as it is.
+  if (isMacOS) return;
   void invoke("dictation_mute_set", { muted }).catch(() => {});
 };
 

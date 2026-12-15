@@ -20,6 +20,7 @@ import { focusPaneElement } from "@/lib/paneFocus";
 import { quotePathsForPrompt } from "@/lib/pickerPrompt";
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
 import { claimEnter } from "@/lib/railEnter";
+import type { RemoteDictation } from "@/lib/useRemoteDictation";
 import {
   inputRowIndex,
   isDictating,
@@ -35,6 +36,9 @@ import type { TerminalFont } from "@/types";
  * Windows key repeat goes, well inside any release timeout.
  */
 const SPACE_REPEAT_MS = 40;
+
+/** What `useHiddenVoice` answers a stop with no dictation under way. */
+const NO_DICTATION = "Aucune dictée en cours";
 
 /** Safety net: never leave a runaway space burst going if the click is forgotten. */
 const MAX_TALK_MS = 10 * 60 * 1000;
@@ -54,6 +58,12 @@ interface PaneInputRailProps {
   /** The WebGPU terminal pads by 20px, the canvas one by 12 (Tailwind p-3). */
   useWebGPU: boolean;
   onToast?: (level: "info" | "error", message: string) => void;
+  /**
+   * A pane of pc1 shown on the Mac: the microphone button listens with the
+   * Mac's microphone and types the text into the pane, instead of sending
+   * spaces to a Claude Code that only hears pc1's (`useRemoteDictation`).
+   */
+  macVoice?: RemoteDictation;
 }
 
 /**
@@ -80,10 +90,14 @@ export function PaneInputRail({
   font,
   useWebGPU,
   onToast,
+  macVoice,
 }: PaneInputRailProps) {
   const rowIdx = usePaneFrameSelector(paneId, inputRowIndex);
   const canClear = usePaneFrameSelector(paneId, isPromptField);
-  const [talking, setTalking] = useState(false);
+  const [spacesFlowing, setSpacesFlowing] = useState(false);
+  // The Mac's microphone listens (or transcribes) for this pane.
+  const macTalking = macVoice !== undefined && macVoice.status !== "idle";
+  const talking = spacesFlowing || macTalking;
   // Send was clicked mid-dictation: Enter waits for the transcript.
   const [sending, setSending] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -101,6 +115,11 @@ export function PaneInputRail({
   const clearingRef = useRef(false);
   // A second Enter would land mid-transcription and send half the prompt.
   const sendingRef = useRef(false);
+  // The Mac's dictation as the handlers (Enter, send) last saw it.
+  const macVoiceRef = useRef(macVoice);
+  useEffect(() => {
+    macVoiceRef.current = macVoice;
+  }, [macVoice]);
 
   const send = useCallback(
     (bytes: number[]) => {
@@ -195,7 +214,7 @@ export function PaneInputRail({
     window.clearTimeout(capRef.current);
     repeatRef.current = 0;
     capRef.current = 0;
-    setTalking(false);
+    setSpacesFlowing(false);
   }, []);
 
   // A pane switch (or the rail unmounting) must never leave spaces flowing.
@@ -209,6 +228,25 @@ export function PaneInputRail({
    */
   const submit = useCallback(async () => {
     if (sendingRef.current) return;
+    const mac = macVoiceRef.current;
+    if (mac && mac.status !== "idle") {
+      // The Mac's microphone: its text is typed into the pane before Enter.
+      sendingRef.current = true;
+      setSending(true);
+      const end = await mac.finish();
+      sendingRef.current = false;
+      setSending(false);
+      if (!end.ok) {
+        // The hook tells a failed transcription itself; a dictation still
+        // starting is cancelled without a word.
+        if (end.error === NO_DICTATION) {
+          onToast?.("error", "La dictée démarrait encore : message non envoyé");
+        }
+        return;
+      }
+      send([0x0d]);
+      return;
+    }
     // Spaces were flowing: wait even if this frame shows no voice status yet.
     const wasTalking = repeatRef.current !== 0;
     stopTalking();
@@ -237,7 +275,10 @@ export function PaneInputRail({
   useEffect(
     () =>
       claimEnter(paneId, () => {
-        const mine = repeatRef.current !== 0 || sendingRef.current;
+        const mine =
+          repeatRef.current !== 0 ||
+          sendingRef.current ||
+          (macVoiceRef.current?.status ?? "idle") !== "idle";
         if (mine) void submit();
         return mine;
       }),
@@ -279,11 +320,15 @@ export function PaneInputRail({
   }, [rowIdx]);
 
   const toggleTalking = () => {
+    if (macVoice) {
+      macVoice.toggle();
+      return;
+    }
     if (talking) {
       stopTalking();
       return;
     }
-    setTalking(true);
+    setSpacesFlowing(true);
     send([0x20]);
     repeatRef.current = window.setInterval(() => send([0x20]), SPACE_REPEAT_MS);
     capRef.current = window.setTimeout(stopTalking, MAX_TALK_MS);
