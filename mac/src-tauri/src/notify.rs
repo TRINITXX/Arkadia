@@ -269,10 +269,15 @@ mod platform {
         format!("arkadia-{ms}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// What the app asks for. No badge: the Dock's goes through NSDockTile,
-    /// outside this.
+    /// What the app asks for. Badge too, though the Dock's goes through
+    /// NSDockTile: once an app has asked for notifications, macOS hides its
+    /// Dock badge unless the badge was asked for as well (macOS 27.2, measured
+    /// on 15/12/2026: label set, nothing in the Dock, no badge switch in
+    /// Settings). Asked after an earlier grant, the switch comes in off.
     fn options() -> UNAuthorizationOptions {
-        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound
+        UNAuthorizationOptions::Alert
+            | UNAuthorizationOptions::Sound
+            | UNAuthorizationOptions::Badge
     }
 
     /// Why the right to notify was refused, for the log.
