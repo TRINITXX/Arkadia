@@ -755,10 +755,20 @@ async fn session(
     if peer {
         // The events pc1 hears from the Mac, and the Mac panes pc1 shows.
         ctx.hub.peer.open(client, out.clone());
+        ctx.hub.refresh_phone_state();
     }
-    let mut state_rx = ctx.hub.watch_state();
+    // A phone sees the Mac's tabs too while its link is open; a client
+    // device, pc1's alone.
+    let mut state_rx = if role == Role::Phone {
+        ctx.hub.watch_phone_state()
+    } else {
+        ctx.hub.watch_state()
+    };
     state_rx.mark_changed();
     let mut frames: Option<tokio::task::JoinHandle<()>> = None;
+    // A phone's calls on Mac panes, in its order (`mac_sender`), once it
+    // makes one.
+    let mut mac_calls: Option<mpsc::Sender<MacCalls>> = None;
     let mut ping = tokio::time::interval(PING_EVERY);
 
     loop {
@@ -795,13 +805,40 @@ async fn session(
                     let _ = out.send(refusal).await;
                     continue;
                 }
+                // A phone's terminal message on a Mac pane goes by the link,
+                // queued in order without waiting for the Mac (`send_to_mac`).
+                // TODO(sub-lot 5, part 3): `chat` of a Mac chat. Like `watch`,
+                // its route must follow the registry: a chat watched before
+                // the Mac's snapshot names it is routed again once it does
+                // (`PeerLink::show_to_phone`, `receive_state`).
+                if role == Role::Phone {
+                    if let Some(answer) = send_to_mac(&ctx.hub, &msg, &mut mac_calls, &out) {
+                        if let Some(answer) = answer {
+                            let _ = out.send(answer).await;
+                        }
+                        continue;
+                    }
+                }
                 match msg {
                     ClientMsg::Watch { pane } => {
                         FOLLOW.set_watching(client, pane.clone());
                         if let Some(task) = frames.take() {
                             task.abort();
                         }
-                        if let Some(pane) = pane {
+                        if role == Role::Phone {
+                            let here = |p: &str, out| stream_frames(&ctx, p, out);
+                            let (task, refusal) = watch_for_phone(
+                                &ctx.hub,
+                                client,
+                                pane.as_deref(),
+                                frames_out.clone(),
+                                here,
+                            );
+                            frames = task;
+                            if let Some(refusal) = refusal {
+                                let _ = out.send(error(refusal)).await;
+                            }
+                        } else if let Some(pane) = pane {
                             frames = Some(stream_frames(&ctx, &pane, frames_out.clone()));
                         }
                     }
@@ -826,6 +863,28 @@ async fn session(
                             });
                             let _ = out.send(text(refused.to_string())).await;
                             continue;
+                        }
+                        // On a Mac tab or pane: by the link, or refused, never
+                        // pc1's page, which knows none of the Mac's.
+                        // TODO(sub-lot 5, part 3): `chatOpen` and `chatCommand`
+                        // of a Mac chat, relayed with the phone's address.
+                        let mac = |p: &str| ctx.hub.peer.routes_phone_pane(p);
+                        let mac_tab = |t: &str| ctx.hub.peer.routes_phone_tab(t);
+                        match phone_action_on_mac(role, &action, mac, mac_tab) {
+                            None => {}
+                            Some(Err(refusal)) => {
+                                let refused = serde_json::json!({
+                                    "t": "reply",
+                                    "id": id,
+                                    "result": { "error": refusal },
+                                });
+                                let _ = out.send(text(refused.to_string())).await;
+                                continue;
+                            }
+                            Some(Ok(())) => {
+                                act_on_mac(ctx.hub.clone(), id, action, out.clone());
+                                continue;
+                            }
                         }
                         if let Some(pane) = phone_driven_pane(role, &action) {
                             FOLLOW.phone_action(pane, std::time::Instant::now());
@@ -916,9 +975,12 @@ async fn session(
                         let own = ctx.hub.snapshot();
                         match ctx.hub.peer.receive_state(client, &state, own.as_deref()) {
                             Ok(Some(payload)) => {
+                                ctx.hub.refresh_phone_state();
                                 let _ = ctx.app.emit_str_to("main", peer_link::STATE_EVENT, payload);
                             }
-                            Ok(None) => {}
+                            // The same snapshot after a return: shown to the
+                            // phone again (`PeerLink::phone_projects`).
+                            Ok(None) => ctx.hub.refresh_phone_state(),
                             Err(e) => {
                                 let _ = out.send(error(&e)).await;
                             }
@@ -979,6 +1041,7 @@ async fn session(
     }
     if peer {
         if let Some(payload) = ctx.hub.peer.close(client) {
+            ctx.hub.refresh_phone_state();
             let _ = ctx.app.emit_str_to("main", peer_link::STATE_EVENT, payload);
         }
     }
@@ -988,6 +1051,9 @@ async fn session(
         mac::left(client);
     }
     FOLLOW.set_watching(client, None);
+    if role == Role::Phone {
+        ctx.hub.peer.show_to_phone(client, None);
+    }
     ctx.hub.remove_client(client);
     evict_phone_cache(&ctx.app.state::<ConvCacheMap>(), client, None);
     if let Some(task) = frames {
@@ -1019,11 +1085,241 @@ async fn watch_pongs(last_alive: Arc<Mutex<Instant>>, cut: Cut) {
     }
 }
 
-/// A Mac event for pc1's page, when it passes `PeerLink::receive_event`.
+/// A Mac event for pc1's page and the phones, where `PeerLink::relay_event`
+/// sends it (`RemoteHub::relay_peer_event`).
 fn peer_event(ctx: &Ctx, client: u64, name: &str, payload: &str) {
-    if let Some(event) = ctx.hub.peer.receive_event(client, name, payload) {
+    if let Some(event) = ctx.hub.relay_peer_event(client, name, payload) {
         let _ = ctx.app.emit_str_to("main", peer_link::EVENT, event);
     }
+}
+
+/// The phone's refusal of what pc1 cannot do on a Mac pane yet.
+const MAC_PANE_REFUSED: &str = "Pas disponible pour un volet du Mac.";
+
+/// The calls a phone's terminal message makes on the Mac, in order, and
+/// the gap between two (`inputs`).
+#[derive(Debug, PartialEq)]
+struct MacCalls {
+    calls: Vec<(&'static str, serde_json::Value)>,
+    gap: Duration,
+}
+
+/// A phone's terminal message on a Mac pane (`mac`): the link's commands
+/// that do what `run` does here, or a refusal (`bottom`, `conv`, `code`,
+/// which the link does not carry). `None`: not a Mac pane's, it runs here.
+/// The phone's `FOLLOW` is pc1's panes' alone: the Mac's do not ring here.
+fn mac_terminal_calls(
+    msg: &ClientMsg,
+    mac: impl Fn(&str) -> bool,
+) -> Option<Result<MacCalls, &'static str>> {
+    use serde_json::json;
+    let pane = match msg {
+        ClientMsg::Input { pane, .. }
+        | ClientMsg::Inputs { pane, .. }
+        | ClientMsg::Resize { pane, .. }
+        | ClientMsg::Scroll { pane, .. }
+        | ClientMsg::Bottom { pane }
+        | ClientMsg::Wheel { pane, .. }
+        | ClientMsg::Click { pane, .. }
+        | ClientMsg::Conv { pane, .. }
+        | ClientMsg::Code { pane, .. } => pane,
+        _ => return None,
+    };
+    if !mac(pane) {
+        return None;
+    }
+    let input = |data: &str| {
+        (
+            "send_input",
+            json!({ "sessionId": pane, "bytes": data.as_bytes() }),
+        )
+    };
+    let mouse = |col: u16, row: u16, button: u8, pressed: bool| {
+        (
+            "send_mouse_event",
+            json!({
+                "sessionId": pane, "col": col, "row": row, "button": button,
+                "modifiers": 0, "motion": false, "pressed": pressed,
+            }),
+        )
+    };
+    let mut gap = Duration::ZERO;
+    let calls = match msg {
+        ClientMsg::Input { data, .. } => vec![input(data)],
+        ClientMsg::Inputs { parts, gap_ms, .. } => {
+            gap = Duration::from_millis((*gap_ms).min(MAX_INPUT_GAP_MS));
+            parts
+                .iter()
+                .take(MAX_INPUT_PARTS)
+                .map(|p| input(p))
+                .collect()
+        }
+        ClientMsg::Resize { cols, rows, .. } => vec![(
+            "resize_terminal",
+            json!({ "sessionId": pane, "cols": cols, "rows": rows }),
+        )],
+        ClientMsg::Scroll { delta, .. } => vec![(
+            "scroll_terminal",
+            json!({ "sessionId": pane, "delta": delta }),
+        )],
+        ClientMsg::Wheel {
+            col, row, button, ..
+        } if matches!(button, 64 | 65) => vec![mouse(*col, *row, *button, true)],
+        ClientMsg::Wheel { .. } => return Some(Err("Bouton de molette inconnu.")),
+        ClientMsg::Click { col, row, .. } => {
+            vec![mouse(*col, *row, 0, true), mouse(*col, *row, 0, false)]
+        }
+        _ => return Some(Err(MAC_PANE_REFUSED)),
+    };
+    Some(Ok(MacCalls { calls, gap }))
+}
+
+/// The phone's error when its Mac calls pile up behind a link that no
+/// longer answers (`MAC_QUEUE`).
+const MAC_BUSY: &str = "Le Mac ne répond plus : ce message n'est pas parti.";
+/// The phone's error for a Mac pane past the panes the Mac sends at once
+/// (`PeerLink::show_to_phone`).
+const MAC_PANES_FULL: &str =
+    "Trop de volets du Mac sont déjà affichés : celui-ci ne peut pas s'afficher.";
+/// A phone session's Mac messages waiting to leave (`mac_sender`).
+const MAC_QUEUE: usize = 64;
+
+/// A phone's message on a Mac pane: its calls handed to the session's
+/// queue (`mac_sender`), or refused. Never waits for the Mac: a half-dead
+/// link would hold the whole session (pc1's panes, the snapshot, pings) up
+/// to `CALL_TIMEOUT` a keystroke. `None`: not a Mac pane's, it runs here;
+/// `Some(Some(m))`: what to tell the phone now.
+fn send_to_mac(
+    hub: &Arc<RemoteHub>,
+    msg: &ClientMsg,
+    queue: &mut Option<mpsc::Sender<MacCalls>>,
+    out: &mpsc::Sender<Message>,
+) -> Option<Option<Message>> {
+    let route = mac_terminal_calls(msg, |p| hub.peer.routes_phone_pane(p))?;
+    Some(match route {
+        Ok(calls) => {
+            let queue = queue.get_or_insert_with(|| mac_sender(hub.clone(), out.clone()));
+            queue.try_send(calls).err().map(|_| error(MAC_BUSY))
+        }
+        Err(refusal) => Some(match msg {
+            ClientMsg::Conv { id, .. } | ClientMsg::Code { id, .. } => {
+                text(reply::<()>(*id, Err(refusal.into())).to_string())
+            }
+            _ => error(refusal),
+        }),
+    })
+}
+
+/// A phone session's calls on Mac panes, run in the phone's order by a task
+/// of their own, off the session's loop. Ends once the session drops its
+/// sender and what was queued left.
+fn mac_sender(hub: Arc<RemoteHub>, out: mpsc::Sender<Message>) -> mpsc::Sender<MacCalls> {
+    let (tx, mut rx) = mpsc::channel(MAC_QUEUE);
+    tokio::spawn(async move {
+        while let Some(calls) = rx.recv().await {
+            run_on_mac(&hub, calls, &out).await;
+        }
+    });
+    tx
+}
+
+/// Runs a phone's terminal message on the Mac. The link is in order and the
+/// Mac runs its calls in order, so a call leaves without waiting for the
+/// one before, its error told the phone on the side. Only the parts of an
+/// `inputs` with a gap wait for the Mac's answer to the part before, the gap
+/// counted from there: spaced from pc1 alone, the network could bunch them
+/// and the Mac would take them for a paste. Its first error ends it.
+async fn run_on_mac(hub: &Arc<RemoteHub>, calls: MacCalls, out: &mpsc::Sender<Message>) {
+    let count = calls.calls.len();
+    for (i, (cmd, args)) in calls.calls.into_iter().enumerate() {
+        if i > 0 && !calls.gap.is_zero() {
+            tokio::time::sleep(calls.gap).await;
+        }
+        let call = peer_link::Call::Invoke {
+            cmd: cmd.to_owned(),
+            args,
+        };
+        let (id, deadline, rx) = match hub.peer.send_for_phone(call, Instant::now()) {
+            Ok(sent) => sent,
+            Err(e) => {
+                let _ = out.send(error(&e)).await;
+                return;
+            }
+        };
+        if !calls.gap.is_zero() && i + 1 < count {
+            if let Err(e) = hub.peer.wait(id, deadline, rx).await {
+                let _ = out.send(error(&e)).await;
+                return;
+            }
+        } else {
+            let (hub, out) = (hub.clone(), out.clone());
+            tokio::spawn(async move {
+                if let Err(e) = hub.peer.wait(id, deadline, rx).await {
+                    let _ = out.send(error(&e)).await;
+                }
+            });
+        }
+    }
+}
+
+/// Actions of the phone that act on a pane, refused on a Mac pane: pc1's
+/// page would run them on its own (a toolbar button opens a tab here).
+const REFUSED_ON_MAC: &[&str] = &[
+    "runButton",
+    "promptButton",
+    "chatToggle",
+    "chatKeepAccount",
+    "chatSessions",
+    "chatResume",
+    "chatRewindPoints",
+    "chatRewind",
+    "chatMcp",
+];
+
+/// A phone's `action` on the Mac's tab or pane (`mac`, `mac_tab`):
+/// `Ok`: `closeTab`, sent by the link; `Err`: refused. `None`: pc1's page
+/// runs it, as before. Checked after `may_act`: nothing the phone may not do
+/// on pc1 opens on the Mac.
+fn phone_action_on_mac(
+    role: Role,
+    action: &serde_json::Value,
+    mac: impl Fn(&str) -> bool,
+    mac_tab: impl Fn(&str) -> bool,
+) -> Option<Result<(), &'static str>> {
+    if role != Role::Phone {
+        return None;
+    }
+    let kind = action.get("kind").and_then(|v| v.as_str())?;
+    if kind == "closeTab" {
+        let tab = action.get("tabId").and_then(|v| v.as_str())?;
+        return mac_tab(tab).then_some(Ok(()));
+    }
+    if !REFUSED_ON_MAC.contains(&kind) {
+        return None;
+    }
+    let on_mac = ["paneId", "chatId"]
+        .iter()
+        .filter_map(|k| action.get(*k).and_then(|v| v.as_str()))
+        .any(mac);
+    on_mac.then_some(Err(MAC_PANE_REFUSED))
+}
+
+/// Sends a phone's `closeTab` of a Mac tab by the link; the Mac's page
+/// answers it as pc1's would (`remote_reply`), relayed as the phone's
+/// `reply`. Off the socket loop: closing a tab may take the Mac a while.
+fn act_on_mac(hub: Arc<RemoteHub>, id: u64, action: serde_json::Value, out: mpsc::Sender<Message>) {
+    let sent = hub
+        .peer
+        .send_for_phone(peer_link::Call::Act { action }, Instant::now());
+    tokio::spawn(async move {
+        let answer = match sent {
+            Ok((call, deadline, rx)) => hub.peer.wait(call, deadline, rx).await,
+            Err(e) => Err(e),
+        };
+        let result = answer.unwrap_or_else(|e| serde_json::json!({ "error": e }));
+        let reply = serde_json::json!({ "t": "reply", "id": id, "result": result });
+        let _ = out.send(text(reply.to_string())).await;
+    });
 }
 
 /// Answers a `Sessions` or `Search` request with the matching list.
@@ -1049,13 +1345,50 @@ fn list_sessions(app: &AppHandle, msg: ClientMsg, out: &mpsc::Sender<Message>) {
 /// and starts its shell if it is dormant: the phone shows its terminal, as a
 /// terminal view on the PC does (`SessionMap::wake`).
 fn stream_frames(ctx: &Ctx, pane: &str, out: mpsc::Sender<Message>) -> tokio::task::JoinHandle<()> {
-    let mut rx = ctx.hub.watch_frames(pane);
+    let rx = ctx.hub.watch_frames(pane);
     let app = ctx.app.clone();
     let id = pane.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<SessionMap>().wake(&id);
         let _ = terminal::request_render(id, app.state::<SessionMap>(), app.clone());
     });
+    forward_frames(rx, out)
+}
+
+/// The frames of the pane phone `client` watches from now on (`None`:
+/// none). A Mac pane's come by the link (`RemoteHub::relay_peer_event`),
+/// nothing woken on pc1; any other's from `here` (`stream_frames`). Both
+/// listen on the hub's channel of the pane, and the Mac is told of the pane
+/// whatever the route: one pc1 does not know yet (pc1 restarted, the link
+/// not back) reaches the phone once the Mac's snapshot names it, one that
+/// leaves the registry is no longer asked (`PeerLink::receive_state`).
+/// Returns the refusal to tell the phone: a Mac pane past the cap.
+fn watch_for_phone(
+    hub: &RemoteHub,
+    client: u64,
+    pane: Option<&str>,
+    out: mpsc::Sender<Message>,
+    here: impl FnOnce(&str, mpsc::Sender<Message>) -> tokio::task::JoinHandle<()>,
+) -> (Option<tokio::task::JoinHandle<()>>, Option<&'static str>) {
+    let Some(pane) = pane else {
+        hub.peer.show_to_phone(client, None);
+        return (None, None);
+    };
+    // Listening first: the frame the Mac is asked for is not lost.
+    let task = if hub.peer.routes_phone_pane(pane) {
+        forward_frames(hub.watch_frames(pane), out)
+    } else {
+        here(pane, out)
+    };
+    let refusal = (!hub.peer.show_to_phone(client, Some(pane))).then_some(MAC_PANES_FULL);
+    (Some(task), refusal)
+}
+
+/// Sends a pane's latest frame to the phone, at most one per `FRAME_GAP`.
+fn forward_frames(
+    mut rx: tokio::sync::watch::Receiver<Option<Arc<str>>>,
+    out: mpsc::Sender<Message>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let frame = rx.borrow_and_update().clone();
@@ -1272,6 +1605,349 @@ mod tests {
         assert!(may_act(Role::Phone, &shared));
         assert!(may_act(Role::Client, &shared));
         assert!(may_act(Role::Phone, &serde_json::json!({})));
+    }
+
+    const MAC_PANE: &str = "8f0c7a52-0000-4000-8000-00000000000a";
+    const MAC_SNAPSHOT: &str = r#"{"active": [{"id": "proj-1", "tabs": [
+        {"id": "tab-mac-1", "panes": [{"id": "8f0c7a52-0000-4000-8000-00000000000a"}]}
+    ]}], "groups": []}"#;
+
+    /// pc1's hub with the Mac linked (session 1) and its outbox.
+    fn linked_hub() -> (Arc<RemoteHub>, mpsc::Receiver<Message>) {
+        let hub = RemoteHub {
+            peer: peer_link::PeerLink::new(peer_link::Side::Pc1),
+            ..RemoteHub::default()
+        };
+        let (out, mut rx) = mpsc::channel(64);
+        hub.peer.open(1, out);
+        let mac = serde_json::from_str(MAC_SNAPSHOT).unwrap();
+        hub.peer.receive_state(1, &mac, None).unwrap();
+        while rx.try_recv().is_ok() {}
+        (Arc::new(hub), rx)
+    }
+
+    async fn next_json(rx: &mut mpsc::Receiver<Message>) -> serde_json::Value {
+        match rx.recv().await {
+            Some(Message::Text(t)) => serde_json::from_str(t.as_str()).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn mac_input(data: &str) -> ClientMsg {
+        let input = serde_json::json!({"t": "input", "pane": MAC_PANE, "data": data});
+        msg(&input.to_string())
+    }
+
+    /// A phone's keys on a Mac pane leave by the link in the phone's order:
+    /// each part of an `inputs` once the Mac answered the one before and the
+    /// gap passed, a later message only after the whole `inputs`. pc1's
+    /// panes run here.
+    #[tokio::test]
+    async fn a_phone_s_inputs_on_a_mac_pane_keep_their_order_and_spacing() {
+        let (hub, mut link) = linked_hub();
+        let (out, mut phone) = mpsc::channel(8);
+        let mut queue = None;
+        let pc1 = msg(r#"{"t":"input","pane":"pc1","data":"x"}"#);
+        assert!(send_to_mac(&hub, &pc1, &mut queue, &out).is_none());
+        let inputs = msg(&format!(
+            r#"{{"t":"inputs","pane":"{MAC_PANE}","parts":["a","\r"],"gap_ms":40}}"#
+        ));
+        for message in [inputs, mac_input("z")] {
+            assert!(matches!(
+                send_to_mac(&hub, &message, &mut queue, &out),
+                Some(None)
+            ));
+        }
+        let first = next_json(&mut link).await;
+        assert_eq!(
+            (first["t"].as_str(), first["cmd"].as_str()),
+            (Some("peerInvoke"), Some("send_input"))
+        );
+        assert_eq!(
+            first["args"],
+            serde_json::json!({"sessionId": MAC_PANE, "bytes": [97]})
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            link.try_recv().is_err(),
+            "the second part waits for the Mac, the next message behind it"
+        );
+        let answered = Instant::now();
+        hub.peer.receive_reply(
+            1,
+            first["id"].as_u64().unwrap(),
+            Ok(serde_json::Value::Null),
+        );
+        let second = next_json(&mut link).await;
+        assert!(answered.elapsed() >= Duration::from_millis(40), "spaced");
+        assert_eq!(second["args"]["bytes"], serde_json::json!([13]));
+        // The last part's answer is not waited for: the next one follows.
+        let third = next_json(&mut link).await;
+        assert_eq!(third["args"]["bytes"], serde_json::json!([122]));
+        hub.peer
+            .receive_reply(1, second["id"].as_u64().unwrap(), Err("gone".into()));
+        assert_eq!(
+            next_json(&mut phone).await,
+            serde_json::json!({"t": "error", "message": "gone"})
+        );
+
+        let mac = |p: &str| hub.peer.routes_phone_pane(p);
+        let click = msg(&format!(
+            r#"{{"t":"click","pane":"{MAC_PANE}","col":3,"row":4}}"#
+        ));
+        let calls = mac_terminal_calls(&click, mac).unwrap().unwrap().calls;
+        let pressed: Vec<(&str, &serde_json::Value)> =
+            calls.iter().map(|(c, a)| (*c, &a["pressed"])).collect();
+        assert_eq!(
+            pressed,
+            [
+                ("send_mouse_event", &true.into()),
+                ("send_mouse_event", &false.into())
+            ]
+        );
+    }
+
+    /// The Mac does not answer (a half-dead link): the session hands on its
+    /// keys at once, sync, so pc1's next message runs right after, and the
+    /// next Mac keys leave without waiting either. The errors come later.
+    #[tokio::test]
+    async fn a_mac_that_does_not_answer_never_holds_the_phone_s_session() {
+        let (hub, mut link) = linked_hub();
+        let (out, mut phone) = mpsc::channel(8);
+        let mut queue = None;
+        assert!(matches!(
+            send_to_mac(&hub, &mac_input("a"), &mut queue, &out),
+            Some(None)
+        ));
+        let pc1 = msg(r#"{"t":"input","pane":"pc1","data":"x"}"#);
+        assert!(
+            send_to_mac(&hub, &pc1, &mut queue, &out).is_none(),
+            "runs here"
+        );
+        assert!(matches!(
+            send_to_mac(&hub, &mac_input("b"), &mut queue, &out),
+            Some(None)
+        ));
+        let sent: Vec<serde_json::Value> = vec![
+            next_json(&mut link).await["args"]["bytes"].clone(),
+            next_json(&mut link).await["args"]["bytes"].clone(),
+        ];
+        assert_eq!(sent, [serde_json::json!([97]), serde_json::json!([98])]);
+        // The link goes: both keys' errors reach the phone.
+        hub.peer.close(1);
+        for _ in 0..2 {
+            assert_eq!(next_json(&mut phone).await["message"], "the Mac left");
+        }
+    }
+
+    /// What the phone may not do on pc1 stays refused on a Mac pane, and
+    /// what pc1's page would run on its own panes is refused there.
+    #[test]
+    fn a_phone_command_refused_on_pc1_stays_refused_on_a_mac_pane() {
+        let (hub, _link) = linked_hub();
+        let mac = |p: &str| hub.peer.routes_phone_pane(p);
+        let mac_tab = |t: &str| hub.peer.routes_phone_tab(t);
+        // Client messages: refused by `may_send` first, never relayed.
+        let invoke = msg(&format!(
+            r#"{{"t":"invoke","id":1,"cmd":"send_input","args":{{"sessionId":"{MAC_PANE}"}}}}"#
+        ));
+        assert!(!may_send(Role::Phone, false, &invoke));
+        assert!(mac_terminal_calls(&invoke, mac).is_none());
+        for refused in [
+            format!(r#"{{"t":"bottom","pane":"{MAC_PANE}"}}"#),
+            format!(r#"{{"t":"conv","id":1,"pane":"{MAC_PANE}","generation":0,"have":0}}"#),
+            format!(r#"{{"t":"code","id":1,"pane":"{MAC_PANE}"}}"#),
+            format!(r#"{{"t":"wheel","pane":"{MAC_PANE}","col":1,"row":1,"button":3}}"#),
+        ] {
+            assert!(
+                matches!(mac_terminal_calls(&msg(&refused), mac), Some(Err(_))),
+                "{refused}"
+            );
+        }
+        // A client-only action stays `may_act`'s, refused first.
+        let artifact =
+            serde_json::json!({"kind": "artifactClose", "tabId": "tab-mac-1", "key": "k"});
+        assert!(!may_act(Role::Phone, &artifact));
+        assert_eq!(
+            phone_action_on_mac(Role::Phone, &artifact, mac, mac_tab),
+            None
+        );
+        for kind in REFUSED_ON_MAC {
+            let on_pane = serde_json::json!({"kind": kind, "paneId": MAC_PANE});
+            let on_chat = serde_json::json!({"kind": kind, "chatId": MAC_PANE, "paneId": "pc1"});
+            for action in [on_pane, on_chat] {
+                assert_eq!(
+                    phone_action_on_mac(Role::Phone, &action, mac, mac_tab),
+                    Some(Err(MAC_PANE_REFUSED)),
+                    "{action}"
+                );
+            }
+            let here = serde_json::json!({"kind": kind, "paneId": "pc1", "chatId": "pc1"});
+            assert_eq!(phone_action_on_mac(Role::Phone, &here, mac, mac_tab), None);
+        }
+        let new_tab = serde_json::json!({"kind": "runButton", "projectId": "p", "paneId": null});
+        assert_eq!(
+            phone_action_on_mac(Role::Phone, &new_tab, mac, mac_tab),
+            None
+        );
+        // The Mac's own page keeps its actions as before.
+        let close = serde_json::json!({"kind": "closeTab", "tabId": "tab-mac-1"});
+        assert_eq!(
+            phone_action_on_mac(Role::Client, &close, mac, mac_tab),
+            None
+        );
+    }
+
+    /// A phone watching a Mac pane: the Mac is told and asked for a frame,
+    /// never pc1's page; its frames reach the phone. Gone with the watch.
+    #[tokio::test]
+    async fn a_phone_watching_a_mac_pane_gets_its_frames_by_the_link() {
+        let (hub, mut link) = linked_hub();
+        let (out, mut phone) = mpsc::channel(2);
+        let here = |_: &str, _| -> tokio::task::JoinHandle<()> { panic!("woken on pc1") };
+        let (task, refusal) = watch_for_phone(&hub, 5, Some(MAC_PANE), out.clone(), here);
+        let task = task.unwrap();
+        assert_eq!(refusal, None);
+        let told = next_json(&mut link).await;
+        assert_eq!(
+            (told["cmd"].as_str(), &told["args"]),
+            (
+                Some("set_shown_panes"),
+                &serde_json::json!({"panes": [MAC_PANE]})
+            )
+        );
+        let asked = next_json(&mut link).await;
+        assert_eq!(asked["cmd"], "request_render");
+        assert_eq!(asked["args"]["sessionId"], MAC_PANE);
+        let frame = format!(r#"{{"session_id":"{MAC_PANE}","cols":80}}"#);
+        assert_eq!(
+            hub.relay_peer_event(1, "terminal-render", &frame),
+            None,
+            "pc1's page does not show it"
+        );
+        assert_eq!(
+            next_json(&mut phone).await,
+            serde_json::json!({"t": "frame", "frame": {"session_id": MAC_PANE, "cols": 80}})
+        );
+        // `watch null`: the Mac stops, a late frame reaches no one.
+        task.abort();
+        let here = |_: &str, _| -> tokio::task::JoinHandle<()> { panic!("nothing watched") };
+        assert!(watch_for_phone(&hub, 5, None, out, here).0.is_none());
+        assert_eq!(
+            next_json(&mut link).await["args"]["panes"],
+            serde_json::json!([])
+        );
+        assert_eq!(hub.relay_peer_event(1, "terminal-render", &frame), None);
+    }
+
+    /// pc1 restarted, the link not back: the phone watches a Mac pane pc1
+    /// does not know (pc1's route), and gets its frames once the Mac's
+    /// snapshot names it, never stuck on loading.
+    #[tokio::test]
+    async fn a_watch_before_the_mac_s_snapshot_gets_its_frames_once_it_comes() {
+        let hub = Arc::new(RemoteHub {
+            peer: peer_link::PeerLink::new(peer_link::Side::Pc1),
+            ..RemoteHub::default()
+        });
+        let (link_out, mut link) = mpsc::channel(64);
+        hub.peer.open(1, link_out);
+        while link.try_recv().is_ok() {}
+        let (out, mut phone) = mpsc::channel(2);
+        let mut here_for = None;
+        let here = |p: &str, out| {
+            here_for = Some(p.to_owned());
+            forward_frames(hub.watch_frames(p), out)
+        };
+        let (task, refusal) = watch_for_phone(&hub, 5, Some(MAC_PANE), out, here);
+        assert_eq!(refusal, None);
+        assert_eq!(here_for.as_deref(), Some(MAC_PANE), "not the Mac's yet");
+        assert!(link.try_recv().is_err(), "nothing asked of the Mac yet");
+        let mac = serde_json::from_str(MAC_SNAPSHOT).unwrap();
+        hub.peer.receive_state(1, &mac, None).unwrap();
+        let told = next_json(&mut link).await;
+        assert_eq!(told["args"], serde_json::json!({"panes": [MAC_PANE]}));
+        let asked = next_json(&mut link).await;
+        assert_eq!(asked["cmd"], "request_render");
+        let frame = format!(r#"{{"session_id":"{MAC_PANE}","cols":80}}"#);
+        assert_eq!(hub.relay_peer_event(1, "terminal-render", &frame), None);
+        assert_eq!(next_json(&mut phone).await["frame"]["session_id"], MAC_PANE);
+        task.unwrap().abort();
+    }
+
+    /// A Mac pane past the panes the Mac sends at once: the phone hears why
+    /// instead of loading for ever.
+    #[tokio::test]
+    async fn a_mac_pane_past_the_cap_is_refused_in_french() {
+        let pane = |i: usize| format!("8f0c7a52-0000-4000-8000-{i:012}");
+        let hub = Arc::new(RemoteHub {
+            peer: peer_link::PeerLink::new(peer_link::Side::Pc1),
+            ..RemoteHub::default()
+        });
+        let (link_out, mut link) = mpsc::channel(256);
+        hub.peer.open(1, link_out);
+        let panes: Vec<serde_json::Value> = (0..=64)
+            .map(|i| serde_json::json!({"id": pane(i)}))
+            .collect();
+        let mac =
+            serde_json::json!({"active": [{"id": "p", "tabs": [{"id": "t", "panes": panes}]}]});
+        hub.peer.receive_state(1, &mac, None).unwrap();
+        let page: Vec<String> = (0..64).map(pane).collect();
+        let shown = peer_link::Call::Invoke {
+            cmd: "set_shown_panes".into(),
+            args: serde_json::json!({ "panes": page }),
+        };
+        hub.peer.call(shown, Instant::now()).unwrap();
+        while link.try_recv().is_ok() {}
+        let (out, _phone) = mpsc::channel(2);
+        let here = |_: &str, _| -> tokio::task::JoinHandle<()> { panic!("woken on pc1") };
+        let (task, refusal) = watch_for_phone(&hub, 5, Some(&pane(64)), out, here);
+        assert_eq!(refusal, Some(MAC_PANES_FULL));
+        assert!(link.try_recv().is_err(), "nothing asked of the Mac");
+        task.unwrap().abort();
+    }
+
+    /// The phone's `closeTab` of a Mac tab goes to the link, never pc1's
+    /// page, and the Mac's answer comes back as the phone's reply.
+    #[tokio::test]
+    async fn closing_a_mac_tab_goes_to_the_link() {
+        let (hub, mut link) = linked_hub();
+        let mac = |p: &str| hub.peer.routes_phone_pane(p);
+        let mac_tab = |t: &str| hub.peer.routes_phone_tab(t);
+        let close = serde_json::json!({"kind": "closeTab", "tabId": "tab-mac-1"});
+        assert_eq!(
+            phone_action_on_mac(Role::Phone, &close, mac, mac_tab),
+            Some(Ok(()))
+        );
+        let pc1_tab = serde_json::json!({"kind": "closeTab", "tabId": "tab-1-x"});
+        assert_eq!(
+            phone_action_on_mac(Role::Phone, &pc1_tab, mac, mac_tab),
+            None
+        );
+        let (out, mut phone) = mpsc::channel(8);
+        act_on_mac(hub.clone(), 7, close, out);
+        let sent = next_json(&mut link).await;
+        assert_eq!(sent["t"], "peerAction");
+        assert_eq!(
+            sent["action"],
+            serde_json::json!({"kind": "closeTab", "tabId": "tab-mac-1"})
+        );
+        hub.peer
+            .receive_reply(1, sent["id"].as_u64().unwrap(), Ok(serde_json::json!({})));
+        assert_eq!(
+            next_json(&mut phone).await,
+            serde_json::json!({"t": "reply", "id": 7, "result": {}})
+        );
+        // The Mac gone: the phone hears why, pc1's page still nothing.
+        hub.peer.close(1);
+        let (out, mut phone) = mpsc::channel(8);
+        act_on_mac(
+            hub.clone(),
+            8,
+            serde_json::json!({"kind": "closeTab", "tabId": "tab-mac-1"}),
+            out,
+        );
+        let reply = next_json(&mut phone).await;
+        assert_eq!(reply["result"]["error"], "the Mac is not connected");
     }
 
     #[test]

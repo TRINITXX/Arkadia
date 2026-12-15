@@ -65,6 +65,12 @@ fn chat_message(line: &str) -> Message {
 /// for the window's replies, and the chat each phone shows.
 pub struct RemoteHub {
     state: Latest,
+    /// What the phones see: `state`, with the Mac's tabs while its link is
+    /// open (pc1 only, `refresh_phone_state`). No Mac: the very same value.
+    phone_state: Latest,
+    /// One `refresh_phone_state` at a time, so the last one reads the latest
+    /// of both snapshots.
+    phone_merge: Mutex<()>,
     frames: Mutex<HashMap<String, Latest>>,
     clients: Mutex<HashMap<u64, mpsc::Sender<Message>>>,
     chats: Mutex<HashMap<u64, PhoneChat>>,
@@ -81,6 +87,8 @@ impl Default for RemoteHub {
     fn default() -> Self {
         Self {
             state: watch::channel(None).0,
+            phone_state: watch::channel(None).0,
+            phone_merge: Mutex::default(),
             frames: Mutex::default(),
             clients: Mutex::default(),
             chats: Mutex::default(),
@@ -107,6 +115,26 @@ impl RemoteHub {
         }
     }
 
+    /// A Mac event (pc1): a frame to the phones that show its pane, and the
+    /// `peer-event` payload for pc1's page when the page shows it
+    /// (`PeerLink::relay_event`). The payload is the Mac's `RenderPayload`
+    /// JSON, checked there; its pane is the Mac's, never one of pc1's.
+    pub(crate) fn relay_peer_event(
+        &self,
+        session: u64,
+        name: &str,
+        payload: &str,
+    ) -> Option<String> {
+        let relayed = self.peer.relay_event(session, name, payload);
+        if let Some(pane) = relayed.phone_frame {
+            let frames = self.frames.lock();
+            if let Some(tx) = frames.get(&pane).filter(|tx| tx.receiver_count() > 0) {
+                tx.send_replace(Some(payload.into()));
+            }
+        }
+        relayed.page
+    }
+
     /// Whether a connected phone shows `pane` right now.
     pub fn is_watching(&self, pane: &str) -> bool {
         self.frames
@@ -131,6 +159,34 @@ impl RemoteHub {
 
     fn watch_state(&self) -> watch::Receiver<Option<Arc<str>>> {
         self.state.subscribe()
+    }
+
+    /// The snapshot a phone session follows (`phone_state`).
+    fn watch_phone_state(&self) -> watch::Receiver<Option<Arc<str>>> {
+        self.phone_state.subscribe()
+    }
+
+    /// Builds the phones' snapshot again: after pc1's page published, and
+    /// when the Mac's link opens, sends its snapshot or closes. pc1's own,
+    /// unchanged, while no Mac tab is to be seen (`PeerLink::phone_projects`).
+    pub(crate) fn refresh_phone_state(&self) {
+        let _one = self.phone_merge.lock();
+        let own = self.state.borrow().clone();
+        let next = match (own, self.peer.phone_projects()) {
+            (Some(own), Some(mac)) => Some(
+                peer_link::merge_for_phone(&own, &mac)
+                    .map(Arc::from)
+                    .unwrap_or(own),
+            ),
+            (own, _) => own,
+        };
+        self.phone_state.send_if_modified(|cur| {
+            if *cur == next {
+                return false;
+            }
+            *cur = next;
+            true
+        });
     }
 
     /// Registers a connected phone's outbox; returns its id.
@@ -246,15 +302,29 @@ pub fn remote_desktop_chat_input(pane: String) {
 }
 
 /// The desktop window's snapshot (JSON built by `buildRemoteSnapshot`).
+/// Sync, so snapshots land in the page's order; the phones' one is merged off
+/// the main thread (`publish_state`).
 #[tauri::command]
 pub fn remote_publish_state(snapshot: String, hub: State<'_, Arc<RemoteHub>>) {
-    hub.state.send_if_modified(|cur| {
+    publish_state(hub.inner(), snapshot);
+}
+
+/// Keeps pc1's snapshot, then builds the phones' again on a blocking thread:
+/// with the Mac linked it parses both snapshots and may wait on `phone_merge`,
+/// held by a session. Each run reads the latest of both, so the last one
+/// leaves the phones the latest merge, whatever their order.
+fn publish_state(hub: &Arc<RemoteHub>, snapshot: String) {
+    let changed = hub.state.send_if_modified(|cur| {
         if cur.as_deref() == Some(snapshot.as_str()) {
             return false;
         }
         *cur = Some(snapshot.into());
         true
     });
+    if changed {
+        let hub = hub.clone();
+        tauri::async_runtime::spawn_blocking(move || hub.refresh_phone_state());
+    }
 }
 
 /// The window's answer to a relayed action (`remote-action`), for the phone
@@ -304,8 +374,9 @@ pub fn spawn(app: AppHandle, hub: Arc<RemoteHub>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{keep_to_self, RemoteHub};
+    use super::{keep_to_self, publish_state, RemoteHub};
     use axum::extract::ws::Message;
+    use std::sync::Arc;
     use tokio::sync::mpsc;
 
     fn texts(rx: &mut mpsc::UnboundedReceiver<Message>) -> Vec<String> {
@@ -403,6 +474,92 @@ mod tests {
             texts(&mut phone).is_empty(),
             "the phone showing c1 didn't ask"
         );
+    }
+
+    /// No Mac: the phone sees pc1's very snapshot. The Mac linked: its tabs
+    /// too, gone with the link; pc1's own snapshot never carries them.
+    #[test]
+    fn the_phone_sees_the_mac_s_tabs_only_while_the_link_is_up() {
+        use super::peer_link::{PeerLink, Side};
+        let hub = RemoteHub {
+            peer: PeerLink::new(Side::Pc1),
+            ..RemoteHub::default()
+        };
+        let publish = |s: &str| {
+            hub.state.send_replace(Some(s.into()));
+            hub.refresh_phone_state();
+        };
+        let same = |hub: &RemoteHub| {
+            let (own, phone) = (hub.state.borrow().clone(), hub.phone_state.borrow().clone());
+            own.zip(phone).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b))
+        };
+        let own = r#"{"active":[{"id":"proj-1","tabs":[]}],"groups":[]}"#;
+        publish(own);
+        assert!(same(&hub), "pc1 unchanged without a Mac");
+        let (out, _link) = tokio::sync::mpsc::channel(64);
+        hub.peer.open(1, out);
+        hub.refresh_phone_state();
+        assert!(same(&hub), "nothing before the Mac's snapshot");
+        let mac = serde_json::json!({"active": [{"id": "proj-1", "tabs": [
+            {"id": "tab-mac-1", "panes": [{"id": "mac-pane", "chatPane": {}}]},
+        ]}]});
+        hub.peer.receive_state(1, &mac, Some(own)).unwrap();
+        hub.refresh_phone_state();
+        let phone = hub.phone_state.borrow().clone().unwrap();
+        let phone: serde_json::Value = serde_json::from_str(&phone).unwrap();
+        assert_eq!(phone["active"][0]["tabs"][0]["host"], "mac");
+        assert!(phone["active"][0]["tabs"][0]["panes"][0]
+            .get("chatPane")
+            .is_none());
+        assert!(!hub.snapshot().unwrap().contains("tab-mac-1"), "pc1's own");
+        // pc1 publishes again: the Mac's tabs stay with it.
+        publish(r#"{"active":[{"id":"proj-1","tabs":[{"id":"tab-1"}]}],"groups":[]}"#);
+        assert!(hub
+            .phone_state
+            .borrow()
+            .as_deref()
+            .unwrap()
+            .contains("tab-mac-1"));
+        hub.peer.close(1);
+        hub.refresh_phone_state();
+        assert!(same(&hub), "gone with the link");
+    }
+
+    /// The command keeps pc1's snapshot at once and leaves the phones' merge
+    /// to another thread: held `phone_merge` (a session merging) never holds
+    /// it, and the merge lands once released.
+    #[test]
+    fn publishing_never_waits_for_the_phones_merge() {
+        use super::peer_link::{PeerLink, Side};
+        let hub = Arc::new(RemoteHub {
+            peer: PeerLink::new(Side::Pc1),
+            ..RemoteHub::default()
+        });
+        let (out, _link) = tokio::sync::mpsc::channel(64);
+        hub.peer.open(1, out);
+        let mac = serde_json::json!({"active": [{"id": "proj-1", "tabs": [
+            {"id": "tab-mac-1", "panes": [{"id": "mac-pane"}]},
+        ]}]});
+        hub.peer.receive_state(1, &mac, None).unwrap();
+        let own = r#"{"active":[{"id":"proj-1","tabs":[]}],"groups":[]}"#;
+        let held = hub.phone_merge.lock();
+        publish_state(&hub, own.into());
+        assert_eq!(hub.snapshot().as_deref(), Some(own), "kept at once");
+        assert!(hub.phone_state.borrow().is_none(), "merged later");
+        drop(held);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !hub
+            .phone_state
+            .borrow()
+            .as_deref()
+            .is_some_and(|s| s.contains("tab-mac-1"))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the merge never landed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// The 11/10 bug: the gate, started by Arkadia, kept Arkadia's port after
