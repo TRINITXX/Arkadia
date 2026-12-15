@@ -124,6 +124,14 @@ fn store_of(ud: &Path, dir: &str) -> PathBuf {
         .join(EXTENSION)
 }
 
+/// Whether profile `dir` holds the extension's files. Its storage outlives
+/// them: on 15/12 Chrome dropped the extension of a profile (after forced
+/// quits) and kept its `accountUuid`, read then as signed in.
+fn extension_installed(ud: &Path, dir: &str) -> bool {
+    std::fs::read_dir(ud.join(dir).join("Extensions").join(EXTENSION))
+        .is_ok_and(|mut entries| entries.next().is_some())
+}
+
 /// The profile folders of `ud`, in Chrome's order (`Default` first).
 fn profile_dirs(ud: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(ud) else {
@@ -364,7 +372,11 @@ fn settle(known: &mut BTreeMap<String, Ids>, dir: &str, read: Result<Ids, String
 /// to be assumed.
 fn ids_of(ud: &Path, dir: &str) -> Option<Ids> {
     let store = store_of(ud, dir);
-    let read = if store.join("CURRENT").exists() {
+    // No extension: not signed in, whatever its storage still says, so
+    // setup opens its sign-in window again.
+    let read = if !extension_installed(ud, dir) {
+        Ok(Ids::default())
+    } else if store.join("CURRENT").exists() {
         read_isolated(&store)
     } else {
         Ok(Ids::default())
@@ -744,6 +756,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_profile_without_the_extension_s_files_is_not_installed() {
+        let ud = temp_dir("ext");
+        assert!(!extension_installed(&ud, "Profile 1"));
+        let ext = ud.join("Profile 1").join("Extensions").join(EXTENSION);
+        std::fs::create_dir_all(&ext).unwrap();
+        // Its folder left empty: still gone.
+        assert!(!extension_installed(&ud, "Profile 1"));
+        std::fs::create_dir_all(ext.join("1.0.112_0")).unwrap();
+        assert!(extension_installed(&ud, "Profile 1"));
+        assert!(!extension_installed(&ud, "Profile 2"));
+        let _ = std::fs::remove_dir_all(&ud);
     }
 
     #[test]
