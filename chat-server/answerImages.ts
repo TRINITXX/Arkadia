@@ -8,10 +8,11 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { arkadiaDataDirOrTemp } from "./platform.ts";
 
 type ImageInput = { mediaType: string; data: string; label?: string };
 
-const DIR = join(process.env.LOCALAPPDATA ?? process.env.TEMP ?? ".", "Arkadia", "answer-images");
+const DIR = join(arkadiaDataDirOrTemp(), "answer-images");
 
 /**
  * The folder each session may read without asking (`additionalDirectories`):

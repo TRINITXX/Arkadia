@@ -56,23 +56,42 @@ export function decodeEntities(value: string): string {
 }
 
 /**
- * An absolute path on a drive letter, as written or as a `file:` URL. Never
- * a share (`\\server\…`): reading it would connect the PC to another machine
- * (REVIEW.md, « Fichier du PC lu pour une vue »). An apostrophe or brackets
- * belong to the name (« Capture d'écran … », « photo (1).png »).
+ * macOS paths that connect to another machine when opened: the automounter's
+ * `/net/<host>` and `/home`, `/Network/Servers` (`..` resolved first, case
+ * ignored: the volume is).
  */
-export function localPathOf(value: string): string | null {
+function macAutomount(path: string): boolean {
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return /^(net|home|network|dev)$/i.test(parts[0] ?? "");
+}
+
+/**
+ * An absolute path on a drive letter (on macOS: from the root `/`), as
+ * written or as a `file:` URL. Never a share (`\\server\…`, `//server/…`):
+ * reading it would connect the PC to another machine (REVIEW.md, « Fichier du
+ * PC lu pour une vue »). An apostrophe or brackets belong to the name
+ * (« Capture d'écran … », « photo (1).png »). A rooted path means a file only
+ * on macOS: on Windows, `/a.png` is a page's own URL.
+ */
+export function localPathOf(value: string, platform: NodeJS.Platform = process.platform): string | null {
   let v = decodeEntities(value.trim());
   // `url(&quot;C:/a.png&quot;)` in a style attribute: its quotes, decoded.
   const quoted = /^(["'])(.*)\1$/.exec(v);
   if (quoted) v = quoted[2];
   if (/^file:/i.test(v)) {
-    v = v.replace(/^file:\/*/i, "");
+    v = platform === "darwin" ? v.replace(/^file:\/\/(?:localhost)?/i, "") : v.replace(/^file:\/*/i, "");
     try {
       v = decodeURIComponent(v);
     } catch {
       return null;
     }
+  }
+  if (platform === "darwin") {
+    return /^\/(?!\/)/.test(v) && !/[\r\n<>"|?*]/.test(v) && !macAutomount(v) ? v : null;
   }
   return /^[A-Za-z]:[\\/]/.test(v) && !/[\r\n<>"|?*]/.test(v.slice(2)) ? v : null;
 }

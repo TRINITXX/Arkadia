@@ -27,7 +27,7 @@ export interface ClaudeRun {
   end: number | null;
 }
 
-/** A process as Windows lists it: its parent's pid and its birth (ms since epoch). */
+/** A process as the system lists it: its parent's pid and its birth (ms since epoch). */
 export interface Proc {
   pid: number;
   ppid: number;
@@ -185,7 +185,49 @@ const LIST_SCRIPT =
   "'{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, " +
   "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(), $_.Name }";
 
+/**
+ * `ps`'s lines `pid ppid lstart comm` on macOS (`lstart`: « Mon Dec 15 10:00:00
+ * 2026 », local time, whole seconds, so each birth is moved half a second to
+ * the middle of its second); a line it could not date is skipped.
+ */
+export function parsePsProcs(text: string): Proc[] {
+  const procs: Proc[] = [];
+  for (const line of text.split("\n")) {
+    const m = /^(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(.+)$/.exec(line.trim());
+    const born = m ? Date.parse(m[3]) : NaN;
+    if (!m || Number.isNaN(born)) continue;
+    procs.push({ pid: Number(m[1]), ppid: Number(m[2]), created: born + 500, name: m[4].split("/").pop() ?? m[4] });
+  }
+  return procs;
+}
+
+/** The processes with all their descendants (macOS has no `taskkill /T`). */
+export function withDescendants(roots: readonly Proc[], procs: readonly Proc[]): number[] {
+  const pids = new Set(roots.map((p) => p.pid));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of procs) {
+      if (!pids.has(p.pid) && pids.has(p.ppid)) {
+        pids.add(p.pid);
+        grew = true;
+      }
+    }
+  }
+  return [...pids];
+}
+
 function listProcs(): Promise<Proc[]> {
+  if (process.platform === "darwin") {
+    return new Promise((resolve) => {
+      execFile(
+        "/bin/ps",
+        ["-axo", "pid=,ppid=,lstart=,comm="],
+        // English month names, whatever the user's language.
+        { env: { ...process.env, LC_ALL: "C" }, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 },
+        (_error, stdout) => resolve(parsePsProcs(String(stdout ?? ""))),
+      );
+    });
+  }
   return new Promise((resolve) => {
     execFile(
       join(SYSTEM32, "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -194,6 +236,17 @@ function listProcs(): Promise<Proc[]> {
       (_error, stdout) => resolve(parseProcs(String(stdout ?? ""))),
     );
   });
+}
+
+/** SIGKILL, as `taskkill /F`: a pid already gone is no error. */
+function killPids(pids: number[]): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
 }
 
 function taskkill(pids: number[]): Promise<void> {
@@ -214,14 +267,33 @@ export async function reapChat(chatId: string): Promise<void> {
   const list = runs.get(chatId) ?? [];
   runs.delete(chatId);
   if (list.length === 0) return;
+  const mac = process.platform === "darwin";
+  // macOS re-parents what a Claude Code leaves when it exits (to launchd): its
+  // tree is read while it still runs, and found again by pid and birth.
+  const before = mac ? await listProcs() : [];
+  const tree = new Map<number, number>();
+  if (mac) {
+    const roots = leftovers(list, before, Date.now());
+    for (const pid of withDescendants(roots, before)) {
+      const p = before.find((q) => q.pid === pid);
+      if (p) tree.set(pid, p.created);
+    }
+  }
   await Promise.race([
     Promise.all(list.map((run) => run.exited)),
     new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS)),
   ]);
-  const left = leftovers(list, await listProcs(), Date.now());
+  const procs = await listProcs();
+  const left = leftovers(list, procs, Date.now());
+  if (mac) {
+    for (const p of procs) {
+      if (tree.get(p.pid) === p.created && !left.some((q) => q.pid === p.pid)) left.push(p);
+    }
+  }
   if (left.length === 0) return;
-  await taskkill(left.map((p) => p.pid));
+  if (mac) killPids(withDescendants(left, procs));
+  else await taskkill(left.map((p) => p.pid));
   process.stderr.write(
-    `[reap] chat ${chatId}: taskkill on what its Claude Code left running: ${left.map((p) => `${p.name} ${p.pid}`).join(", ")}\n`,
+    `[reap] chat ${chatId}: ${mac ? "kill" : "taskkill"} on what its Claude Code left running: ${left.map((p) => `${p.name} ${p.pid}`).join(", ")}\n`,
   );
 }

@@ -14,6 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { arkadiaDataDirOrTemp } from "./platform.ts";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import {
@@ -64,7 +65,7 @@ const VISUAL_REPLY =
 export const VISUAL_TOOL_DESCRIPTION = [
   `Show a finished, self-contained HTML page inline in this chat, above your final reply, where this call sits: a chart, a diagram or schema, a table, a comparison, steps, mockups, an image collage, or a choice with buttons. The user sees it in Arkadia's chat column; do not describe or restate it in your reply. ${VISUAL_REPLY}`,
   `When: ${VISUAL_WHEN}`,
-  "html: a complete document (<!doctype html>…), inline <style> and <script>. Scripts may load only from https://cdn.jsdelivr.net, https://cdnjs.cloudflare.com or https://unpkg.com (Chart.js, d3, mermaid…). No fetch, XHR, WebSocket, iframe, worker or Trusted Types policy of its own (a library that makes one, like lit, fails): everything the page shows is in it. Remote images other than those CDNs are blocked; local images by absolute path (C:\\…\\shot.png in src, srcset or CSS url()) are inlined for you: name each once.",
+  "html: a complete document (<!doctype html>…), inline <style> and <script>. Scripts may load only from https://cdn.jsdelivr.net, https://cdnjs.cloudflare.com or https://unpkg.com (Chart.js, d3, mermaid…). No fetch, XHR, WebSocket, iframe, worker or Trusted Types policy of its own (a library that makes one, like lit, fails): everything the page shows is in it. Remote images other than those CDNs are blocked; local images by absolute path (" + (process.platform === "darwin" ? "/Users/…/shot.png" : "C:\\…\\shot.png") + " in src, srcset or CSS url()) are inlined for you: name each once.",
   "Theme: use these CSS variables, never fixed colours: --bg (page background), --text, --muted, --faint, --card and --card-2 (a box), --border, --border-strong, --accent (#e2865f, the one accent) with --accent-text (text on it) and --accent-soft, --ok, --warn, --bad, --info, --chart-1 … --chart-6 (series, in order), --radius and --radius-sm, --font-sans, --font-serif, --font-mono. They are set on :root before your styles, with a base sheet (background, text colour, font, 16px gutter).",
   "Layout: leave html and body with no background, outer card, border, banner title or side padding: Arkadia frames the page in a card with your title. A box of its own gets var(--card), var(--radius) and 12-16px padding. Let the content set the height: no vh units, no height:100% on html or body. Give charts a fixed pixel height. Use fluid widths (the frame is about 740px wide, or the pane's full width with wide).",
   `Height: the whole visual should fit the chat pane without scrolling, about ${VISUAL_FIT_HEIGHT}px. Prefer compact layouts (side by side rather than stacked, short captions). Images and videos you leave unsized get max-height: var(--ark-fit-media) (the room left for one, a caption under it), except in a choice's options; one with a width, height or style attribute is left as you sized it, so size it to the space too. A taller page keeps its full size and width: the conversation scrolls past it. A click on an image (one outside links and your own buttons, a choice's option included) opens it full screen, ←/→ through the page's other images: give each a short alt, its caption there (else its figcaption or the heading above it). Write no zoom of your own.`,
@@ -84,11 +85,7 @@ export const VISUAL_RULE = [
 ].join("\n");
 
 /** Where a page's inlined copy is kept: a resumed chat shows it again. */
-const STORE_DIR = join(
-  process.env.LOCALAPPDATA ?? process.env.TEMP ?? ".",
-  "Arkadia",
-  "chat-visuals",
-);
+const STORE_DIR = join(arkadiaDataDirOrTemp(), "chat-visuals");
 
 /** The tool call's id, as Claude Code passes it to an MCP server (`_meta`). */
 export function toolUseIdOf(extra: unknown): string | null {

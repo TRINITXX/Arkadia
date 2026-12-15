@@ -1,6 +1,6 @@
 // The user's `!` commands, as the terminal's bash mode runs them: in the
 // chat's folder, by Git Bash (the shell Claude Code's Bash tool uses on
-// Windows), with the chat's env. Their output streams to the page, and
+// Windows; zsh on macOS), with the chat's env. Their output streams to the page, and
 // Claude gets the command and its output with the next message, in Claude
 // Code's own transcript tags (`<bash-input>`, `<bash-stdout>`, `<bash-stderr>`,
 // seen in ~/.claude/projects on 01/11/2026), sent as messages that start no
@@ -136,6 +136,13 @@ export function gitBash(env: Record<string, string | undefined>): string | null 
  */
 const BANG_VAR = "ARKADIA_BANG";
 const BANG_SCRIPT = `read -r g < /proc/$$/pgid 2>/dev/null; printf '\\036ARKADIA_PGID %s\\036\\n' "$g" >&2; c=$${BANG_VAR}; unset ${BANG_VAR}; eval "$c"`;
+/**
+ * On macOS: zsh is a login shell, as a terminal's (Homebrew's PATH, `~/.zprofile`),
+ * and runs in a process group of its own (`detached`), so a stop reaches the
+ * background jobs it leaves behind (`cmd &`) as well.
+ */
+export const MAC_ZSH = "/bin/zsh";
+export const MAC_BANG_SCRIPT = `c=$${BANG_VAR}; unset ${BANG_VAR}; eval "$c"`;
 const GROUP_LINE = /^\x1eARKADIA_PGID (\d*)\x1e\r?\n/;
 
 /**
@@ -198,6 +205,47 @@ export function readPids(text: string): number[] {
     .map(Number);
 }
 
+/** How long a stopped group has to end on SIGTERM before SIGKILL. */
+export const BANG_TERM_MS = 2_000;
+
+/**
+ * macOS: SIGTERM to the whole process group (`pid` is its id, the group's
+ * leader), SIGKILL to what is left of it after `termMs`. Resolves when the
+ * group has been dealt with.
+ */
+export function killGroup(
+  pid: number,
+  send: (pid: number, signal: NodeJS.Signals | 0) => void = (p, s) => process.kill(p, s),
+  termMs = BANG_TERM_MS,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const alive = () => {
+      try {
+        send(-pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      send(-pid, "SIGTERM");
+    } catch {
+      return resolve();
+    }
+    const started = Date.now();
+    const wait = setInterval(() => {
+      if (alive() && Date.now() - started < termMs) return;
+      clearInterval(wait);
+      try {
+        if (alive()) send(-pid, "SIGKILL");
+      } catch {
+        // Gone in between.
+      }
+      resolve();
+    }, 50);
+  });
+}
+
 /**
  * Kills a command's processes: bash's own tree, and every member of its
  * process group, background jobs left behind included, each with its tree
@@ -209,6 +257,7 @@ function killBang(
   group: string | null,
   pid: number | undefined,
 ): Promise<void> {
+  if (process.platform === "darwin") return pid === undefined ? Promise.resolve() : killGroup(pid);
   return new Promise((resolve) => {
     const kill = (pids: number[]) => {
       if (pids.length === 0) return resolve();
@@ -248,10 +297,15 @@ export function runBang(
   env: Record<string, string>,
   onOutput: (stream: "stdout" | "stderr", text: string) => void,
 ): BangRun {
-  const bash = gitBash(env);
+  const mac = process.platform === "darwin";
+  const bash = mac ? (existsSync(MAC_ZSH) ? MAC_ZSH : null) : gitBash(env);
   if (!bash) {
     return {
-      done: Promise.resolve({ code: null, stopped: false, error: "Git Bash introuvable : installe Git for Windows" }),
+      done: Promise.resolve({
+        code: null,
+        stopped: false,
+        error: mac ? "zsh introuvable (/bin/zsh)" : "Git Bash introuvable : installe Git for Windows",
+      }),
       stop: () => Promise.resolve(),
     };
   }
@@ -260,10 +314,11 @@ export function runBang(
   /** Bash's process group, once it said it (`GROUP_LINE`). */
   let group: string | null = null;
   /** Stderr's start until the group's line is read off it. */
-  let errHead: string | null = "";
-  const child = spawn(bash, ["-c", BANG_SCRIPT], {
+  let errHead: string | null = mac ? null : "";
+  const child = spawn(bash, mac ? ["-l", "-c", MAC_BANG_SCRIPT] : ["-c", BANG_SCRIPT], {
     cwd,
     env: { ...env, [BANG_VAR]: command },
+    detached: mac,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

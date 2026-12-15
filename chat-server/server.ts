@@ -41,6 +41,7 @@ import {
   type CompactFacts,
 } from "./autoCompact.ts";
 import { pipeGone, strayVerdict } from "./guard.ts";
+import { arkadiaDataDir, claudeExecutable, openWithSystem } from "./platform.ts";
 import { forgetChat, reapChat, stderrTail, trackedSpawn } from "./reap.ts";
 import {
   coldFacts,
@@ -363,8 +364,8 @@ const ACCOUNT = process.env.ARKADIA_CHAT_ACCOUNT ?? null;
 /** The API credits or the local model: one model for every session (`pseudoAccount`). */
 const PSEUDO = pseudoAccount(ACCOUNT, process.env);
 
-function chromeInbox(local: string, lab: boolean): string {
-  return join(local, "Arkadia", lab ? "chrome-inbox-lab" : "chrome-inbox");
+function chromeInbox(data: string, lab: boolean): string {
+  return join(data, lab ? "chrome-inbox-lab" : "chrome-inbox");
 }
 
 /** A Claude in Chrome call ran and its result names a tab (`callShowsTab`,
@@ -374,9 +375,9 @@ async function reportChromeCallRan(
   paneId: string | undefined,
   lab: boolean,
 ): Promise<Record<string, never>> {
-  const local = process.env.LOCALAPPDATA;
-  if (!paneId || !local) return {};
-  const inbox = chromeInbox(local, lab);
+  const data = arkadiaDataDir();
+  if (!paneId || !data) return {};
+  const inbox = chromeInbox(data, lab);
   if (!existsSync(join(inbox, "ready"))) return {};
   const id = randomUUID().replace(/-/g, "");
   const tmp = join(inbox, `${id}.tmp`);
@@ -419,9 +420,9 @@ async function askChromePanel(
     again?: boolean;
   },
 ): Promise<{ answer: ChromeAnswer; paired: boolean } | null> {
-  const local = process.env.LOCALAPPDATA;
-  if (!paneId || !local) return null;
-  const inbox = chromeInbox(local, lab);
+  const data = arkadiaDataDir();
+  if (!paneId || !data) return null;
+  const inbox = chromeInbox(data, lab);
   const marker = askedMarker(tmpdir(), paneId);
   // Checked and written in one go, before any await: two calls run at once
   // (read-only tools) ask once, as with the Map this marker replaced.
@@ -886,17 +887,6 @@ async function withStderr(error: string, chatId: string): Promise<string> {
   if (!exited || error.includes("stderr:")) return error;
   const tail = await stderrTail(chatId);
   return tail ? `${error}. stderr: ${tail}` : error;
-}
-
-/** The user's Claude Code, so the chat runs the same version as the terminal. */
-function claudeExecutable(): string | undefined {
-  const local = join(homedir(), ".local", "bin", "claude.exe");
-  if (existsSync(local)) return local;
-  for (const dir of (process.env.PATH ?? "").split(";")) {
-    const exe = join(dir, "claude.exe");
-    if (dir && existsSync(exe)) return exe;
-  }
-  return undefined;
 }
 
 /** The handoff's reader of the old transcript, run by Claude with Node (`transcript.ts`). */
@@ -3236,8 +3226,7 @@ async function openVisual(cmd: Extract<Command, { type: "visual_open" }>): Promi
   const hash = createHash("sha256").update(cmd.html).digest("hex").slice(0, 8);
   const file = join(dir, `${slug}-${hash}.html`);
   await writeFile(file, cmd.html, "utf8");
-  // Explorer exits 1 even when it opened the file: its code says nothing.
-  execFile("explorer.exe", [file], { windowsHide: true }, () => {});
+  openWithSystem(file);
 }
 
 /** How Claude Code opens the summary that replaces a compacted conversation. */

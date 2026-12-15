@@ -56,6 +56,7 @@ import {
   type Kept,
 } from "./bash.ts";
 import { pipeGone, strayVerdict } from "./guard.ts";
+import { openWithSystem } from "./platform.ts";
 import {
   atRest,
   DEFAULT_SLEEP_MS,
@@ -262,7 +263,7 @@ async function openVisual(cmd: { html: string; title: string }): Promise<void> {
   const hash = createHash("sha256").update(cmd.html).digest("hex").slice(0, 8);
   const file = join(dir, `${slug}-${hash}.html`);
   await writeFile(file, cmd.html, "utf8");
-  execFile("explorer.exe", [file], { windowsHide: true }, () => {});
+  openWithSystem(file);
 }
 
 const visualMcp = new AntigravityVisualMcp();

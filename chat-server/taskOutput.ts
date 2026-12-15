@@ -80,9 +80,15 @@ export function consoleText(
  * C:\…\tasks\<id>.output », Claude Code's words for every background
  * shell, v2.1.314), by task id.
  */
-export function outputFiles(text: string): [taskId: string, path: string][] {
+export function outputFiles(
+  text: string,
+  platform: NodeJS.Platform = process.platform,
+): [taskId: string, path: string][] {
+  // The path starts at a drive letter, on macOS at the root (`/private/tmp/…`);
+  // only `readConsoleTail` (Windows' OEM page) reads it for now.
+  const root = platform === "darwin" ? "\\/(?!\\/)" : "[A-Za-z]:[\\\\/]";
   const found = text.matchAll(
-    /Output is being written to:? ([A-Za-z]:[\\/][^\n"]*?[\\/]tasks[\\/]([\w-]+)\.output)/g,
+    new RegExp(`Output is being written to:? (${root}[^\\n"]*?[\\\\/]tasks[\\\\/]([\\w-]+)\\.output)`, "g"),
   );
   return [...found].map((m) => [m[2], m[1]]);
 }
