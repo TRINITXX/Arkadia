@@ -1,0 +1,1058 @@
+//! Keeps each Claude account's Claude in Chrome pairing on the browser
+//! Alexis uses: the Chrome of the Mac while he is in front of it
+//! (`remote::mac::is_present`), the account's Chrome profile on pc1
+//! otherwise (his choice of 15/12/2026, lot 9 of `docs/portage-mac.md`).
+//!
+//! Measured on 15/12/2026 (Claude Code 2.1.347): a session takes its browser
+//! from `chromeExtension.pairedDeviceId` of its account's `.claude.json` at
+//! its FIRST Chrome call, and keeps it after. With the paired browser absent
+//! and two browsers connected, Claude must ask; there is no fallback. So the
+//! pairing is set before a session's first call: at startup, when the Mac's
+//! presence changes, and in each Chrome request of the account.
+//!
+//! Claude Code writes `.claude.json` under a lock, the DIRECTORY
+//! `<file>.lock` (proper-lockfile style), then a temp file and a rename:
+//! Arkadia takes the same lock and never removes one it did not create.
+//!
+//! A browser's id is the extension's `bridgeDeviceId`, kept in its
+//! `chrome.storage.local`: a LevelDB that Chrome holds (LOCK) while the
+//! profile runs, the value in a compressed block. A copy is read, in a child
+//! process of the same exe (`READ_ARG`), as `chrome_tab_groups` does: a
+//! panic in rusty-leveldb must not take Arkadia down (`panic = "abort"`).
+//!
+//! The Mac's browsers come from `chrome-mac.json` in Arkadia's data folder,
+//! written by `set_mac_device` (sub-lot 9c). Arkadia Lab writes no pairing:
+//! it shares these files with the daily app. Nor does it want another one
+//! than the file's (`Facts::as_held`): its chat server would switch to it.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rusty_leveldb::{Options, DB};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+/// Claude in Chrome, as Chrome names its folders.
+const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
+/// The extension's key for its browser's id in `chrome.storage.local`.
+const DEVICE_KEY: &[u8] = b"bridgeDeviceId";
+const READ_ARG: &str = "--read-bridge-id";
+/// The store is a few KB: a child still running after this is stuck.
+const CHILD_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a profile found without a browser id is not read again: a
+/// profile whose extension never ran would start a child on each request.
+const MISS_TTL: Duration = Duration::from_secs(60);
+/// How long a profile's browser id is trusted. An extension reinstalled
+/// gets a new id, while the pairing still holds the old one, written by
+/// Arkadia itself: `suspect` cannot see it, so Arkadia would keep pairing
+/// the account with a browser that no longer exists (review of 15/12/2026).
+const ID_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long a Chrome request waits for its account's reconcile: the hook
+/// opens Chrome by itself after 12 s without an answer.
+const REQUEST_BUDGET: Duration = Duration::from_secs(4);
+const STARTUP_DELAY: Duration = Duration::from_secs(10);
+
+/// One reconcile at a time: two must never race on the same file.
+static RECONCILE: Mutex<()> = Mutex::new(());
+/// Each read-modify-write of `chrome-mac.json`.
+static REGISTRY: Mutex<()> = Mutex::new(());
+/// pc1 profile folder -> its browser's id. Read again after `ID_TTL`, or
+/// sooner when the pairing file disagrees with it (extension reinstalled),
+/// and a miss again after `MISS_TTL`.
+static PC1_IDS: Mutex<BTreeMap<String, Known>> = Mutex::new(BTreeMap::new());
+/// A pass over every account is queued and has not started yet.
+static QUEUED: AtomicBool = AtomicBool::new(false);
+
+fn log(msg: &str) {
+    crate::popup::log_line(&format!("[chrome] {msg}"));
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The start of a device id, enough to follow it in the log.
+fn short(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// The browser an account's sessions are paired with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Target {
+    Pc1,
+    Mac,
+}
+
+impl Target {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Target::Pc1 => "pc1",
+            Target::Mac => "mac",
+        }
+    }
+}
+
+/// The browser an account should be paired with.
+#[derive(Debug, Clone, PartialEq)]
+struct Route {
+    target: Target,
+    device_id: String,
+}
+
+/// What a Chrome request is told about its account.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Routed {
+    /// The browser the account's pairing holds now, where a session's first
+    /// Chrome call goes: the Mac's when it holds a Mac id of the registry.
+    pub target: Target,
+    /// The browser Arkadia wants the account on (`decide`), when known: a
+    /// chat switches to it when it may (9b).
+    pub wanted: Option<String>,
+}
+
+/// Which browser a pairing that holds `current` points at.
+fn held_target(current: Option<&str>, registry: &BTreeMap<String, MacDevice>) -> Target {
+    match current {
+        Some(id) if registry.values().any(|m| m.device_id == id) => Target::Mac,
+        _ => Target::Pc1,
+    }
+}
+
+/// Whether a Chrome request runs the pc1 window flow (launch, steer).
+/// `engaged`: the browser the requesting session keeps for this call, as
+/// it says (a terminal for its whole session, a chat that used Chrome
+/// under 2 min ago); else the one its account's pairing holds.
+pub(crate) fn runs_pc1_window(engaged: Option<&str>, held: Target) -> bool {
+    match engaged {
+        Some("pc1") => true,
+        Some("mac") => false,
+        _ => held == Target::Pc1,
+    }
+}
+
+/// A Mac browser of `chrome-mac.json`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MacDevice {
+    device_id: String,
+    /// Its extension is connected and signed in to the account (9c).
+    #[serde(default)]
+    ready: bool,
+}
+
+/// Claude in Chrome's ids are lowercase UUIDs: anything else is not one.
+fn is_device_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(c),
+        })
+}
+
+/// The Mac while Alexis is in front of it and the account has a ready
+/// browser there; else the account's pc1 browser; None when neither is
+/// known (the pairing is left as it is).
+fn decide(present: bool, mac: Option<&MacDevice>, pc1: Option<&str>) -> Option<Route> {
+    if let Some(mac) = mac.filter(|m| present && m.ready) {
+        return Some(Route {
+            target: Target::Mac,
+            device_id: mac.device_id.clone(),
+        });
+    }
+    pc1.map(|id| Route {
+        target: Target::Pc1,
+        device_id: id.to_owned(),
+    })
+}
+
+// ─── Mac registry ───────────────────────────────────────────────────
+
+fn registry_file() -> Option<PathBuf> {
+    Some(
+        dirs::data_local_dir()?
+            .join("Arkadia")
+            .join("chrome-mac.json"),
+    )
+}
+
+/// The registry's object as written, empty when missing or not JSON.
+fn read_object(file: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+        .and_then(|v| match v {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Email (lowercased) -> Mac browser. An entry that does not read, or whose
+/// id is not one, is skipped.
+fn parse_registry(table: Map<String, Value>) -> BTreeMap<String, MacDevice> {
+    table
+        .into_iter()
+        .filter_map(|(email, entry)| {
+            let device: MacDevice = serde_json::from_value(entry).ok()?;
+            is_device_id(&device.device_id).then(|| (email.trim().to_lowercase(), device))
+        })
+        .collect()
+}
+
+/// Records the Mac browser of account `email` (sub-lot 9c reports them).
+/// `ready`: its extension is connected and signed in to the account.
+pub fn set_mac_device(email: &str, device_id: &str, ready: bool) -> Result<(), String> {
+    let file = registry_file().ok_or("no local data folder")?;
+    set_mac_device_in(&file, email, device_id, ready, now_ms())
+}
+
+fn set_mac_device_in(
+    file: &Path,
+    email: &str,
+    device_id: &str,
+    ready: bool,
+    at: i64,
+) -> Result<(), String> {
+    if !is_device_id(device_id) {
+        return Err(format!("not a device id: {device_id}"));
+    }
+    let _one = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut table = read_object(file);
+    table.insert(
+        email.trim().to_lowercase(),
+        json!({ "deviceId": device_id, "ready": ready, "at": at }),
+    );
+    let text = serde_json::to_string_pretty(&Value::Object(table)).map_err(|e| e.to_string())?;
+    crate::durable_file::write_whole(file, text).map_err(|e| e.to_string())
+}
+
+// ─── pc1 browser ids ────────────────────────────────────────────────
+
+/// The extension's storage folder in pc1 profile folder `dir`.
+fn store_of(dir: &str) -> Option<PathBuf> {
+    Some(
+        crate::chrome_profile::profile_path(dir)?
+            .join("Local Extension Settings")
+            .join(EXTENSION),
+    )
+}
+
+/// A pc1 profile's browser id as last read.
+#[derive(Debug, Clone, PartialEq)]
+enum Known {
+    /// Read at that instant.
+    Id(String, Instant),
+    /// None found then: the extension never ran in the profile.
+    Missing(Instant),
+}
+
+/// What the cache answers without reading: Some(id or None), or None when
+/// the store must be read.
+fn from_cache(known: Option<&Known>, now: Instant) -> Option<Option<String>> {
+    match known? {
+        Known::Id(id, at) if now.duration_since(*at) < ID_TTL => Some(Some(id.clone())),
+        Known::Missing(at) if now.duration_since(*at) < MISS_TTL => Some(None),
+        _ => None,
+    }
+}
+
+/// The id last read, however old: what a failed read falls back to.
+fn last_id(known: Option<&Known>) -> Option<String> {
+    match known? {
+        Known::Id(id, _) => Some(id.clone()),
+        Known::Missing(_) => None,
+    }
+}
+
+fn cached_pc1(dir: &str) -> Option<Option<String>> {
+    from_cache(
+        PC1_IDS.lock().unwrap_or_else(|e| e.into_inner()).get(dir),
+        Instant::now(),
+    )
+}
+
+/// The browser id of pc1 profile folder `dir`, None when the extension
+/// never ran there or the read failed (tried again next time). `fresh`:
+/// read again whatever the cache says. A failed read keeps the id last
+/// read, out of date or not, and leaves the cache as it was.
+fn pc1_device_of(dir: &str, fresh: bool) -> Option<String> {
+    let (cached, last) = {
+        let ids = PC1_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        let known = ids.get(dir);
+        (from_cache(known, Instant::now()), last_id(known))
+    };
+    if let (false, Some(answer)) = (fresh, cached) {
+        return answer;
+    }
+    let store = store_of(dir)?;
+    let read = if store.join("CURRENT").exists() {
+        read_isolated(&store)
+    } else {
+        Ok(None)
+    };
+    let known = match read {
+        Ok(Some(id)) => Known::Id(id, Instant::now()),
+        Ok(None) => Known::Missing(Instant::now()),
+        Err(e) => {
+            log(&format!("browser id of {dir} unread: {e}"));
+            return last;
+        }
+    };
+    let id = last_id(Some(&known));
+    PC1_IDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(dir.to_owned(), known);
+    id
+}
+
+/// Whether a cached pc1 id may be stale: the account's pairing holds
+/// another id that is not its Mac browser's (the extension reinstalled
+/// gets a new id). Only then is the store read again before writing.
+fn suspect(cached: Option<&str>, current: Option<&str>, mac: Option<&str>) -> bool {
+    match (cached, current) {
+        (Some(cached), Some(current)) => cached != current && mac != Some(current),
+        _ => false,
+    }
+}
+
+/// A copy of a store in a fresh temp folder, removed when dropped.
+struct StoreCopy(PathBuf);
+
+impl Drop for StoreCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Copies the files of `store` but its LOCK (held by Chrome) and its text
+/// logs: rusty-leveldb opens the copy, never the folder Chrome writes.
+fn copy_store(store: &Path) -> Result<StoreCopy, String> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "arkadia-bridge-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("temp folder: {e}"))?;
+    let copy = StoreCopy(dir);
+    let entries = std::fs::read_dir(store).map_err(|e| format!("extension storage: {e}"))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some("LOCK" | "LOG" | "LOG.old")) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            std::fs::copy(entry.path(), copy.0.join(&name))
+                .map_err(|e| format!("{}: {e}", name.to_string_lossy()))?;
+        }
+    }
+    Ok(copy)
+}
+
+/// `bridgeDeviceId` of a store copy: a JSON string, as `chrome.storage`
+/// keeps every value.
+pub(crate) fn read_bridge_id(store: &Path) -> Result<Option<String>, String> {
+    // A silent log: no LOG file rotated in the folder read.
+    let silent = rusty_leveldb::infolog::Logger(Box::new(std::io::sink()));
+    let options = Options {
+        create_if_missing: false,
+        log: Some(Rc::new(RefCell::new(silent))),
+        ..Options::default()
+    };
+    let mut db = DB::open(store, options).map_err(|e| format!("extension storage: {e}"))?;
+    let value = db.get(DEVICE_KEY);
+    let _ = db.close();
+    Ok(value.and_then(|v| device_id_from(&v)))
+}
+
+fn device_id_from(value: &[u8]) -> Option<String> {
+    let id: String = serde_json::from_slice(value).ok()?;
+    is_device_id(&id).then_some(id)
+}
+
+/// The store copy to read when Arkadia was started as `read_isolated`'s child.
+pub fn read_arg() -> Option<PathBuf> {
+    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [flag, dir] if flag == READ_ARG => Some(PathBuf::from(dir)),
+        _ => None,
+    }
+}
+
+/// Child mode, from `main`: prints the store's browser id on one line.
+pub fn run_child(store: &Path) {
+    // The panic the child exists for, said to the parent's log.
+    std::panic::set_hook(Box::new(|info| {
+        println!("err panic: {}", info.to_string().replace('\n', " "));
+    }));
+    println!(
+        "{}",
+        match read_bridge_id(store) {
+            Ok(Some(id)) => format!("ok {id}"),
+            Ok(None) => "none".to_owned(),
+            Err(e) => format!("err {e}"),
+        }
+    );
+}
+
+/// `read_bridge_id` of a copy of `store`, in a child process.
+fn read_isolated(store: &Path) -> Result<Option<String>, String> {
+    let copy = copy_store(store)?;
+    let (out, status) = crate::chrome_tab_groups::run_isolated(READ_ARG, &copy.0, CHILD_TIMEOUT)?;
+    parse_child(&out).ok_or_else(|| format!("child ended with {status}"))?
+}
+
+fn parse_child(line: &str) -> Option<Result<Option<String>, String>> {
+    if line == "none" {
+        return Some(Ok(None));
+    }
+    if let Some(e) = line.strip_prefix("err ") {
+        return Some(Err(e.to_owned()));
+    }
+    let id = line.strip_prefix("ok ")?;
+    is_device_id(id).then(|| Ok(Some(id.to_owned())))
+}
+
+// ─── Pairing write ──────────────────────────────────────────────────
+
+/// What `write_pairing` found.
+#[derive(Debug, PartialEq)]
+enum Paired {
+    /// The file already held the id.
+    Already,
+    Written,
+    /// No file: an account never signed in. Left alone.
+    Absent,
+}
+
+/// Points `file`'s pairing at `device_id`. Read first without the lock:
+/// Claude Code's lock (`claude_config`), waited for `wait` at most, is only
+/// taken for a write. Every other key stays, `pairedDeviceName` included.
+fn write_pairing(file: &Path, device_id: &str, wait: Duration) -> Result<Paired, String> {
+    if !file.exists() {
+        return Ok(Paired::Absent);
+    }
+    let current = crate::claude_config::read(file);
+    if current
+        .as_ref()
+        .and_then(crate::claude_config::paired_device)
+        == Some(device_id)
+    {
+        return Ok(Paired::Already);
+    }
+    crate::claude_config::with_claude_lock(file, wait, || pair_locked(file, device_id))?
+}
+
+/// `write_pairing` once the lock is held: the file is read again, as
+/// Claude Code may have rewritten it meanwhile.
+fn pair_locked(file: &Path, device_id: &str) -> Result<Paired, String> {
+    let Some(raw) = crate::durable_file::read_whole(file).map_err(|e| e.to_string())? else {
+        return Ok(Paired::Absent);
+    };
+    let mut json: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("does not parse, left alone: {e}"))?;
+    let Some(root) = json.as_object_mut() else {
+        return Err("not an object, left alone".into());
+    };
+    let extension = root.entry("chromeExtension").or_insert_with(|| json!({}));
+    if extension.is_null() {
+        *extension = json!({});
+    }
+    let Some(extension) = extension.as_object_mut() else {
+        return Err("chromeExtension is not an object, left alone".into());
+    };
+    if extension.get("pairedDeviceId").and_then(Value::as_str) == Some(device_id) {
+        return Ok(Paired::Already);
+    }
+    extension.insert("pairedDeviceId".into(), json!(device_id));
+    // Claude Code's own layout: two-space indent.
+    let text = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
+    crate::durable_file::write_whole(file, text).map_err(|e| e.to_string())?;
+    Ok(Paired::Written)
+}
+
+// ─── Reconcile ──────────────────────────────────────────────────────
+
+/// What an account's routing is decided from, all read without a lock.
+struct Facts {
+    file: Option<PathBuf>,
+    /// The account's email, else its id: for the log.
+    who: String,
+    registry: BTreeMap<String, MacDevice>,
+    mac: Option<MacDevice>,
+    /// The id its pairing holds now.
+    current: Option<String>,
+    present: bool,
+}
+
+fn facts(account: &str) -> Facts {
+    let file = crate::accounts::claude_json_of(account);
+    let email = crate::accounts::account_email(account).map(|e| e.trim().to_lowercase());
+    let registry = registry_file()
+        .map(|f| parse_registry(read_object(&f)))
+        .unwrap_or_default();
+    let mac = email.as_ref().and_then(|e| registry.get(e)).cloned();
+    let current = file
+        .as_deref()
+        .and_then(crate::claude_config::read)
+        .and_then(|json| crate::claude_config::paired_device(&json).map(str::to_owned));
+    Facts {
+        file,
+        who: email.unwrap_or_else(|| account.to_owned()),
+        registry,
+        mac,
+        current,
+        present: crate::remote::mac::is_present(),
+    }
+}
+
+impl Facts {
+    /// What the pairing holds, and where Arkadia wants it.
+    fn routed(&self, wanted: Option<&Route>) -> Routed {
+        Routed {
+            target: held_target(self.current.as_deref(), &self.registry),
+            wanted: wanted.map(|r| r.device_id.clone()),
+        }
+    }
+
+    /// Arkadia Lab's answer: the pairing as the file holds it, wanted as it
+    /// is. The Lab has no Mac presence (`remote` never starts there), so
+    /// `decide` would want pc1 while the daily app paired the Mac; told so,
+    /// its chat server would `selectChromeBrowser` pc1 and Claude Code would
+    /// rewrite the pairing: the Lab would write it after all (15/12/2026).
+    fn as_held(&self) -> Routed {
+        Routed {
+            target: held_target(self.current.as_deref(), &self.registry),
+            wanted: self.current.clone(),
+        }
+    }
+}
+
+/// Sets account `account`'s pairing to the browser `decide` picks: the
+/// Mac's while Alexis is in front of it, else its pc1 profile's, forced back
+/// even when it was paired elsewhere (Alexis, 15/12/2026). Never fails: a
+/// write that fails is logged and left to the next reconcile, and the
+/// answer says what the file still holds. The Lab reads, never writes.
+pub(crate) fn reconcile(account: &str) -> Routed {
+    // The daily app keeps these files: nothing to read in a store either.
+    if crate::lab::LAB {
+        return facts(account).as_held();
+    }
+    let _one = RECONCILE.lock().unwrap_or_else(|e| e.into_inner());
+    let facts = facts(account);
+    let dir = crate::chrome_profile::profile_dir_for_account(account);
+    let was_cached = dir.as_deref().and_then(cached_pc1).flatten();
+    let mut pc1 = dir.as_deref().and_then(|d| pc1_device_of(d, false));
+    let mac_id = facts.mac.as_ref().map(|m| m.device_id.as_str());
+    if let Some(dir) = dir.as_deref() {
+        if suspect(was_cached.as_deref(), facts.current.as_deref(), mac_id) {
+            pc1 = pc1_device_of(dir, true);
+        }
+    }
+    let route = decide(facts.present, facts.mac.as_ref(), pc1.as_deref());
+    let Some(route) = route else {
+        return facts.routed(None);
+    };
+    let Some(file) = facts.file.as_deref() else {
+        return facts.routed(Some(&route));
+    };
+    match write_pairing(file, &route.device_id, crate::claude_config::LOCK_WAIT) {
+        Ok(Paired::Absent) => facts.routed(Some(&route)),
+        Ok(paired) => {
+            if paired == Paired::Written {
+                log(&format!(
+                    "pairing {} -> {} ({})",
+                    facts.who,
+                    short(&route.device_id),
+                    route.target.as_str()
+                ));
+            }
+            Routed {
+                target: route.target,
+                wanted: Some(route.device_id),
+            }
+        }
+        Err(e) => {
+            log(&format!(
+                "pairing {} -> {} ({}) not written: {e}",
+                facts.who,
+                short(&route.device_id),
+                route.target.as_str()
+            ));
+            facts.routed(Some(&route))
+        }
+    }
+}
+
+/// `reconcile` for a Chrome request: waited for `REQUEST_BUDGET` at most,
+/// then answered from what the file holds and the ids known, while it
+/// finishes. The Lab answers the file at once (`Facts::as_held`).
+pub(crate) fn reconcile_for_request(account: &str) -> Routed {
+    if crate::lab::LAB {
+        return facts(account).as_held();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = account.to_owned();
+    std::thread::spawn(move || {
+        let _ = tx.send(reconcile(&id));
+    });
+    rx.recv_timeout(REQUEST_BUDGET).unwrap_or_else(|_| {
+        log(&format!("pairing of {account}: not settled in time"));
+        let facts = facts(account);
+        let pc1 = crate::chrome_profile::profile_dir_for_account(account)
+            .and_then(|dir| cached_pc1(&dir))
+            .flatten();
+        let route = decide(facts.present, facts.mac.as_ref(), pc1.as_deref());
+        facts.routed(route.as_ref())
+    })
+}
+
+/// The account whose `.claude.json` is signed in as `email`.
+pub(crate) fn account_of_email(email: &str) -> Option<String> {
+    crate::accounts::account_ids().into_iter().find(|id| {
+        crate::accounts::account_email(id).is_some_and(|e| e.eq_ignore_ascii_case(email.trim()))
+    })
+}
+
+/// Every account of the registry, one after the other.
+pub(crate) fn reconcile_all() {
+    for account in crate::accounts::account_ids() {
+        reconcile(&account);
+    }
+}
+
+/// The Mac's presence verdict changed (`remote::mac`): every account follows,
+/// off the caller's thread. One pass queued at most.
+pub(crate) fn presence_changed() {
+    if crate::lab::LAB || QUEUED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        QUEUED.store(false, Ordering::SeqCst);
+        reconcile_all();
+    });
+}
+
+/// Once, a while after startup: every account is paired with its pc1
+/// browser (the Mac is not there yet), an account paired elsewhere or not
+/// at all included. Daily app only.
+pub(crate) fn spawn_at_startup() {
+    if crate::lab::LAB {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(STARTUP_DELAY);
+        reconcile_all();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PC1: &str = "f3ca8448-d8c4-4fce-af37-e86631744e33";
+    const MAC: &str = "43992401-827e-44a5-86b9-b79253c0cc09";
+
+    fn mac(ready: bool) -> MacDevice {
+        MacDevice {
+            device_id: MAC.into(),
+            ready,
+        }
+    }
+
+    fn route(target: Target, id: &str) -> Option<Route> {
+        Some(Route {
+            target,
+            device_id: id.into(),
+        })
+    }
+
+    #[test]
+    fn the_mac_only_while_alexis_is_there_and_its_browser_is_ready() {
+        assert_eq!(
+            decide(true, Some(&mac(true)), Some(PC1)),
+            route(Target::Mac, MAC)
+        );
+        assert_eq!(
+            decide(true, Some(&mac(true)), None),
+            route(Target::Mac, MAC)
+        );
+        assert_eq!(
+            decide(false, Some(&mac(true)), Some(PC1)),
+            route(Target::Pc1, PC1)
+        );
+        assert_eq!(
+            decide(true, Some(&mac(false)), Some(PC1)),
+            route(Target::Pc1, PC1)
+        );
+        assert_eq!(decide(true, None, Some(PC1)), route(Target::Pc1, PC1));
+        // Nothing known: the pairing stays as it is.
+        assert_eq!(decide(false, Some(&mac(true)), None), None);
+        assert_eq!(decide(true, Some(&mac(false)), None), None);
+    }
+
+    #[test]
+    fn accepts_lowercase_uuids_only() {
+        assert!(is_device_id(PC1));
+        assert!(!is_device_id(&PC1.to_uppercase()));
+        assert!(!is_device_id("f3ca8448d8c44fceaf37e86631744e33"));
+        assert!(!is_device_id(&format!("{PC1} ")));
+        assert!(!is_device_id(""));
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "arkadia-pairing-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_the_registry_with_a_bom_and_skips_what_does_not_read() {
+        let dir = temp_dir("registry");
+        let file = dir.join("chrome-mac.json");
+        std::fs::write(
+            &file,
+            format!(
+                "\u{feff}{{\"Contact@AriaSolutions.fr\": {{\"deviceId\": \"{MAC}\", \"ready\": true, \"at\": 5}},\
+                 \"bad@x.fr\": {{\"deviceId\": \"NOT-AN-ID\", \"ready\": true}},\
+                 \"odd@x.fr\": 3, \"late@x.fr\": {{\"deviceId\": \"{PC1}\"}}}}"
+            ),
+        )
+        .unwrap();
+        let table = parse_registry(read_object(&file));
+        assert_eq!(
+            table.get("contact@ariasolutions.fr"),
+            Some(&MacDevice {
+                device_id: MAC.into(),
+                ready: true,
+            })
+        );
+        assert_eq!(table.get("late@x.fr").map(|d| d.ready), Some(false));
+        assert_eq!(table.len(), 2);
+
+        std::fs::write(&file, "garbage").unwrap();
+        assert!(parse_registry(read_object(&file)).is_empty());
+        assert!(parse_registry(read_object(&dir.join("missing.json"))).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn records_a_mac_browser_and_keeps_the_others() {
+        let dir = temp_dir("set");
+        let file = dir.join("chrome-mac.json");
+        set_mac_device_in(&file, "A@x.fr", MAC, false, 1).unwrap();
+        set_mac_device_in(&file, "b@x.fr", PC1, true, 2).unwrap();
+        set_mac_device_in(&file, "a@x.fr", MAC, true, 3).unwrap();
+        assert!(set_mac_device_in(&file, "c@x.fr", "nope", true, 4).is_err());
+        let table = parse_registry(read_object(&file));
+        assert_eq!(table.len(), 2);
+        assert_eq!(
+            table["a@x.fr"],
+            MacDevice {
+                device_id: MAC.into(),
+                ready: true
+            }
+        );
+        assert_eq!(table["b@x.fr"].device_id, PC1);
+        assert_eq!(read_object(&file)["a@x.fr"]["at"], 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn claude_json(dir: &Path, body: &str) -> PathBuf {
+        let file = dir.join(".claude.json");
+        std::fs::write(&file, body).unwrap();
+        file
+    }
+
+    fn read(file: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn sets_the_pairing_and_keeps_every_other_key() {
+        let dir = temp_dir("keys");
+        let file = claude_json(
+            &dir,
+            "\u{feff}{\"oauthAccount\": {\"emailAddress\": \"a@x.fr\"}, \"projects\": {\"C:/x\": {}},\
+             \"chromeExtension\": {\"pairedDeviceId\": \"old\", \"pairedDeviceName\": \"Browser 1\"}}",
+        );
+        assert_eq!(
+            write_pairing(&file, PC1, crate::claude_config::LOCK_WAIT),
+            Ok(Paired::Written)
+        );
+        let json = read(&file);
+        assert_eq!(json["chromeExtension"]["pairedDeviceId"], PC1);
+        assert_eq!(json["chromeExtension"]["pairedDeviceName"], "Browser 1");
+        assert_eq!(json["oauthAccount"]["emailAddress"], "a@x.fr");
+        assert!(json["projects"]["C:/x"].is_object());
+        assert!(!crate::claude_config::lock_dir(&file).exists());
+
+        // An account never paired gets the key.
+        let file = claude_json(&dir, "{\"a\": 1}");
+        assert_eq!(
+            write_pairing(&file, PC1, crate::claude_config::LOCK_WAIT),
+            Ok(Paired::Written)
+        );
+        assert_eq!(
+            read(&file),
+            json!({"a": 1, "chromeExtension": {"pairedDeviceId": PC1}})
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn writes_nothing_when_the_pairing_already_holds_the_id() {
+        let dir = temp_dir("equal");
+        let body = format!("{{\"z\":1,\"chromeExtension\":{{\"pairedDeviceId\":\"{PC1}\"}}}}");
+        let file = claude_json(&dir, &body);
+        assert_eq!(
+            write_pairing(&file, PC1, crate::claude_config::LOCK_WAIT),
+            Ok(Paired::Already)
+        );
+        // Byte for byte: not even reformatted.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+        assert!(!crate::claude_config::lock_dir(&file).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn waits_for_claude_code_s_lock_then_writes() {
+        let dir = temp_dir("wait");
+        let file = claude_json(&dir, "{}");
+        let lock = crate::claude_config::lock_dir(&file);
+        std::fs::create_dir(&lock).unwrap();
+        let held = lock.clone();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_dir(held).unwrap();
+        });
+        let started = Instant::now();
+        assert_eq!(
+            write_pairing(&file, PC1, crate::claude_config::LOCK_WAIT),
+            Ok(Paired::Written)
+        );
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        release.join().unwrap();
+        assert_eq!(read(&file)["chromeExtension"]["pairedDeviceId"], PC1);
+        assert!(!lock.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn gives_up_on_a_lock_held_too_long_and_never_removes_it() {
+        let dir = temp_dir("held");
+        let file = claude_json(&dir, "{}");
+        let lock = crate::claude_config::lock_dir(&file);
+        std::fs::create_dir(&lock).unwrap();
+        assert!(write_pairing(&file, PC1, Duration::from_millis(200)).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        assert!(lock.is_dir(), "a foreign lock stays");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn takes_no_lock_when_the_pairing_already_holds_the_id() {
+        let dir = temp_dir("nolock");
+        let file = claude_json(
+            &dir,
+            &format!("{{\"chromeExtension\":{{\"pairedDeviceId\":\"{PC1}\"}}}}"),
+        );
+        // Claude Code holds its lock: nothing to wait for.
+        let lock = crate::claude_config::lock_dir(&file);
+        std::fs::create_dir(&lock).unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            write_pairing(&file, PC1, crate::claude_config::LOCK_WAIT),
+            Ok(Paired::Already)
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(lock.is_dir());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_pc1_window_follows_the_session_s_engagement_first() {
+        assert!(runs_pc1_window(Some("pc1"), Target::Mac));
+        assert!(runs_pc1_window(Some("pc1"), Target::Pc1));
+        assert!(!runs_pc1_window(Some("mac"), Target::Pc1));
+        assert!(!runs_pc1_window(Some("mac"), Target::Mac));
+        assert!(runs_pc1_window(None, Target::Pc1));
+        assert!(!runs_pc1_window(None, Target::Mac));
+        // An engagement it does not know counts as none.
+        assert!(runs_pc1_window(Some("other"), Target::Pc1));
+    }
+
+    #[test]
+    fn a_pairing_holds_the_mac_only_with_a_mac_id_of_the_registry() {
+        let registry: BTreeMap<String, MacDevice> = [("a@x.fr".to_owned(), mac(false))].into();
+        assert_eq!(held_target(Some(MAC), &registry), Target::Mac);
+        assert_eq!(held_target(Some(PC1), &registry), Target::Pc1);
+        assert_eq!(held_target(None, &registry), Target::Pc1);
+        assert_eq!(held_target(Some(MAC), &BTreeMap::new()), Target::Pc1);
+    }
+
+    #[test]
+    fn the_lab_wants_the_pairing_the_file_holds() {
+        let facts = |current: Option<&str>| Facts {
+            file: None,
+            who: "a@x.fr".into(),
+            registry: [("a@x.fr".to_owned(), mac(true))].into(),
+            mac: Some(mac(true)),
+            current: current.map(str::to_owned),
+            present: false,
+        };
+        // The daily app paired the Mac: the Lab never wants pc1 back.
+        assert_eq!(
+            facts(Some(MAC)).as_held(),
+            Routed {
+                target: Target::Mac,
+                wanted: Some(MAC.into())
+            }
+        );
+        assert_eq!(
+            facts(None).as_held(),
+            Routed {
+                target: Target::Pc1,
+                wanted: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_miss_is_kept_a_minute_and_an_id_ten() {
+        let now = Instant::now();
+        let id = Known::Id(PC1.into(), now);
+        assert_eq!(
+            from_cache(Some(&id), now + Duration::from_secs(599)),
+            Some(Some(PC1.to_owned()))
+        );
+        // Out of date: read again, the old id kept for a failed read.
+        assert_eq!(from_cache(Some(&id), now + ID_TTL), None);
+        assert_eq!(last_id(Some(&id)), Some(PC1.to_owned()));
+        assert_eq!(last_id(Some(&Known::Missing(now))), None);
+        assert_eq!(
+            from_cache(Some(&Known::Missing(now)), now + Duration::from_secs(59)),
+            Some(None)
+        );
+        assert_eq!(from_cache(Some(&Known::Missing(now)), now + MISS_TTL), None);
+        assert_eq!(from_cache(None, now), None);
+    }
+
+    #[test]
+    fn a_cached_id_is_read_again_only_when_the_pairing_holds_another_pc1_id() {
+        let other = "b1602f70-c710-4c6a-93b3-c1f136d4d3f6";
+        assert!(suspect(Some(PC1), Some(other), Some(MAC)));
+        assert!(!suspect(Some(PC1), Some(PC1), Some(MAC)));
+        // Coming back from the Mac: nothing to doubt.
+        assert!(!suspect(Some(PC1), Some(MAC), Some(MAC)));
+        // Never paired, or nothing cached: no read more.
+        assert!(!suspect(Some(PC1), None, None));
+        assert!(!suspect(None, Some(other), None));
+    }
+
+    #[test]
+    fn leaves_a_missing_or_unreadable_file_alone() {
+        let dir = temp_dir("bad");
+        let missing = dir.join(".claude.json");
+        assert_eq!(
+            write_pairing(&missing, PC1, crate::claude_config::LOCK_WAIT),
+            Ok(Paired::Absent)
+        );
+        assert!(!missing.exists());
+        assert!(!crate::claude_config::lock_dir(&missing).exists());
+
+        let file = claude_json(&dir, "{\"torn\": ");
+        assert!(write_pairing(&file, PC1, crate::claude_config::LOCK_WAIT).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"torn\": ");
+        assert!(
+            !crate::claude_config::lock_dir(&file).exists(),
+            "our own lock goes, error or not"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn store_with(entries: &[(&[u8], &[u8])]) -> PathBuf {
+        let dir = temp_dir("store");
+        let mut db = DB::open(&dir, Options::default()).unwrap();
+        db.put(b"other", b"{\"x\":1}").unwrap();
+        for (key, value) in entries {
+            db.put(key, value).unwrap();
+        }
+        // Into a table file, as Chrome leaves it.
+        db.flush().unwrap();
+        db.close().unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_the_bridge_id_from_a_copy_of_the_extension_storage() {
+        let value = format!("\"{PC1}\"");
+        let store = store_with(&[(DEVICE_KEY, value.as_bytes())]);
+        let copy = copy_store(&store).unwrap();
+        assert_eq!(read_bridge_id(&copy.0), Ok(Some(PC1.to_owned())));
+        let copied = copy.0.clone();
+        drop(copy);
+        assert!(!copied.exists());
+        let _ = std::fs::remove_dir_all(store);
+
+        let upper = format!("\"{}\"", PC1.to_uppercase());
+        let store = store_with(&[(DEVICE_KEY, upper.as_bytes())]);
+        assert_eq!(read_bridge_id(&store), Ok(None));
+        let _ = std::fs::remove_dir_all(store);
+        let store = store_with(&[]);
+        assert_eq!(read_bridge_id(&store), Ok(None));
+        let _ = std::fs::remove_dir_all(store);
+    }
+
+    #[test]
+    fn reads_the_childs_answer() {
+        assert_eq!(
+            parse_child(&format!("ok {PC1}")),
+            Some(Ok(Some(PC1.to_owned())))
+        );
+        assert_eq!(parse_child("none"), Some(Ok(None)));
+        assert_eq!(parse_child("err panic: x"), Some(Err("panic: x".into())));
+        assert_eq!(parse_child("ok NOPE"), None);
+        assert_eq!(parse_child(""), None);
+    }
+
+    /// Manual, read-only: the ids of pc1's real profiles, from copies.
+    /// `cargo test real_pc1_browser_ids -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_pc1_browser_ids() {
+        for dir in ["Profile 3", "Profile 4", "Profile 7", "Profile 11"] {
+            let read = store_of(dir)
+                .ok_or_else(|| "no Chrome folder".to_owned())
+                .and_then(|store| copy_store(&store))
+                .and_then(|copy| read_bridge_id(&copy.0));
+            println!("{dir}: {read:?}");
+        }
+        for account in crate::accounts::account_ids() {
+            let dir = crate::chrome_profile::profile_dir_for_account(&account);
+            let read = dir
+                .as_deref()
+                .and_then(store_of)
+                .filter(|store| store.join("CURRENT").exists())
+                .map(|store| copy_store(&store).and_then(|copy| read_bridge_id(&copy.0)));
+            println!("{account} ({dir:?}): {read:?}");
+        }
+    }
+}

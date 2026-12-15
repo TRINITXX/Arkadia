@@ -147,7 +147,13 @@ import {
 import { resolveProjectTarget, type ClaudeSession } from "@/lib/sessionsIndex";
 import { subscribeStable } from "@/lib/tauriEvents";
 import { useReclaimSize } from "@/lib/useReclaimSize";
-import { setChromePane, setChromeToggler } from "@/lib/chromePanes";
+import {
+  setChromePane,
+  setChromePaneState,
+  setChromePaneWhere,
+  setChromeToggler,
+  type ChromeTarget,
+} from "@/lib/chromePanes";
 import { useOpenCliPanel } from "@/lib/useOpenCliPanel";
 import { useSimulatorPanel } from "@/lib/useSimulatorPanel";
 import {
@@ -940,10 +946,12 @@ export function App() {
       }));
     };
     const stops = [
-      subscribeStable<{ id: string; paneId: string }>(
+      // `engaged`: a chat busy in Chrome keeps that machine's browser for
+      // this call (its server says so, 15/12/2026); Rust prepares that one.
+      subscribeStable<{ id: string; paneId: string; engaged?: ChromeTarget }>(
         listen,
         "chrome-request",
-        ({ id, paneId }) => {
+        ({ id, paneId, engaged }) => {
           const tab = artifactTabsRef.current.find((t) =>
             Object.prototype.hasOwnProperty.call(t.panes, paneId),
           );
@@ -955,14 +963,24 @@ export function App() {
           );
           const key = chromeKey(paneId);
           chromePanes.current.add(paneId);
-          invoke<ChromeShown>("chrome_view_prepare", {
-            id,
-            key,
-            account: accountId,
-          })
+          invoke<ChromeShown & { target?: ChromeTarget }>(
+            "chrome_view_prepare",
+            {
+              id,
+              key,
+              account: accountId,
+              engaged,
+            },
+          )
             .then((shown) => {
+              // The Mac's Chrome (Alexis at the Mac, 15/12/2026): pc1
+              // opened no window, the panel has nothing to show. The chip
+              // is not set from here: a chat's server says where its
+              // session really is (`chrome_browser`); a terminal has no chip.
+              if (shown.target === "mac") return;
               // Not steered, Claude's tabs may land in another window: the
-              // panel comes forward at once, its note says so.
+              // panel comes forward at once, its note says so. A chip on
+              // « Chrome du Mac » stays until the chat's server says pc1.
               if (!shown.steered) {
                 setChromePane(paneId, true);
                 comeForwardOnce(paneId);
@@ -1010,6 +1028,17 @@ export function App() {
         if (inPanel) chromeShownOnce.current.delete(paneId);
         changeArtifacts((state) => closeArtifactByKey(state, key));
       }),
+      // Where a chat's session really browses (a chat's id is its pane's):
+      // its chip says « Chrome du Mac » from this alone. A replay sends the
+      // latest only, after the chat's log.
+      subscribeEveryChat((event) => {
+        if (event.type !== "chrome_browser") return;
+        setChromePaneWhere(
+          event.chatId,
+          event.where,
+          chromeReady.current.has(event.chatId),
+        );
+      }),
     ];
     return () => stops.forEach((stop) => stop());
   }, [changeArtifacts]);
@@ -1023,7 +1052,7 @@ export function App() {
       if (live.has(paneId)) continue;
       chromePanes.current.delete(paneId);
       chromeReady.current.delete(paneId);
-      setChromePane(paneId, false);
+      setChromePaneState(paneId, "off");
       void invoke("chrome_view_close", { key: chromeKey(paneId) }).catch(
         () => {},
       );

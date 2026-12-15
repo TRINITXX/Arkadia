@@ -89,6 +89,13 @@ Décisions d'Alexis :
 7. Chrome du Mac montré dans Arkadia : un Chrome réservé à Claude, caché, jamais devant ; l'onglet « Chrome » du panneau du Mac montre sa page en direct (screencast), barre d'onglets et d'adresse dessinée par Arkadia, clics, molette et clavier transmis. Bouton « Voir la vraie fenêtre » pour ce que l'image ne montre pas (bulles, choix de fichier, installation et connexion de l'extension).
 8. La pilule « Chrome » sous la saisie du chat devient « Chrome du Mac ».
 
+Essai devant le Mac (15/12, 12 h 15-12 h 30, Alexis présent, Chrome 159, macOS 27.2) : le Chrome de Claude vit dans `~/Library/Application Support/Arkadia/Chrome` (profil « Profile 1 » nommé « Minifashion », extension installée et connectée par Alexis, `bridgeDeviceId` f583e94f lu par CDP dans le service worker de l'extension).
+- Lancé avec une fenêtre (`open -g` compris) : il passe devant au démarrage. Lancé avec `--no-startup-window` : il reste derrière, l'extension se connecte sans fenêtre, et reste connectée quand sa dernière fenêtre se ferme.
+- Claude crée son premier onglet dans ce Chrome sans fenêtre : la fenêtre naît sans passer devant. Onglet, navigation, capture, fermeture dans une fenêtre existante : Arkadia reste devant (premier plan relevé toutes les 100 ms par `lsappinfo`).
+- `--headless=new` : l'extension se charge, garde sa connexion à claude.ai, mais ne rejoint jamais le relais (plus de 2 min). Écarté.
+- Frappe par CDP (`Input.insertText`, `dispatchKeyEvent`) : accents, guillemets français, émoji, Entrée arrivent justes.
+- Un Chrome perso sans fenêtre décharge ses profils : son extension se déconnecte.
+
 Sous-lots : 9a appariement et routage sur pc1 ; 9b chats (bascule) et pilule ; essai avec Alexis devant le Mac (Chrome sans fenêtre ou caché derrière, frappe, moments où l'extension le mettrait devant) ; 9c Chrome de Claude sur le Mac (lancement, profils, identifiants remontés à pc1, notification) ; 9d-9e image en direct et saisie ; essai final avec Alexis.
 
 ---

@@ -29,6 +29,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::chrome_pairing::Target;
+
 /// The panel body, in physical pixels relative to main's client area.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
@@ -459,6 +461,15 @@ pub struct Prepared {
     steered: bool,
     /// No window of the profile was open: its extension is only starting.
     profile_started: bool,
+    /// "pc1" when the pc1 window flow ran for this request, "mac" when no
+    /// pc1 window was opened or steered (`chrome_pairing::runs_pc1_window`,
+    /// 15/12/2026). The panel (App.tsx) relies on it.
+    target: Target,
+    /// The browser the account's pairing is wanted on (the Mac's while
+    /// Alexis is in front of it, else its pc1 profile's), when known: the
+    /// chat server switches a chat to it when it may (9b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -466,6 +477,10 @@ pub struct Prepared {
 struct ChromeRequest {
     id: String,
     pane_id: String,
+    /// The browser the requesting session keeps for this call, "pc1" or
+    /// "mac" (`RequestFile::engaged`), passed back to `chrome_view_prepare`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engaged: Option<String>,
 }
 
 /// `chrome-closed`, and `chrome-ready`: a tab of Claude's is in the pane's
@@ -485,6 +500,11 @@ struct RequestFile {
     /// its profile's parked anchor (`prepare_outside`).
     #[serde(default)]
     email: Option<String>,
+    /// "pc1" | "mac": the requester knows its session keeps that browser
+    /// for this call (a chat that used Chrome under 2 min ago, a terminal
+    /// for its whole session). Absent: the account's pairing decides.
+    #[serde(default)]
+    engaged: Option<String>,
     /// Claude Code's PostToolUse: one of the pane's calls ran, its tab
     /// exists (`note_ran`). Nothing to answer.
     #[serde(default)]
@@ -514,6 +534,25 @@ struct OpenCliOwner {
 /// one would take them for Claude in Chrome's and open a Chrome window for
 /// the pane. The hook asks nothing without it.
 const OPENCLI_MARKER: &str = "opencli";
+/// In the inbox, the pid of an Arkadia that reads a request's `engaged` and
+/// answers `target` and `deviceId` (`chrome_pairing`, lot 9): the chat
+/// server and the hook send `engaged`, and switch a chat's browser, only
+/// when it exists (15/12/2026).
+const PAIRING_MARKER: &str = "pairing";
+/// The inbox's markers, each the pid of the Arkadia that wrote it: kept by
+/// the startup cleanup, put back every 30 s, removed at exit when ours.
+const MARKERS: [&str; 3] = ["ready", OPENCLI_MARKER, PAIRING_MARKER];
+
+/// Writes the markers missing from inbox `dir`, with this process's pid:
+/// another Arkadia sharing the folder removed them when it quit.
+fn restore_markers(dir: &std::path::Path) {
+    for name in MARKERS {
+        let file = dir.join(name);
+        if !file.exists() {
+            let _ = std::fs::write(file, std::process::id().to_string());
+        }
+    }
+}
 
 fn inbox_dir() -> PathBuf {
     dirs::data_local_dir()
@@ -1229,7 +1268,32 @@ fn prestart(app: &AppHandle) {
 /// launch here borrows the foreground as every launch does
 /// (`make_most_recent`). The anchor, its tabs with it, outlives Arkadia
 /// (exit, rebuild): the next run takes it back (`keep_left_behind`).
-fn prepare_outside(state: &ChromeView, email: &str, id: &str) -> Result<Prepared, String> {
+fn prepare_outside(
+    state: &ChromeView,
+    email: &str,
+    id: &str,
+    engaged: Option<&str>,
+) -> Result<Prepared, String> {
+    // Its account's pairing first: on the Mac, no pc1 anchor is needed.
+    let routed = crate::chrome_pairing::account_of_email(email)
+        .map(|account| crate::chrome_pairing::reconcile_for_request(&account));
+    let held = routed.as_ref().map_or(Target::Pc1, |r| r.target);
+    let wanted = routed.and_then(|r| r.wanted);
+    if !crate::chrome_pairing::runs_pc1_window(engaged, held) {
+        log(&format!(
+            "request {} outside Arkadia: on the Mac's Chrome, no anchor",
+            short(id)
+        ));
+        // The profile set: the hook exits, opening nothing.
+        return Ok(Prepared {
+            profile: crate::chrome_profile::profile_dir_for_email(email)
+                .unwrap_or_else(|| email.to_owned()),
+            steered: true,
+            profile_started: false,
+            target: Target::Mac,
+            device_id: wanted,
+        });
+    }
     let dir = crate::chrome_profile::profile_dir_for_email(email)
         .ok_or_else(|| "no Chrome profile paired with this account".to_string())?;
     let has_anchor = state
@@ -1256,6 +1320,8 @@ fn prepare_outside(state: &ChromeView, email: &str, id: &str) -> Result<Prepared
         profile: dir,
         steered,
         profile_started,
+        target: Target::Pc1,
+        device_id: wanted,
     })
 }
 
@@ -1656,6 +1722,8 @@ pub async fn chrome_view_show(
             profile: profile_label(&account),
             steered,
             profile_started,
+            target: Target::Pc1,
+            device_id: None,
         })
     })
     .await
@@ -1663,19 +1731,34 @@ pub async fn chrome_view_show(
 }
 
 /// Before Claude's tool call in pane `key` (inbox request `id`): the pane's
-/// window exists and is steered; the waiting hook gets its answer.
+/// window exists and is steered; the waiting hook gets its answer. Not on
+/// the Mac's Chrome (`engaged`, else the account's pairing): no pc1 window
+/// then, answered at once.
 #[tauri::command]
 pub async fn chrome_view_prepare(
     app: AppHandle,
     id: String,
     key: String,
     account: String,
+    engaged: Option<String>,
 ) -> Result<Prepared, String> {
     let worker = app.clone();
     let wait_id = id.clone();
     let pane = key.clone();
     let asked = std::time::Instant::now();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        // The account's pairing first.
+        let routed = crate::chrome_pairing::reconcile_for_request(&account);
+        if !crate::chrome_pairing::runs_pc1_window(engaged.as_deref(), routed.target) {
+            // `steered` keeps the page's « elsewhere » note away.
+            return Ok(Prepared {
+                profile: profile_label(&account),
+                steered: true,
+                profile_started: false,
+                target: Target::Mac,
+                device_id: routed.wanted,
+            });
+        }
         let state = worker.state::<ChromeView>();
         // A window to launch: the hook waits for it (`write_wait`).
         let has_window = state
@@ -1692,6 +1775,8 @@ pub async fn chrome_view_prepare(
             profile: profile_label(&account),
             steered,
             profile_started,
+            target: Target::Pc1,
+            device_id: routed.wanted,
         })
     })
     .await
@@ -1704,11 +1789,12 @@ pub async fn chrome_view_prepare(
     let elapsed = asked.elapsed().as_millis();
     match &result {
         Ok(p) => log(&format!(
-            "request {} of pane {}: answered in {elapsed} ms, steered {}, profile started {}",
+            "request {} of pane {}: answered in {elapsed} ms, steered {}, profile started {}, {}",
             short(&id),
             short(&pane),
             p.steered,
-            p.profile_started
+            p.profile_started,
+            p.target.as_str()
         )),
         Err(e) => log(&format!(
             "request {} of pane {}: failed in {elapsed} ms: {e}",
@@ -2367,7 +2453,7 @@ pub fn on_exit(app: &AppHandle) {
         close_all(&state);
     }
     // Another Arkadia sharing the folder may have written them since.
-    for name in ["ready", OPENCLI_MARKER] {
+    for name in MARKERS {
         let file = inbox_dir().join(name);
         let ours = std::fs::read_to_string(&file)
             .is_ok_and(|pid| pid.trim() == std::process::id().to_string());
@@ -2554,7 +2640,7 @@ fn run_inbox(app: AppHandle) -> Result<(), String> {
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_none_or(|age| age > std::time::Duration::from_secs(60));
-            if stale && entry.file_name() != "ready" && entry.file_name() != OPENCLI_MARKER {
+            if stale && !MARKERS.iter().any(|m| entry.file_name() == *m) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -2563,6 +2649,7 @@ fn run_inbox(app: AppHandle) -> Result<(), String> {
     std::fs::write(&ready, std::process::id().to_string()).map_err(|e| e.to_string())?;
     let opencli_marker = dir.join(OPENCLI_MARKER);
     let _ = std::fs::write(&opencli_marker, std::process::id().to_string());
+    let _ = std::fs::write(dir.join(PAIRING_MARKER), std::process::id().to_string());
 
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(tx).map_err(|e| e.to_string())?;
@@ -2575,11 +2662,7 @@ fn run_inbox(app: AppHandle) -> Result<(), String> {
             Ok(event) => event,
             // Another Arkadia sharing the folder removed it when it quit.
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                for file in [&ready, &opencli_marker] {
-                    if !file.exists() {
-                        let _ = std::fs::write(file, std::process::id().to_string());
-                    }
-                }
+                restore_markers(&dir);
                 continue;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -2644,6 +2727,7 @@ fn run_inbox(app: AppHandle) -> Result<(), String> {
                         ChromeRequest {
                             id: request.id,
                             pane_id: request.pane_id,
+                            engaged: None,
                         },
                     );
                 }
@@ -2657,9 +2741,15 @@ fn run_inbox(app: AppHandle) -> Result<(), String> {
                     let _ = std::fs::remove_file(&path);
                     let app = app.clone();
                     let id = request.id;
+                    let engaged = request.engaged;
                     // Off the watcher: a launch takes seconds.
                     std::thread::spawn(move || {
-                        let prepared = prepare_outside(&app.state::<ChromeView>(), &email, &id);
+                        let prepared = prepare_outside(
+                            &app.state::<ChromeView>(),
+                            &email,
+                            &id,
+                            engaged.as_deref(),
+                        );
                         if let Err(e) = &prepared {
                             log(&format!(
                                 "request {} outside Arkadia failed: {e}",
@@ -2696,6 +2786,7 @@ fn run_inbox(app: AppHandle) -> Result<(), String> {
                 ChromeRequest {
                     id: request.id,
                     pane_id: request.pane_id,
+                    engaged: request.engaged,
                 },
             );
         }
@@ -4732,6 +4823,21 @@ mod tests {
         );
         // UI Automation saw no tab: nothing is known.
         assert_eq!(launch_tab_state(&[], page), None);
+    }
+
+    #[test]
+    fn puts_back_the_missing_markers_and_keeps_another_arkadia_s() {
+        let dir = std::env::temp_dir().join(format!("arkadia-markers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ready"), "1").unwrap();
+        restore_markers(&dir);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("ready"), "1");
+        let ours = std::process::id().to_string();
+        assert_eq!(read("opencli"), ours);
+        assert_eq!(read("pairing"), ours);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

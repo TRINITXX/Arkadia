@@ -5,6 +5,8 @@ pub mod artifact_inbox;
 mod artifact_snip;
 mod artifact_view;
 mod chat;
+pub mod chrome_pairing;
+mod claude_config;
 mod chrome_profile;
 pub mod chrome_tab_groups;
 mod chrome_view;
@@ -238,6 +240,9 @@ pub fn run() {
                 // Claude in Chrome calls of the panes: their Chrome window
                 // goes in the artifact panel (chrome_view).
                 chrome_view::spawn(app_handle.clone());
+                // Each account's Claude in Chrome pairing, on the browser Alexis
+                // uses (`chrome_pairing`). The daily build only.
+                chrome_pairing::spawn_at_startup();
                 // The API credits' balance, read from the Console every 30 min
                 // once signed in there (`credits`).
                 credits::spawn_poller(app_handle.clone());

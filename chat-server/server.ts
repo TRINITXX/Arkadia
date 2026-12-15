@@ -10,13 +10,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -84,7 +78,27 @@ import {
   turnAfter,
   type SleepFacts,
 } from "./sleep.ts";
-import { answerDeadline, askedMarker, callShowsTab } from "./chromePanel.ts";
+import {
+  answerDeadline,
+  askedMarker,
+  askFits,
+  browserToSelect,
+  callShowsTab,
+  chromeBrowsersOf,
+  CHROME_CONTROL_MS,
+  CHROME_HOOK_BUDGET_MS,
+  chromeWhere,
+  chromeWhereToSend,
+  controlFits,
+  inboxPaired,
+  livePid,
+  needsPc1Window,
+  parseChromeAnswer,
+  recentChromeCall,
+  type ChromeAnswer,
+  type ChromeBrowser,
+  type ChromeWhere,
+} from "./chromePanel.ts";
 import {
   bangEnv,
   busyLine,
@@ -380,30 +394,44 @@ async function reportChromeCallRan(
  * Waits 12 s at most for Arkadia's answer, 60 s when Arkadia says it
  * launches a window (`answerDeadline`), 6 s more when the profile had no
  * window (its extension is only starting). Never blocks the call otherwise.
- * Asks at most every 20 s (`askedMarker`), sooner once the window closed.
+ * Asks at most every 20 s (`askedMarker`), sooner once the window closed;
+ * `again` skips that check, for the second request of one call
+ * (`needsPc1Window`), and writes the marker anew. Never waits past
+ * `deadline` (the hook's budget).
+ * Arkadia's answer, null when none was asked for or none came: where Claude
+ * should browse, the Mac's Chrome included (`followChromeDevice`). `paired`:
+ * the answering Arkadia keeps the accounts' pairing (its `pairing` marker),
+ * the only one whose `target` means anything; an older one gets no
+ * `engaged`, and its answer moves nothing.
+ * `engagedNow`: the browser a chat busy in Chrome keeps for this call, read
+ * only once a request is sure to go; Arkadia prepares that machine's Chrome,
+ * not the one its presence wants (`engaged`, 15/12/2026).
  */
 async function askChromePanel(
   paneId: string | undefined,
   lab: boolean,
-): Promise<Record<string, never>> {
+  ask: {
+    engagedNow: () => Promise<ChromeWhere | null>;
+    deadline: number;
+    again?: boolean;
+  },
+): Promise<{ answer: ChromeAnswer; paired: boolean } | null> {
   const local = process.env.LOCALAPPDATA;
-  if (!paneId || !local) return {};
+  if (!paneId || !local) return null;
   const inbox = chromeInbox(local, lab);
   const marker = askedMarker(tmpdir(), paneId);
   // Checked and written in one go, before any await: two calls run at once
   // (read-only tools) ask once, as with the Map this marker replaced.
   try {
-    if (Date.now() - statSync(marker).mtimeMs < 20_000) return {};
+    if (!ask.again && Date.now() - statSync(marker).mtimeMs < 20_000) {
+      return null;
+    }
   } catch {
     // No marker: never asked, or the pane's window closed since.
   }
-  try {
-    const pid = Number(readFileSync(join(inbox, "ready"), "utf8").trim());
-    // Throws when no such process: an Arkadia gone since.
-    process.kill(pid, 0);
-  } catch {
-    return {};
-  }
+  const pid = livePid(join(inbox, "ready"));
+  if (pid === null) return null;
+  const paired = inboxPaired(inbox, pid);
   // Only once Arkadia is known to run, as the PowerShell hook does.
   try {
     mkdirSync(dirname(marker), { recursive: true });
@@ -411,36 +439,157 @@ async function askChromePanel(
   } catch {
     // Unwritten: the next call asks again, answered at once.
   }
+  const engaged = paired ? await ask.engagedNow() : null;
   const id = randomUUID().replace(/-/g, "");
   const tmp = join(inbox, `${id}.tmp`);
-  await writeFile(tmp, JSON.stringify({ id, paneId }));
+  await writeFile(
+    tmp,
+    JSON.stringify(engaged ? { id, paneId, engaged } : { id, paneId }),
+  );
   await rename(tmp, join(inbox, `${id}.json`));
   const ack = join(inbox, `${id}.ack`);
   const wait = join(inbox, `${id}.wait`);
   const askedAt = Date.now();
   let launching = false;
   try {
-    while (Date.now() < answerDeadline(askedAt, launching)) {
+    while (
+      Date.now() < Math.min(answerDeadline(askedAt, launching), ask.deadline)
+    ) {
       const raw = await readFile(ack, "utf8").catch(() => null);
       if (raw !== null) {
         await unlink(ack).catch(() => {});
-        const answer = (() => {
-          try {
-            return JSON.parse(raw) as { profileStarted?: boolean };
-          } catch {
-            return {};
-          }
-        })();
-        if (answer.profileStarted) await new Promise((r) => setTimeout(r, 6_000));
-        return {};
+        const answer = parseChromeAnswer(raw);
+        const extension = Math.min(6_000, ask.deadline - Date.now());
+        if (answer.profileStarted && extension > 0) {
+          await new Promise((r) => setTimeout(r, extension));
+        }
+        return { answer, paired };
       }
       launching ||= existsSync(wait);
       await new Promise((r) => setTimeout(r, 100));
     }
-    return {};
+    return null;
   } finally {
     await unlink(wait).catch(() => {});
   }
+}
+
+/**
+ * The SDK's Chrome browser controls: @internal, absent from its .d.ts but in
+ * sdk.mjs (0.3.314), measured working against Claude Code 2.1.347
+ * (15/12/2026). Checked at run time: a later SDK may drop them.
+ */
+interface ChromeBrowserControls {
+  getChromeBrowsers?: () => Promise<unknown>;
+  selectChromeBrowser?: (deviceId: string) => Promise<unknown>;
+}
+
+/** A session's Chrome browser controls, bound to it (`chromeControls`). */
+interface ChromeControls {
+  list: () => Promise<unknown>;
+  select: (deviceId: string) => Promise<unknown>;
+}
+
+/** The SDK's Chrome browser controls of a session, bound to it; null when absent. */
+function chromeControls(q: Query | null): ChromeControls | null {
+  if (!q) return null;
+  // Read as a bare object: `Query` declares neither method.
+  const controls: ChromeBrowserControls = q as object;
+  const { getChromeBrowsers, selectChromeBrowser } = controls;
+  if (
+    typeof getChromeBrowsers !== "function" ||
+    typeof selectChromeBrowser !== "function"
+  ) {
+    return null;
+  }
+  return {
+    list: () => getChromeBrowsers.call(q),
+    select: (deviceId) => selectChromeBrowser.call(q, deviceId),
+  };
+}
+
+/**
+ * One control request, given up after `CHROME_CONTROL_MS` (null), and never
+ * started when it could end past `deadline` (the hook's budget). Throws what
+ * Claude Code answers with an error.
+ */
+function withinChromeControl<T>(
+  start: () => Promise<T>,
+  deadline: number,
+): Promise<T | null> {
+  if (!controlFits(Date.now(), deadline)) return Promise.resolve(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), CHROME_CONTROL_MS);
+  });
+  // A refusal (« That browser isn't connected right now ») still rejects:
+  // its callers catch it and keep the browser the session is on. The race
+  // observes `start()`, so a refusal after the timeout is never unhandled.
+  return Promise.race([start(), late]).finally(() => clearTimeout(timer));
+}
+
+/** The session's browsers now; null when Claude Code cannot say in time. */
+async function chromeBrowsersNow(
+  controls: ChromeControls | null,
+  deadline: number,
+): Promise<ChromeBrowser[] | null> {
+  if (!controls) return null;
+  try {
+    const listed = await withinChromeControl(controls.list, deadline);
+    return listed === null ? null : chromeBrowsersOf(listed);
+  } catch {
+    return null;
+  }
+}
+
+/** The machine of the session's current browser; null when none or unknown. */
+async function sessionChrome(
+  q: Query | null,
+  deadline: number,
+): Promise<ChromeWhere | null> {
+  const browsers = await chromeBrowsersNow(chromeControls(q), deadline);
+  return browsers ? chromeWhere(browsers, null) : null;
+}
+
+/**
+ * Moves a chat to the browser Arkadia names (`deviceId`, the Mac's or
+ * pc1's), before the call that asked: its session read the account's
+ * pairing at its first Chrome call only. Left alone while its Chrome was
+ * used in the last 2 min (`browserToSelect`, against the hook's start
+ * `startedAt`). Never throws. `selectChromeBrowser` also rewrites the
+ * account's pairing, to the value Arkadia keeps there anyway.
+ * Returns where the session browses then, for the chat's chip: null when
+ * Claude Code could not say (controls missing, failed or late, no browser
+ * the session's yet, a switch that never answered).
+ */
+async function followChromeDevice(
+  q: Query | null,
+  chatId: string,
+  deviceId: string | undefined,
+  lastCallAt: number | undefined,
+  startedAt: number,
+  deadline: number,
+): Promise<ChromeWhere | null> {
+  const controls = chromeControls(q);
+  const browsers = await chromeBrowsersNow(controls, deadline);
+  if (!controls || !browsers) return null;
+  const device = browserToSelect(deviceId, browsers, lastCallAt, startedAt);
+  if (!device) return chromeWhere(browsers, null);
+  try {
+    const selected = await withinChromeControl(
+      () => controls.select(device),
+      deadline,
+    );
+    // Late, or no time left to ask: where the session is, unknown.
+    if (selected === null) return null;
+  } catch {
+    // Refused (the browser left meanwhile): the call goes on where it was.
+    return chromeWhere(browsers, null);
+  }
+  console.error(
+    `[chrome] ${chatId.slice(0, 8)} switched to ${device.slice(0, 8)}`,
+  );
+  return chromeWhere(browsers, device);
 }
 delete process.env.ARKADIA_CHAT_ACCOUNT;
 
@@ -668,6 +817,13 @@ export type ServerEvent =
   | { type: "bash_written"; chatId: string; id: string }
   /** A running `!` command's output as it comes (not kept for a replay). */
   | { type: "bash_output"; chatId: string; id: string; stream: "stdout" | "stderr"; text: string }
+  /**
+   * The machine whose Chrome the chat's session browses in, sent when it
+   * changes: its chip says « Chrome du Mac » from it, never from Arkadia's
+   * wish (`followChromeDevice`). Kept out of the log: a replay sends the
+   * latest alone, after the log, so an older one never wins.
+   */
+  | { type: "chrome_browser"; chatId: string; where: ChromeWhere }
   | { type: "closed"; chatId: string; error?: string }
   | { type: "error"; chatId?: string; message: string };
 
@@ -873,6 +1029,17 @@ class Chat {
   private input = new InputQueue();
   /** The Claude Code running now; null while it starts, and asleep. */
   private query: Query | null = null;
+  /** When its last Claude in Chrome call began (`followChromeDevice`). */
+  private chromeCallAt: number | undefined;
+  /** Where its session browses, as last told the page (`chrome_browser`). */
+  private chromeTold: ChromeWhere | undefined;
+  /**
+   * Whether its session browses on the Mac, as its last call answered by
+   * Arkadia found (`followChromeDevice`). Unknown counts as pc1, where it
+   * goes when nothing could be verified (`needsPc1Window`): never from
+   * `chromeTold`, which a failed check leaves stale.
+   */
+  private chromeOnMac = false;
   /** Resolves once the query runs: commands wait for it. A wake replaces it. */
   private ready: Promise<Query>;
   /** The past read at start, resolved once its session is known: a wake waits for it too. */
@@ -1173,11 +1340,54 @@ class Chat {
               // extension (`askChromePanel`).
               timeout: 80,
               hooks: [
-                async () =>
-                  askChromePanel(
-                    start.env?.ARKADIA_PANE_ID,
-                    start.env?.ARKADIA_LAB === "1",
-                  ),
+                async () => {
+                  // Every call counts, those that ask nothing included
+                  // (20 s marker): the switch waits for 2 min unused,
+                  // counted from this hook's start.
+                  const startedAt = Date.now();
+                  const lastCallAt = this.chromeCallAt;
+                  this.chromeCallAt = startedAt;
+                  const deadline = startedAt + CHROME_HOOK_BUDGET_MS;
+                  const engaged = recentChromeCall(lastCallAt, startedAt);
+                  const paneId = start.env?.ARKADIA_PANE_ID;
+                  const lab = start.env?.ARKADIA_LAB === "1";
+                  const asked = await askChromePanel(paneId, lab, {
+                    engagedNow: async () =>
+                      engaged ? sessionChrome(this.query, deadline) : null,
+                    deadline,
+                  });
+                  // An Arkadia from before the Mac's Chrome (no `pairing`
+                  // marker, no target): nothing more than before, no
+                  // control request, no chip.
+                  const target = asked?.paired
+                    ? asked.answer.target
+                    : undefined;
+                  if (!asked || !target) return {};
+                  const where = await followChromeDevice(
+                    this.query,
+                    this.chatId,
+                    asked.answer.deviceId,
+                    lastCallAt,
+                    startedAt,
+                    deadline,
+                  );
+                  this.chromeOnMac = where === "mac";
+                  this.tellChromeWhere(where);
+                  // Sent to the Mac but staying on pc1, or nowhere known:
+                  // Arkadia prepared no window here, Claude's tabs would
+                  // land outside the pane. Asked again for pc1's, at once.
+                  if (
+                    needsPc1Window(target, where) &&
+                    askFits(Date.now(), deadline)
+                  ) {
+                    await askChromePanel(paneId, lab, {
+                      engagedNow: async () => "pc1",
+                      deadline,
+                      again: true,
+                    });
+                  }
+                  return {};
+                },
               ],
             },
           ],
@@ -1185,8 +1395,13 @@ class Chat {
             {
               matcher: "mcp__claude-in-chrome__.*",
               hooks: [
+                // Not when the session browses on the Mac: pc1's window
+                // holds none of its tabs, a « ready » would bring its stale
+                // window forward and the chip back to pc1.
                 async (input) =>
-                  "tool_response" in input && callShowsTab(input.tool_response)
+                  !this.chromeOnMac &&
+                  "tool_response" in input &&
+                  callShowsTab(input.tool_response)
                     ? reportChromeCallRan(
                         start.env?.ARKADIA_PANE_ID,
                         start.env?.ARKADIA_LAB === "1",
@@ -1564,6 +1779,14 @@ class Chat {
     return Promise.all([...this.bangs.values()].map((run) => run.stop())).then(() => {});
   }
 
+  /** Tells the page where the session browses, when that changed (`chromeWhereToSend`). */
+  private tellChromeWhere(where: ChromeWhere | null): void {
+    const told = chromeWhereToSend(where, this.chromeTold);
+    if (!told || this.silent) return;
+    this.chromeTold = told;
+    emit({ type: "chrome_browser", chatId: this.chatId, where: told });
+  }
+
   /** Sends an event to the page and keeps it for a later reattach. */
   private out(event: ServerEvent): void {
     if (this.silent) return;
@@ -1589,6 +1812,13 @@ class Chat {
     for (const { latest } of this.workflows.values()) if (latest) emit(latest);
     // The visuals still being checked, page and all: the page checks them.
     for (const page of this.visualPages.values()) emit(page);
+    if (this.chromeTold) {
+      emit({
+        type: "chrome_browser",
+        chatId: this.chatId,
+        where: this.chromeTold,
+      });
+    }
     emit({ type: "replayed", chatId: this.chatId });
     this.refreshFigures();
   }

@@ -20,6 +20,11 @@ fn main() {
     if let Some(profile) = arkadia_lib::chrome_tab_groups::tidy_arg() {
         return arkadia_lib::chrome_tab_groups::run_child(&profile);
     }
+    // A Claude in Chrome browser id, read from a copy of its store out of
+    // Arkadia's process (see `chrome_pairing`).
+    if let Some(store) = arkadia_lib::chrome_pairing::read_arg() {
+        return arkadia_lib::chrome_pairing::run_child(&store);
+    }
     // The phone companion's always-on gate: same exe, no window (see `gate`).
     if arkadia_lib::gate::is_gate_mode() {
         return arkadia_lib::gate::run();

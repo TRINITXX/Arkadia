@@ -84,12 +84,25 @@ pub fn run_child(profile: &Path) {
 
 /// `tidy` in a child process, killed after `CHILD_TIMEOUT`.
 pub(crate) fn tidy_isolated(profile: &Path) -> Result<Tidied, String> {
+    let (out, status) = run_isolated(TIDY_ARG, profile, CHILD_TIMEOUT)?;
+    parse_outcome(&out).ok_or_else(|| format!("child ended with {status}"))?
+}
+
+/// Arkadia's exe started as `arg path`, with no window, killed after
+/// `timeout`: its stdout, trimmed, and how it ended. For readers of Chrome's
+/// LevelDB stores (here and `chrome_pairing`): a panic in them must not
+/// take Arkadia down.
+pub(crate) fn run_isolated(
+    arg: &str,
+    path: &Path,
+    timeout: Duration,
+) -> Result<(String, std::process::ExitStatus), String> {
     // Not `current_exe`: a rebuild moves it aside for minutes (`exe_link`).
     let exe = crate::exe_link::helper_exe().ok_or("Arkadia's exe not found")?;
     let mut command = std::process::Command::new(exe);
     command
-        .arg(TIDY_ARG)
-        .arg(profile)
+        .arg(arg)
+        .arg(path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -100,7 +113,7 @@ pub(crate) fn tidy_isolated(profile: &Path) -> Result<Tidied, String> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + CHILD_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
@@ -116,7 +129,7 @@ pub(crate) fn tidy_isolated(profile: &Path) -> Result<Tidied, String> {
     if let Some(mut stdout) = child.stdout.take() {
         let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
     }
-    parse_outcome(out.trim()).ok_or_else(|| format!("child ended with {status}"))?
+    Ok((out.trim().to_owned(), status))
 }
 
 fn parse_outcome(line: &str) -> Option<Result<Tidied, String>> {

@@ -93,6 +93,11 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(60);
 /// about 30 s in all.
 const READ_BACK_EVERY: Duration = Duration::from_secs(10);
 const READ_BACK_TRIES: u32 = 3;
+/// How long `sync_global` waits for Claude Code's lock on each of its two
+/// files that needs a change: it runs under `LOCK`, which synchronous
+/// commands on the main thread take too (`accounts_state`), so 300 ms in
+/// all at most.
+const SYNC_LOCK_WAIT: Duration = Duration::from_millis(150);
 
 /// Serialises every read-modify-write of the registry and of the shared files.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -266,6 +271,18 @@ fn global_json(id: &str) -> PathBuf {
         Some(dir) => dir.join(".claude.json"),
         None => home().join(".claude.json"),
     }
+}
+
+/// The `.claude.json` of subscription account `id`, for a writer outside
+/// this module (`chrome_pairing`). None for a pseudo-account or a bad id:
+/// `global_json` maps those to the main account's file.
+pub(crate) fn claude_json_of(id: &str) -> Option<PathBuf> {
+    valid_id(id).then(|| global_json(id))
+}
+
+/// Every account's id, the main one included.
+pub(crate) fn account_ids() -> Vec<String> {
+    load_registry().accounts.into_iter().map(|a| a.id).collect()
 }
 
 fn now_ms() -> i64 {
@@ -602,19 +619,26 @@ fn add_mcp_logins_from(target: &mut Value, source: &Value) -> bool {
 
 /// `.claude.json` of a secondary account against `~/.claude.json`. MCP servers
 /// go both ways with deletions (three-way merge against the last synced
-/// state), projects are only ever added, prefs only seed the secondary. Each
-/// file is re-read right before it is written.
+/// state), projects are only ever added, prefs only seed the secondary.
 fn sync_global(dir: &Path) {
-    let main_path = home().join(".claude.json");
+    sync_global_in(&home().join(".claude.json"), dir, SYNC_LOCK_WAIT);
+}
+
+/// `sync_global` of `main_path` and `dir`'s files. Both are read without
+/// Claude Code's lock (`claude_config`): it is only taken, waited for
+/// `wait`, for a file that needs a change, which is then re-read and written
+/// under it. Most launches change nothing and wait for no lock; a lock held
+/// longer skips that file until the next launch, as a failed write did.
+fn sync_global_in(main_path: &Path, dir: &Path, wait: Duration) {
     let acc_path = dir.join(".claude.json");
     let base_path = dir.join(".arkadia-sync.json");
-    let Some(main) = read_json(&main_path) else {
+    let Some(main) = read_json(main_path) else {
         return;
     };
     let Ok(acc) = read_existing(&acc_path) else {
         return;
     };
-    let acc = acc.unwrap_or_else(|| Value::Object(Map::new()));
+    let mut acc = acc.unwrap_or_else(|| Value::Object(Map::new()));
     let base = read_json(&base_path)
         .map(|b| map_at(&b, "mcpServers"))
         .unwrap_or_default();
@@ -624,24 +648,34 @@ fn sync_global(dir: &Path) {
         &base,
     );
     let (main_projects, acc_projects) = (map_at(&main, "projects"), map_at(&acc, "projects"));
+    let to_main = |v: &mut Value| set_servers(v, &merged) | add_projects_from(v, &acc_projects);
+    let to_acc = |v: &mut Value| {
+        set_servers(v, &merged) | add_projects_from(v, &main_projects) | seed_prefs(v, &main)
+    };
 
-    if let Some(mut fresh) = read_json(&main_path) {
-        if set_servers(&mut fresh, &merged) | add_projects_from(&mut fresh, &acc_projects) {
-            let _ = write_json(&main_path, &fresh);
-        }
+    // Tried on what was read first: the lock only for a real change.
+    if to_main(&mut main.clone()) {
+        let _ = crate::claude_config::with_claude_lock(main_path, wait, || {
+            if let Some(mut fresh) = read_json(main_path) {
+                if to_main(&mut fresh) {
+                    let _ = write_json(main_path, &fresh);
+                }
+            }
+        });
     }
-    if let Ok(fresh) = read_existing(&acc_path) {
-        let mut fresh = fresh.unwrap_or_else(|| Value::Object(Map::new()));
-        if set_servers(&mut fresh, &merged)
-            | add_projects_from(&mut fresh, &main_projects)
-            | seed_prefs(&mut fresh, &main)
-        {
-            let _ = write_json(&acc_path, &fresh);
-        }
+    if to_acc(&mut acc) {
+        let _ = crate::claude_config::with_claude_lock(&acc_path, wait, || {
+            if let Ok(fresh) = read_existing(&acc_path) {
+                let mut fresh = fresh.unwrap_or_else(|| Value::Object(Map::new()));
+                if to_acc(&mut fresh) {
+                    let _ = write_json(&acc_path, &fresh);
+                }
+            }
+        });
     }
     // The base is what BOTH files hold now, so a write lost to a concurrent
     // Claude Code save is never mistaken for a deletion next time.
-    let now_main = read_json(&main_path)
+    let now_main = read_json(main_path)
         .map(|v| map_at(&v, "mcpServers"))
         .unwrap_or_default();
     let now_acc = read_json(&acc_path)
@@ -1618,6 +1652,41 @@ mod tests {
         assert_eq!(from_sub, Some((tmp.join("app"), true)));
         // Bare repo: the shared git folder itself, as Claude Code keys it.
         assert_eq!(memory_root(&tmp.join("proj").join("main")), Some((bare, true)));
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn syncs_without_claude_code_s_lock_until_a_file_needs_a_change() {
+        let tmp = std::env::temp_dir().join(format!("arkadia-synclock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let acc_dir = tmp.join("acc");
+        fs::create_dir_all(&acc_dir).unwrap();
+        let (main_path, acc_path) = (tmp.join(".claude.json"), acc_dir.join(".claude.json"));
+        let synced = json!({"mcpServers": {"a": {"command": "x"}}, "projects": {}});
+        write_json(&main_path, &synced).unwrap();
+        write_json(&acc_path, &synced).unwrap();
+        // Claude Code holds both locks.
+        let locks = [&main_path, &acc_path].map(|p| crate::claude_config::lock_dir(p));
+        for lock in &locks {
+            fs::create_dir(lock).unwrap();
+        }
+        let started = Instant::now();
+        sync_global_in(&main_path, &acc_dir, Duration::from_secs(3));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "nothing to change, no wait"
+        );
+
+        // A server added on main: the secondary waits for its lock.
+        let added =
+            json!({"mcpServers": {"a": {"command": "x"}, "b": {"command": "y"}}, "projects": {}});
+        write_json(&main_path, &added).unwrap();
+        sync_global_in(&main_path, &acc_dir, Duration::from_millis(100));
+        assert_eq!(read_json(&acc_path), Some(synced));
+        fs::remove_dir(&locks[1]).unwrap();
+        sync_global_in(&main_path, &acc_dir, Duration::from_millis(100));
+        assert_eq!(read_json(&acc_path), Some(added));
+        assert!(locks[0].is_dir() && !locks[1].exists());
         fs::remove_dir_all(&tmp).unwrap();
     }
 

@@ -89,12 +89,16 @@ impl MacPresence {
 
 static MAC: LazyLock<Mutex<MacPresence>> = LazyLock::new(Default::default);
 
+/// A new verdict, logged; each account's Claude in Chrome pairing follows
+/// it (`chrome_pairing`, lot 9). A report that only expires
+/// (`PRESENCE_TTL`) is caught at the account's next Chrome request.
 fn log_verdict(present: bool) {
     log_line(if present {
         "[mac] present: notifications go to the Mac"
     } else {
         "[mac] away: today's rule rings the iPhone"
     });
+    crate::chrome_pairing::presence_changed();
 }
 
 /// A presence report from the client page of socket `client`.
@@ -120,6 +124,7 @@ pub fn listening(client: u64, on: bool) {
 pub fn left(client: u64) {
     if MAC.lock().left(client, Instant::now()) {
         log_line("[mac] client closed: today's rule rings the iPhone");
+        crate::chrome_pairing::presence_changed();
     }
 }
 

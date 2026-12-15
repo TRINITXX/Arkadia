@@ -1,9 +1,23 @@
 import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   answerDeadline,
   askedMarker,
+  askFits,
+  browserToSelect,
   callShowsTab,
+  chromeBrowsersOf,
+  CHROME_SWITCH_IDLE_MS,
+  chromeWhere,
+  chromeWhereToSend,
+  controlFits,
+  CHROME_HOOK_BUDGET_MS,
+  inboxPaired,
+  needsPc1Window,
+  parseChromeAnswer,
+  recentChromeCall,
 } from "@chat-server/chromePanel";
 
 describe("answerDeadline", () => {
@@ -88,5 +102,183 @@ describe("askedMarker", () => {
     expect(askedMarker("T", "../a b")).toBe(
       join("T", "claude-chrome-panel", "ab"),
     );
+  });
+});
+
+describe("parseChromeAnswer", () => {
+  it("reads the Mac's target and device, and an older Arkadia's answer without them", () => {
+    expect(
+      parseChromeAnswer(
+        '{"profile":"A","steered":false,"profileStarted":false,"target":"mac","deviceId":"d-mac"}',
+      ),
+    ).toEqual({ profileStarted: false, target: "mac", deviceId: "d-mac" });
+    expect(
+      parseChromeAnswer('{"profile":"A","steered":true,"profileStarted":true}'),
+    ).toEqual({ profileStarted: true });
+    expect(parseChromeAnswer("not json")).toEqual({ profileStarted: false });
+  });
+});
+
+describe("chromeBrowsersOf", () => {
+  it("keeps the browsers of a getChromeBrowsers response, nothing of another shape", () => {
+    expect(
+      chromeBrowsersOf({
+        browsers: [
+          {
+            device_id: "a",
+            name: "pc1",
+            os_platform: "Windows",
+            current: true,
+          },
+          {
+            device_id: "b",
+            name: "Mac",
+            os_platform: "macOS",
+            current: false,
+          },
+          { name: "no id" },
+        ],
+      }),
+    ).toEqual([
+      { device_id: "a", os_platform: "Windows", current: true },
+      { device_id: "b", os_platform: "macOS", current: false },
+    ]);
+    expect(chromeBrowsersOf(null)).toEqual([]);
+    expect(chromeBrowsersOf({ browsers: "a" })).toEqual([]);
+  });
+});
+
+describe("browserToSelect", () => {
+  const now = 1_000_000;
+  const browsers = [
+    { device_id: "pc1", os_platform: "Windows", current: true },
+    { device_id: "mac", os_platform: "macOS", current: false },
+  ];
+
+  it("moves a chat that never called Chrome", () => {
+    expect(browserToSelect("mac", browsers, undefined, now)).toBe("mac");
+  });
+
+  it("leaves a chat whose Chrome was used in the last 2 min: its task keeps its tabs", () => {
+    expect(browserToSelect("mac", browsers, now - 30_000, now)).toBeNull();
+  });
+
+  it("moves a chat whose Chrome sat unused for 2 min", () => {
+    expect(
+      browserToSelect("mac", browsers, now - CHROME_SWITCH_IDLE_MS, now),
+    ).toBe("mac");
+  });
+
+  it("never selects a browser that is not connected", () => {
+    expect(browserToSelect("gone", browsers, undefined, now)).toBeNull();
+  });
+
+  it("leaves a chat already in the wanted browser", () => {
+    expect(browserToSelect("pc1", browsers, undefined, now)).toBeNull();
+  });
+
+  it("does nothing without a device id (an older Arkadia)", () => {
+    expect(browserToSelect(undefined, browsers, undefined, now)).toBeNull();
+  });
+});
+
+describe("chromeWhere", () => {
+  const browsers = [
+    { device_id: "pc1", os_platform: "Windows", current: true },
+    { device_id: "mac", os_platform: "macOS", current: false },
+  ];
+
+  it("names the session's current browser, or the one just selected", () => {
+    expect(chromeWhere(browsers, null)).toBe("pc1");
+    expect(chromeWhere(browsers, "mac")).toBe("mac");
+  });
+
+  it("says nothing while no browser is the session's yet", () => {
+    expect(
+      chromeWhere(
+        browsers.map((b) => ({ ...b, current: false })),
+        null,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("chromeWhereToSend", () => {
+  it("tells the page only a change of browser", () => {
+    expect(chromeWhereToSend("mac", undefined)).toBe("mac");
+    expect(chromeWhereToSend("mac", "mac")).toBeNull();
+    expect(chromeWhereToSend("pc1", "mac")).toBe("pc1");
+    expect(chromeWhereToSend(null, "mac")).toBeNull();
+  });
+
+  it("always tells a chat never told yet, unknown as pc1: a relaunch leaves no stale « Chrome du Mac »", () => {
+    expect(chromeWhereToSend(null, undefined)).toBe("pc1");
+    expect(chromeWhereToSend("pc1", undefined)).toBe("pc1");
+  });
+});
+
+describe("needsPc1Window", () => {
+  it("asks again for pc1's window when sent to the Mac but staying on pc1 or nowhere known", () => {
+    expect(needsPc1Window("mac", "pc1")).toBe(true);
+    expect(needsPc1Window("mac", null)).toBe(true);
+    expect(needsPc1Window("mac", "mac")).toBe(false);
+    expect(needsPc1Window("pc1", null)).toBe(false);
+  });
+});
+
+describe("askFits", () => {
+  it("skips a second request to Arkadia without a plain answer's wait left in the hook's budget", () => {
+    const deadline = CHROME_HOOK_BUDGET_MS;
+    expect(askFits(deadline - 12_000, deadline)).toBe(true);
+    expect(askFits(deadline - 11_000, deadline)).toBe(false);
+  });
+});
+
+describe("inboxPaired", () => {
+  it("follows Arkadia's target only when its pairing marker holds its own live pid", () => {
+    const inbox = mkdtempSync(join(tmpdir(), "chrome-inbox-"));
+    try {
+      // An older Arkadia writes no `pairing` marker.
+      expect(inboxPaired(inbox, process.pid)).toBe(false);
+      writeFileSync(join(inbox, "pairing"), String(process.pid));
+      expect(inboxPaired(inbox, process.pid)).toBe(true);
+      // Another Arkadia sharing the folder answers through `ready`.
+      expect(inboxPaired(inbox, process.pid + 1)).toBe(false);
+      writeFileSync(join(inbox, "pairing"), "0");
+      expect(inboxPaired(inbox, 0)).toBe(false);
+    } finally {
+      rmSync(inbox, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("chromeBrowsersOf and chromeWhere", () => {
+  it("reads the Mac's browser from a getChromeBrowsers response as measured", () => {
+    // Shape and platforms seen on 15/12/2026 (Claude Code 2.1.347).
+    const browsers = chromeBrowsersOf({
+      browsers: [
+        { device_id: "w", name: "pc1", os_platform: "Windows", current: false },
+        { device_id: "m", name: "Mac", os_platform: "macOS", current: true },
+      ],
+    });
+    expect(chromeWhere(browsers, null)).toBe("mac");
+    expect(chromeWhere(browsers, "w")).toBe("pc1");
+  });
+});
+
+describe("recentChromeCall", () => {
+  it("keeps the browser of a chat that called Chrome less than 2 min before this call began", () => {
+    expect(recentChromeCall(undefined, 200_000)).toBe(false);
+    expect(recentChromeCall(100_000, 200_000)).toBe(true);
+    expect(recentChromeCall(0, CHROME_SWITCH_IDLE_MS)).toBe(false);
+  });
+});
+
+describe("controlFits", () => {
+  it("skips a control request that could end past the hook's budget", () => {
+    // 66 s of waiting for Arkadia leaves room for one request, not two.
+    const deadline = CHROME_HOOK_BUDGET_MS;
+    expect(controlFits(66_000, deadline)).toBe(true);
+    expect(controlFits(71_000, deadline)).toBe(false);
   });
 });
