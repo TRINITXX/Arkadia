@@ -17,6 +17,13 @@
 //! private to that account. The pages are remote: `ipc_allowed` refuses every
 //! app command from them, and no capability lists them, which keeps plugins
 //! out.
+//!
+//! The Mac's iOS simulator (serve-sim's preview page, `SIMULATOR_ORIGIN`) is
+//! shown the same way, in a window of its own folder that never leaves that
+//! origin. Never as an iframe of `main`: a frame of `http://localhost` gets
+//! Tauri's internals and its invokes run under `main`'s label, sandboxed with
+//! `allow-same-origin` or not, and it can navigate `main` away
+//! (`examples/frame_ipc_probe.rs`, `PROBE_FRAME_URL`, 15/12/2026).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -106,6 +113,17 @@ pub fn guard<R: Runtime>(
     }
 }
 
+/// serve-sim's preview page: on the Mac itself, and on the PC through an SSH
+/// tunnel to the Mac. Whatever listens on that port is shown, so its window
+/// gets no more than a claude.ai artifact's.
+const SIMULATOR_ORIGIN: (&str, &str, u16) = ("http", "localhost", 3200);
+
+/// A page of serve-sim's origin (`SIMULATOR_ORIGIN`).
+pub(crate) fn is_simulator_url(url: &Url) -> bool {
+    let (scheme, host, port) = SIMULATOR_ORIGIN;
+    url.scheme() == scheme && url.host_str() == Some(host) && url.port() == Some(port)
+}
+
 /// `https://claude.ai/artifact/<id>` or `https://claude.ai/code/artifact/<id>`.
 pub(crate) fn is_artifact_url(url: &Url) -> bool {
     url.scheme() == "https"
@@ -184,6 +202,13 @@ fn open_outside(url: &Url) {
     let _ = open::that_detached(url.as_str());
 }
 
+/// A link the simulator's page may not follow goes to the default browser
+/// only if it is a web page: whatever listens on serve-sim's port must not
+/// reach `file:` or a protocol handler through the shell.
+fn simulator_link_goes_outside(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && !is_sent_signal(url)
+}
+
 fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     app.get_webview_window("main")
         .ok_or_else(|| "main window missing".to_string())
@@ -257,7 +282,8 @@ pub async fn artifact_view_show(
     hidden: bool,
 ) -> Result<(), String> {
     let url: Url = url.parse().map_err(|e| format!("bad url: {e}"))?;
-    if !is_artifact_url(&url) {
+    let simulator = is_simulator_url(&url);
+    if !simulator && !is_artifact_url(&url) {
         return Err(format!("not a claude.ai artifact: {url}"));
     }
     let main = main_window(&app)?;
@@ -304,7 +330,12 @@ pub async fn artifact_view_show(
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
         .parent(&main)
         .map_err(|e| e.to_string())?
-        .data_directory(data_dir(&account_key(&account)))
+        // The simulator signs in to nothing: its own folder, never an account's.
+        .data_directory(data_dir(&if simulator {
+            "simulator".to_string()
+        } else {
+            account_key(&account)
+        }))
         .title("Artefact")
         .decorations(false)
         .shadow(false)
@@ -322,7 +353,14 @@ pub async fn artifact_view_show(
             (origin.y as f64 + bounds.y) / scale,
         )
         .inner_size(bounds.width.max(1.0) / scale, bounds.height.max(1.0) / scale)
-        .on_navigation(|url| {
+        .on_navigation(move |url| {
+            if simulator {
+                let keep = is_simulator_url(url);
+                if !keep && simulator_link_goes_outside(url) {
+                    open_outside(url);
+                }
+                return keep;
+            }
             let keep = stays_in_panel(url);
             if !keep {
                 open_outside(url);
@@ -331,6 +369,13 @@ pub async fn artifact_view_show(
         })
         .initialization_script_for_all_frames(SENT_BRIDGE)
         .on_new_window(move |url, _features| {
+            // The simulator opens no window, nor closes its tab by the signal.
+            if simulator {
+                if simulator_link_goes_outside(&url) {
+                    open_outside(&url);
+                }
+                return NewWindowResponse::Deny;
+            }
             // The artifact sent its reply to Claude: the panel closes it.
             if is_sent_signal(&url) {
                 let _ = sent_app.emit_to("main", "artifact-sent", sent_key.clone());
@@ -345,7 +390,11 @@ pub async fn artifact_view_show(
             }
         })
         // The tab of the panel shows the page's own title.
+        // The simulator's tab keeps the device's name, not serve-sim's title.
         .on_document_title_changed(move |window, title| {
+            if simulator {
+                return;
+            }
             let url = window.url().map(|u| u.to_string()).unwrap_or_default();
             let _ = title_app.emit_to(
                 "main",
@@ -593,6 +642,29 @@ mod tests {
             .unwrap();
         assert!(is_sent_signal(&url(link)));
         assert!(!is_sent_signal(&url("https://claude.ai/artifact/x")));
+    }
+
+    #[test]
+    fn the_simulator_window_stays_on_serve_sim_alone() {
+        assert!(is_simulator_url(&url("http://localhost:3200")));
+        assert!(is_simulator_url(&url("http://localhost:3200/stream?x=1")));
+        assert!(!is_simulator_url(&url("http://localhost:3201/")));
+        assert!(!is_simulator_url(&url("http://localhost/")));
+        assert!(!is_simulator_url(&url("https://localhost:3200/")));
+        assert!(!is_simulator_url(&url("http://127.0.0.1:3200/")));
+        assert!(!is_simulator_url(&url("http://localhost.evil.com:3200/")));
+        assert!(!stays_in_panel(&url("http://localhost:3200/")));
+        assert!(!is_artifact_url(&url("http://localhost:3200/artifact/x")));
+    }
+
+    #[test]
+    fn the_simulator_sends_only_web_pages_outside() {
+        assert!(simulator_link_goes_outside(&url("https://developer.apple.com/")));
+        assert!(simulator_link_goes_outside(&url("http://example.com/x")));
+        assert!(!simulator_link_goes_outside(&url("file:///C:/Windows/System32/calc.exe")));
+        assert!(!simulator_link_goes_outside(&url("ms-settings:privacy")));
+        assert!(!simulator_link_goes_outside(&url("javascript:alert(1)")));
+        assert!(!simulator_link_goes_outside(&url("https://arkadia.invalid/artifact-sent")));
     }
 
     #[test]

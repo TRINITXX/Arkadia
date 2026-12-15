@@ -6,17 +6,23 @@ import {
   Globe,
   RotateCw,
   Scissors,
+  Smartphone,
   TriangleAlert,
   X,
 } from "lucide-react";
 import {
+  SIMULATOR_LABEL,
+  SIMULATOR_URL,
   isChrome,
   isOpenCli,
+  isSimulator,
   opencliText,
   type ArtifactItem,
 } from "@/lib/artifactTabs";
+import { openUrl } from "@/lib/bridge";
 import { useAnyOverlayOpen } from "@/lib/overlays";
 import { useArtifactSnip } from "@/lib/useArtifactSnip";
+import { useSimulatorReady } from "@/lib/useSimulatorReady";
 
 /** Own store file: the main saveState() never rewrites it. */
 const STORE_FILE = "artifact-panel.json";
@@ -103,10 +109,15 @@ export function ArtifactPanel({
   const [width, setWidth] = useState(() => clampWidth(undefined));
   const [settledWidth, setSettledWidth] = useState(width);
   const [error, setError] = useState<string | null>(null);
+  // Bumped by the reload button of the simulator tab: its page starts over.
+  const [simulatorAttempt, setSimulatorAttempt] = useState(0);
+  // Set by that button only: a remount or another panel's attempt is no reload.
+  const simulatorReload = useRef(false);
   const widthRef = useRef(width);
   const bodyRef = useRef<HTMLDivElement>(null);
   const hidden = useAnyOverlayOpen();
   const active = items.find((i) => i.key === activeKey) ?? items[0];
+  const simulator = useSimulatorReady(isSimulator(active), simulatorAttempt);
   const {
     snipping,
     src: snipSrc,
@@ -159,6 +170,37 @@ export function ArtifactPanel({
     const el = bodyRef.current;
     if (!el || !active) return;
     setError(null);
+    if (isSimulator(active)) {
+      // serve-sim's page in an artifact window, never an iframe of this page:
+      // a frame of localhost would reach Arkadia's commands (REVIEW.md
+      // « Contenu distant »). Shown once serve-sim answers.
+      void invoke("chrome_view_hide").catch(() => {});
+      if (simulator !== "ready") {
+        void invoke("artifact_view_hide_all").catch(() => {});
+        return;
+      }
+      // The reload button: the stream starts over.
+      const reload = simulatorReload.current;
+      simulatorReload.current = false;
+      let current = true;
+      invoke("artifact_view_show", {
+        key: active.key,
+        url: SIMULATOR_URL,
+        account: "",
+        bounds: bodyBounds(el),
+        reload,
+        hidden,
+      })
+        .then(() => {
+          if (current && el.isConnected) placeWebview(el);
+        })
+        .catch((e) => {
+          if (current) setError(String(e));
+        });
+      return () => {
+        current = false;
+      };
+    }
     if (isOpenCli(active)) {
       // OpenCLI's window, laid by Rust only in its owner's tab: no launch.
       void invoke("artifact_view_hide_all").catch(() => {});
@@ -213,8 +255,9 @@ export function ArtifactPanel({
       .then(() => placeWebview(el))
       .catch((e) => setError(String(e)));
     // Keyed on the artifact and its nonce only: a title change is no reload.
+    // The simulator also waits on serve-sim and its reload button.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeItemKey, activeNonce]);
+  }, [activeItemKey, activeNonce, simulator, simulatorAttempt]);
 
   // The panel leaves the screen with its tab: the pages hide and stay as
   // they are, for when the tab comes back.
@@ -325,7 +368,11 @@ export function ArtifactPanel({
                 const isActive = item.key === active?.key;
                 const label =
                   item.title?.trim() ||
-                  (isChrome(item) ? "Chrome" : "Artefact");
+                  (isSimulator(item)
+                    ? SIMULATOR_LABEL
+                    : isChrome(item)
+                      ? "Chrome"
+                      : "Artefact");
                 return (
                   <div
                     key={item.key}
@@ -343,8 +390,12 @@ export function ArtifactPanel({
                       className="flex min-w-0 flex-1 items-center gap-1.5 truncate py-1.5 text-left"
                       title={label}
                     >
-                      {isChrome(item) && (
-                        <Globe size={12} className="shrink-0" />
+                      {isSimulator(item) ? (
+                        <Smartphone size={12} className="shrink-0" />
+                      ) : (
+                        isChrome(item) && (
+                          <Globe size={12} className="shrink-0" />
+                        )
                       )}
                       <span className="truncate">{label}</span>
                     </button>
@@ -357,11 +408,13 @@ export function ArtifactPanel({
                           : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
                       }`}
                       title={
-                        isChrome(item)
-                          ? isOpenCli(item)
-                            ? "Retirer du panneau (la fenêtre reste ouverte pour OpenCLI)"
-                            : "Retirer du panneau (la fenêtre reste ouverte pour Claude)"
-                          : "Fermer cet artefact"
+                        isSimulator(item)
+                          ? "Retirer du panneau (le simulateur reste allumé sur le Mac)"
+                          : isChrome(item)
+                            ? isOpenCli(item)
+                              ? "Retirer du panneau (la fenêtre reste ouverte pour OpenCLI)"
+                              : "Retirer du panneau (la fenêtre reste ouverte pour Claude)"
+                            : "Fermer cet artefact"
                       }
                       aria-label={`Fermer ${label}`}
                     >
@@ -372,7 +425,32 @@ export function ArtifactPanel({
               })}
             </div>
           )}
-          {!isChrome(active) && (
+          {isSimulator(active) && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  simulatorReload.current = true;
+                  setSimulatorAttempt((n) => n + 1);
+                }}
+                className={iconButton}
+                title="Recharger"
+                aria-label="Recharger le simulateur"
+              >
+                <RotateCw size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void openUrl(SIMULATOR_URL).catch(() => {})}
+                className={iconButton}
+                title="Ouvrir dans le navigateur"
+                aria-label="Ouvrir le simulateur dans le navigateur"
+              >
+                <ExternalLink size={14} />
+              </button>
+            </>
+          )}
+          {!isChrome(active) && !isSimulator(active) && (
             <>
               <button
                 type="button"
@@ -448,15 +526,23 @@ export function ArtifactPanel({
           ref={bodyRef}
           className="relative flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-zinc-500"
         >
-          {isOpenCli(active)
-            ? opencliText(active?.key ?? "", opencliOwner)
-            : isChrome(active)
-              ? error
-                ? `Impossible d'ouvrir Chrome : ${error}`
-                : "Ouverture de Chrome…"
-              : error
-                ? `Impossible d'afficher l'artefact : ${error}`
-                : "Chargement de l'artefact…"}
+          {isSimulator(active)
+            ? error
+              ? `Impossible d'afficher le simulateur : ${error}`
+              : simulator === "ready"
+                ? "Ouverture du simulateur…"
+                : simulator === "unreachable"
+                  ? "Simulateur injoignable. Vérifiez que le Mac est allumé, puis rechargez."
+                  : "Démarrage du simulateur…"
+            : isOpenCli(active)
+              ? opencliText(active?.key ?? "", opencliOwner)
+              : isChrome(active)
+                ? error
+                  ? `Impossible d'ouvrir Chrome : ${error}`
+                  : "Ouverture de Chrome…"
+                : error
+                  ? `Impossible d'afficher l'artefact : ${error}`
+                  : "Chargement de l'artefact…"}
           {/* The artifact, frozen while a region is traced over it. */}
           {snipSrc && (
             <div

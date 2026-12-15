@@ -9,6 +9,11 @@
  * as closed, and it does not count among the artifacts of a tab. OpenCLI's
  * window (X and Reddit) is one too, a `kind: "opencli"` item: one window for
  * every session, shown in the tab of the session that ran it last.
+ *
+ * The Mac's iOS simulator is a `kind: "simulator"` item: serve-sim's preview
+ * page in a native window like an artifact's (`artifact_view.rs`), but no
+ * claude.ai page: never parked nor counted among the artifacts, and its
+ * window is reported as closed whenever its tab leaves.
  */
 
 /** Oldest artifact of a tab closes beyond this: each one is a live page. */
@@ -25,8 +30,8 @@ export interface ArtifactItem {
   /** Bumped when Claude publishes the link again: the page reloads. */
   nonce: number;
   /** A pane's Chrome window rather than a claude.ai page (no url): Claude
-   *  in Chrome's, or OpenCLI's. */
-  kind?: "chrome" | "opencli";
+   *  in Chrome's, or OpenCLI's. Or the Mac's iOS simulator (serve-sim). */
+  kind?: "chrome" | "opencli" | "simulator";
   /** The pane whose Chrome window this is. */
   paneId?: string;
   /** Said above the window: Claude may browse in another window. */
@@ -39,6 +44,17 @@ export interface ArtifactItem {
 /** A Chrome window, not a page: Claude in Chrome's or OpenCLI's. */
 export function isChrome(item: ArtifactItem | undefined): boolean {
   return item?.kind === "chrome" || item?.kind === "opencli";
+}
+
+/** The Mac's iOS simulator, serve-sim's preview page in a native window. */
+export function isSimulator(item: ArtifactItem | undefined): boolean {
+  return item?.kind === "simulator";
+}
+
+/** A claude.ai page, not a Chrome window nor the simulator: the only items
+ *  parked and evicted by the panel. */
+export function isPage(item: ArtifactItem | undefined): boolean {
+  return !isChrome(item) && !isSimulator(item);
 }
 
 /** OpenCLI's window, in an « X / Reddit » tab. */
@@ -61,8 +77,21 @@ export function opencliText(key: string, owner: string | null): string {
 
 /** Whether the panel holds a claude.ai page, not only a pane's Chrome. */
 export function hasPages(tab: TabArtifacts | undefined): boolean {
-  return (tab?.items ?? []).some((i) => !isChrome(i));
+  return (tab?.items ?? []).some(isPage);
 }
+
+/** Where serve-sim's preview page listens: on the Mac itself, and on the PC
+ *  through an SSH tunnel to the Mac. Never framed by Arkadia's page: shown in
+ *  a window that cannot call commands (`artifact_view.rs`). */
+export const SIMULATOR_URL = "http://localhost:3200";
+
+/** The key of pane `paneId`'s simulator item. */
+export function simulatorKey(paneId: string): string {
+  return `simulator:${paneId}`;
+}
+
+/** Said in the simulator tab when the device's name is not known yet. */
+export const SIMULATOR_LABEL = "iPhone";
 
 /** The key of pane `paneId`'s Chrome item (and native window). */
 export function chromeKey(paneId: string): string {
@@ -140,7 +169,7 @@ export function openArtifact(
     ? bump(parked)
     : owned({ key: newKey(), url, accountId, title: null, nonce: 1 });
   const all = [...(current?.items ?? []), added];
-  const pages = all.filter((i) => !isChrome(i));
+  const pages = all.filter(isPage);
   const evicted = pages.slice(
     0,
     Math.max(0, pages.length - MAX_ARTIFACTS_PER_TAB),
@@ -186,10 +215,11 @@ export function closeArtifact(
       : current.activeKey === key
         ? items[Math.min(index, items.length - 1)].key
         : current.activeKey;
-  if (isChrome(current.items[index])) {
+  if (!isPage(current.items[index])) {
     return {
       state: { ...state, [tabId]: { ...current, items, activeKey } },
-      closed: [],
+      // The simulator's window goes with its tab; Chrome's stays.
+      closed: isSimulator(current.items[index]) ? [key] : [],
     };
   }
   return {
@@ -209,17 +239,21 @@ export function closePanel(
 ): ArtifactChange {
   const current = state[tabId];
   if (!current || !hasPanel(current)) return { state, closed: [] };
-  const pages = current.items.filter((i) => !isChrome(i));
+  const pages = current.items.filter(isPage);
+  const simulators = current.items.filter(isSimulator).map((i) => i.key);
   const onScreen = current.items.find((i) => i.key === current.activeKey);
-  // Chrome on screen: the page parked before stays parked.
-  if (isChrome(onScreen) || pages.length === 0) {
+  // Chrome or the simulator on screen: the page parked before stays parked.
+  if (!isPage(onScreen) || pages.length === 0) {
     return {
       state: { ...state, [tabId]: { ...current, items: [], activeKey: "" } },
-      closed: pages.map((i) => i.key),
+      closed: [...pages.map((i) => i.key), ...simulators],
     };
   }
   const kept = onScreen ?? pages[0];
-  const closed = pages.filter((i) => i !== kept).map((i) => i.key);
+  const closed = [
+    ...pages.filter((i) => i !== kept).map((i) => i.key),
+    ...simulators,
+  ];
   if (current.parked) closed.push(current.parked.key);
   return {
     state: { ...state, [tabId]: { items: [], activeKey: "", parked: kept } },
@@ -233,6 +267,7 @@ export function dropTab(state: ArtifactsByTab, tabId: string): ArtifactChange {
   if (!current) return { state, closed: [] };
   const next = { ...state };
   delete next[tabId];
+  // Every native window but a pane's Chrome.
   const keys = current.items.filter((i) => !isChrome(i)).map((i) => i.key);
   if (current.parked) keys.push(current.parked.key);
   return { state: next, closed: keys };
@@ -343,7 +378,29 @@ export function showOpenCli(
   });
 }
 
-/** What Arkadia learnt of a Chrome item (profile name, note). */
+/** Pane `paneId`'s simulator tab comes forward in tab `tabId`'s panel, added
+ *  as its last tab when the panel did not show it. `device` is the
+ *  simulator's name ("iPhone 17 Pro Max"), the tab's label once known. */
+export function showSimulator(
+  state: ArtifactsByTab,
+  tabId: string,
+  paneId: string,
+  device: string | null,
+): ArtifactsByTab {
+  return showWindow(state, tabId, {
+    key: simulatorKey(paneId),
+    url: SIMULATOR_URL,
+    // The page is served by the Mac: signed in to no Claude account.
+    accountId: "",
+    title: device,
+    nonce: 1,
+    kind: "simulator",
+    paneId,
+    note: null,
+  });
+}
+
+/** What Arkadia learnt of a Chrome or simulator item (profile or device name, note). */
 export function updateChrome(
   state: ArtifactsByTab,
   key: string,

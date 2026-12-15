@@ -9,6 +9,11 @@
 //! other URL opens in the default browser as before. The running Arkadia
 //! watches the inbox and asks the main window to open each artifact in the
 //! tab of its pane.
+//!
+//! The same folder carries the iPhone tab's requests: the `simulator-panel`
+//! Claude Code hook (`~/.claude/hooks/simulator-panel.mjs`) drops
+//! `{"paneId", "simulator": true, "device"}` before a command that drives the
+//! Mac's iOS simulator, and the pane's tab shows the simulator (serve-sim).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -27,6 +32,48 @@ const PANE_VAR: &str = "ARKADIA_PANE_ID";
 struct OpenRequest {
     pane_id: String,
     url: String,
+}
+
+/// The pane whose Claude uses the Mac's iOS simulator: its tab shows the
+/// iPhone tab of the panel. `simulator` only tells this request from an
+/// artifact's (the file has no `url`).
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SimulatorRequest {
+    pane_id: String,
+    simulator: bool,
+    /// The device's name ("iPhone 17 Pro Max"), the tab's label.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+enum InboxRequest {
+    Open(OpenRequest),
+    Simulator(SimulatorRequest),
+}
+
+impl InboxRequest {
+    fn pane_id(&self) -> &str {
+        match self {
+            InboxRequest::Open(r) => &r.pane_id,
+            InboxRequest::Simulator(r) => &r.pane_id,
+        }
+    }
+}
+
+/// A device name is shown in a tab: a short line of plain text, or nothing.
+fn clean_device(device: Option<String>) -> Option<String> {
+    device
+        .map(|d| {
+            d.chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|d| !d.is_empty())
 }
 
 fn inbox_dir() -> PathBuf {
@@ -171,8 +218,14 @@ pub fn run_watcher(app: AppHandle) -> notify::Result<()> {
             Ok(Ok(event)) => {
                 if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
                     for path in event.paths {
-                        if let Some(request) = take_request(&path, owns) {
-                            let _ = app.emit_to("main", "artifact-open-request", request);
+                        match take_request(&path, owns) {
+                            Some(InboxRequest::Open(request)) => {
+                                let _ = app.emit_to("main", "artifact-open-request", request);
+                            }
+                            Some(InboxRequest::Simulator(request)) => {
+                                let _ = app.emit_to("main", "simulator-request", request);
+                            }
+                            None => {}
                         }
                     }
                 }
@@ -186,22 +239,31 @@ pub fn run_watcher(app: AppHandle) -> notify::Result<()> {
 
 /// Takes one request file if its pane is ours (`owns`), else leaves it to
 /// the Arkadia that runs that pane. A malformed request, or anything but a
-/// claude.ai artifact, is removed and refused, whoever dropped it. A file
-/// that cannot be read yet stays for a later event or the startup cleanup.
-fn take_request(path: &Path, owns: impl Fn(&str) -> bool) -> Option<OpenRequest> {
+/// claude.ai artifact or a simulator request, is removed and refused, whoever
+/// dropped it. A file that cannot be read yet stays for a later event or the
+/// startup cleanup.
+fn take_request(path: &Path, owns: impl Fn(&str) -> bool) -> Option<InboxRequest> {
     if path.extension().and_then(|s| s.to_str()) != Some("json") {
         return None;
     }
     let raw = std::fs::read_to_string(path).ok()?;
-    let parsed = serde_json::from_str::<OpenRequest>(raw.trim_start_matches('\u{feff}'))
-        .ok()
-        .filter(|r| {
-            Url::parse(&r.url)
-                .map(|u| crate::artifact_view::is_artifact_url(&u))
-                .unwrap_or(false)
-        });
+    let raw = raw.trim_start_matches('\u{feff}');
+    let parsed = match serde_json::from_str::<SimulatorRequest>(raw) {
+        Ok(r) if r.simulator => Some(InboxRequest::Simulator(SimulatorRequest {
+            device: clean_device(r.device),
+            ..r
+        })),
+        _ => serde_json::from_str::<OpenRequest>(raw)
+            .ok()
+            .filter(|r| {
+                Url::parse(&r.url)
+                    .map(|u| crate::artifact_view::is_artifact_url(&u))
+                    .unwrap_or(false)
+            })
+            .map(InboxRequest::Open),
+    };
     match parsed {
-        Some(request) if !owns(&request.pane_id) => None,
+        Some(request) if !owns(request.pane_id()) => None,
         parsed => {
             let _ = std::fs::remove_file(path);
             parsed
@@ -250,20 +312,52 @@ mod tests {
         drop_in_inbox(&dir, "pane-1", "https://evil.example/x").unwrap();
         drop_in_inbox(&dir, "other-instance-pane", "https://claude.ai/artifact/def").unwrap();
         let ours = |pane: &str| pane == "pane-1";
-        let taken: Vec<OpenRequest> = std::fs::read_dir(&dir)
+        let taken: Vec<InboxRequest> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
             .filter_map(|e| take_request(&e.path(), ours))
             .collect();
         assert_eq!(
             taken,
-            vec![OpenRequest {
+            vec![InboxRequest::Open(OpenRequest {
                 pane_id: "pane-1".into(),
                 url: "https://claude.ai/artifact/abc".into()
-            }]
+            })]
         );
         // Only the other instance's request is left, for it to take.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simulator_request_goes_to_its_pane_with_a_clean_device_name() {
+        let dir = std::env::temp_dir().join(format!("arkadia-sim-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).unwrap();
+        write(
+            "a.json",
+            r#"{"paneId":"pane-1","simulator":true,"device":"  iPhone 17 Pro Max\u0007 "}"#,
+        );
+        write("b.json", r#"{"paneId":"other-instance-pane","simulator":true}"#);
+        // A flag that is not set is no simulator request, and no artifact.
+        write("c.json", r#"{"paneId":"pane-1","simulator":false}"#);
+        let ours = |pane: &str| pane == "pane-1";
+        let take = |name: &str| take_request(&dir.join(name), ours);
+        assert_eq!(
+            take("a.json"),
+            Some(InboxRequest::Simulator(SimulatorRequest {
+                pane_id: "pane-1".into(),
+                simulator: true,
+                device: Some("iPhone 17 Pro Max".into()),
+            }))
+        );
+        // Another instance's pane: left for it.
+        assert_eq!(take("b.json"), None);
+        assert!(dir.join("b.json").exists());
+        assert_eq!(take("c.json"), None);
+        assert!(!dir.join("c.json").exists());
+        assert_eq!(clean_device(Some("   ".into())), None);
+        assert_eq!(clean_device(Some("x".repeat(100))).map(|d| d.len()), Some(64));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

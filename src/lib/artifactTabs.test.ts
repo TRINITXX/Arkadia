@@ -14,6 +14,8 @@ import {
   setArtifactTitle,
   showChrome,
   showOpenCli,
+  showSimulator,
+  SIMULATOR_URL,
   updateChrome,
   type ArtifactsByTab,
 } from "@/lib/artifactTabs";
@@ -463,6 +465,102 @@ describe("artifact tabs", () => {
       expect(opencliText("opencli:p1", "opencli:p1")).not.toBe(
         "Fenêtre utilisée par une autre session",
       );
+    });
+  });
+
+  describe("a pane's simulator tab", () => {
+    const url = "https://claude.ai/artifact/a";
+    const withPage = () => openArtifact({}, "t1", url, "main", keys(), "click");
+
+    it("comes forward, once, beside the other tabs, named after the device", () => {
+      const a = showSimulator(
+        showChrome({}, "t1", "p1", "main"),
+        "t1",
+        "p1",
+        "iPhone 17 Pro Max",
+      );
+      const b = showSimulator(
+        selectArtifact(a, "t1", "chrome:p1"),
+        "t1",
+        "p1",
+        "iPhone 17 Pro Max",
+      );
+      expect(b.t1.items.map((i) => i.key)).toEqual([
+        "chrome:p1",
+        "simulator:p1",
+      ]);
+      expect(b.t1.activeKey).toBe("simulator:p1");
+      expect(b.t1.items[1]).toMatchObject({
+        kind: "simulator",
+        url: SIMULATOR_URL,
+        title: "iPhone 17 Pro Max",
+      });
+      expect(hasPanel(showSimulator({}, "t2", "p2", null).t2)).toBe(true);
+    });
+
+    it("is no page: no ring in the sidebar", () => {
+      expect(hasPages(showSimulator({}, "t1", "p1", null).t1)).toBe(false);
+      expect(
+        hasPages(showSimulator(withPage().state, "t1", "p1", null).t1),
+      ).toBe(true);
+    });
+
+    it("closes its own window, never parks, when its tab closes", () => {
+      const shown = showSimulator(withPage().state, "t1", "p1", null);
+      const tabClosed = closeArtifact(shown, "t1", "simulator:p1");
+      expect(tabClosed.closed).toEqual(["simulator:p1"]);
+      expect(tabClosed.state.t1.parked).toBeUndefined();
+      expect(tabClosed.state.t1.items.map((i) => i.key)).toEqual(["k1"]);
+      expect(tabClosed.state.t1.activeKey).toBe("k1");
+      const gone = closeArtifactByKey(
+        showSimulator({}, "t1", "p1", null),
+        "simulator:p1",
+      );
+      expect(hasPanel(gone.state.t1)).toBe(false);
+      expect(gone.closed).toEqual(["simulator:p1"]);
+    });
+
+    it("closes its window with the panel or the Arkadia tab", () => {
+      const shown = showSimulator(withPage().state, "t1", "p1", null);
+      const panelClosed = closePanel(shown, "t1");
+      expect(panelClosed.closed).toEqual(["k1", "simulator:p1"]);
+      expect(panelClosed.state.t1.parked).toBeUndefined();
+      expect(dropTab(shown, "t1").closed).toEqual(["k1", "simulator:p1"]);
+      // A page on screen stays parked; the simulator's window still closes.
+      const pageOnScreen = closePanel(selectArtifact(shown, "t1", "k1"), "t1");
+      expect(pageOnScreen.closed).toEqual(["simulator:p1"]);
+      expect(pageOnScreen.state.t1.parked?.key).toBe("k1");
+    });
+
+    it("leaves the artifact limit to the pages", () => {
+      const next = keys();
+      let state = showSimulator({}, "t1", "p1", null);
+      for (let i = 0; i < MAX_ARTIFACTS_PER_TAB + 1; i++) {
+        state = openArtifact(
+          state,
+          "t1",
+          `${url}${i}`,
+          "main",
+          next,
+          "click",
+        ).state;
+      }
+      const items = state.t1.items;
+      expect(items.some((i) => i.key === "simulator:p1")).toBe(true);
+      expect(items.filter((i) => i.kind !== "simulator")).toHaveLength(
+        MAX_ARTIFACTS_PER_TAB,
+      );
+    });
+
+    it("takes the device name Arkadia learns later", () => {
+      const shown = showSimulator({}, "t1", "p1", null);
+      const named = updateChrome(shown, "simulator:p1", {
+        title: "iPhone 17 Pro Max",
+      });
+      expect(named.t1.items[0].title).toBe("iPhone 17 Pro Max");
+      expect(
+        updateChrome(named, "simulator:p1", { title: "iPhone 17 Pro Max" }),
+      ).toBe(named);
     });
   });
 });

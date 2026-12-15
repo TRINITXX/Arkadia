@@ -146,6 +146,7 @@ import { subscribeStable } from "@/lib/tauriEvents";
 import { useReclaimSize } from "@/lib/useReclaimSize";
 import { setChromePane, setChromeToggler } from "@/lib/chromePanes";
 import { useOpenCliPanel } from "@/lib/useOpenCliPanel";
+import { useSimulatorPanel } from "@/lib/useSimulatorPanel";
 import {
   dropFrame,
   getFrame,
@@ -1045,6 +1046,8 @@ export function App() {
     changeArtifacts,
     onOpenCliError,
   );
+  // The Mac's iOS simulator in an « iPhone » tab of the panel.
+  useSimulatorPanel(tabs, loaded, artifactTabsRef, changeArtifacts);
   useEffect(() => {
     setArtifactOpener(openArtifactFor);
     return () => setArtifactOpener(null);

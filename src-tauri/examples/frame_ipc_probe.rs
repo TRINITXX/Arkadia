@@ -24,6 +24,15 @@
 //!
 //! `prepared.html`: the probe page through the chat's `visualDocument`
 //! (bootstrap, CSP, guard), as the chat posts it into the shell.
+//!
+//! `PROBE_FRAME_URL=http://localhost:<port>/`: also frames a local server's
+//! copies of the probe page (`open.html`, `sandboxed.html`, `__LABEL__`
+//! replaced), bare and with `PROBE_SANDBOX` (`allow-scripts allow-same-origin`
+//! by default), as a tab of the panel would frame serve-sim. 15/12/2026: both
+//! printed `HIT` (an http frame's invoke runs under `main`'s label, so
+//! `artifact_view::guard` lets it through), the bare one navigated `main`
+//! away, and only a sandbox without `allow-same-origin` (origin `null`) was
+//! refused. Hence the simulator in an artifact window (`artifact_view.rs`).
 
 #[cfg(windows)]
 #[tauri::command]
@@ -70,6 +79,19 @@ const b = document.createElement("iframe");
 b.setAttribute("sandbox", "allow-scripts");
 b.src = "http://arkvisual.localhost/";
 document.body.appendChild(b);
+// `PROBE_FRAME_URL`: a local http server holding `open.html` and
+// `sandboxed.html` (this page, labelled), framed as a tab of the panel would
+// frame serve-sim: bare, then sandboxed (`PROBE_SANDBOX`).
+const FRAME_URL = __FRAME_URL__;
+if (FRAME_URL) {
+  const c = document.createElement("iframe");
+  c.src = FRAME_URL + "open.html";
+  document.body.appendChild(c);
+  const d = document.createElement("iframe");
+  d.setAttribute("sandbox", __FRAME_SANDBOX__);
+  d.src = FRAME_URL + "sandboxed.html";
+  document.body.appendChild(d);
+}
 window.__TAURI_INTERNALS__.invoke("probe_hit", { via: "main-frame-control" });
 setTimeout(() => {
   window.__TAURI_INTERNALS__.invoke("probe_report", { text: JSON.stringify(results) });
@@ -100,7 +122,27 @@ setTimeout(() => {
         "webview args: {}",
         std::env::var("PROBE_ARGS").unwrap_or_else(|_| "wry defaults".into())
     );
+    let frame_url = std::env::var("PROBE_FRAME_URL").ok();
+    let frame_sandbox =
+        std::env::var("PROBE_SANDBOX").unwrap_or_else(|_| "allow-scripts allow-same-origin".into());
+    // The probe server's origin let into `frame-src`, as a framed tab would need.
+    let app_csp = match &frame_url {
+        Some(url) => {
+            let origin = Url::parse(url)
+                .expect("frame url")
+                .origin()
+                .ascii_serialization();
+            println!("framed: {url} (sandbox \"{frame_sandbox}\")");
+            app_csp.replace("frame-src ", &format!("frame-src {origin} "))
+        }
+        None => app_csp,
+    };
     let main_js = MAIN_JS
+        .replace("__FRAME_URL__", &serde_json::to_string(&frame_url).unwrap())
+        .replace(
+            "__FRAME_SANDBOX__",
+            &serde_json::to_string(&frame_sandbox).unwrap(),
+        )
         .replace("__PAGE__", &serde_json::to_string(PROBE_PAGE).unwrap())
         .replace("__SHELL_DOC__", &serde_json::to_string(&shell_doc).unwrap());
 
