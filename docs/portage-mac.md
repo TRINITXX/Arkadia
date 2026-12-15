@@ -53,10 +53,10 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 2. Page du client : cale `__TAURI_INTERNALS__`, barre latérale tirée de pc1, vue chat.
 3. Terminaux, boutons de la barre, ouvrir et fermer un onglet.
 4. Notifications et bascule avec l'iPhone (déplacé le 15/12 avec la coquille macOS, étape 8). À trier : une action du Mac qui porte un volet (`runButton`, `promptButton`) le marque piloté par le téléphone (`FOLLOW.phone_action`, `server.rs`).
-5. Sessions récentes, rappels, comptes et quota.
-6. Fichiers envoyés à pc1, images et vidéos.
-7. Artefacts ouverts sur le Mac.
-8. Coquille macOS (Touch ID, notifications, Dock, Cmd), compilée sur le Mac par SSH.
+5. Sessions récentes, rappels, comptes et quota. Fait (15/12).
+6. Fichiers envoyés à pc1, images et vidéos. Fait (15/12).
+7. Artefacts ouverts sur le Mac. Fait (15/12), avec l’onglet iPhone.
+8. Coquille macOS (Touch ID, notifications, Dock, Cmd), compilée sur le Mac par SSH. Fait en partie (15/12) : coquille, Touch ID, notifications, badge du Dock, présence. Pas encore : dictée et Chrome.
 9. Chrome du Mac : interrupteur, profils.
 10. Atelier iPhone : SSH, Xcode, compilations locales.
 11. Secours : Claude Code et projets sur le Mac.
