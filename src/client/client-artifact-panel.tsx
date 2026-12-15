@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { ExternalLink, RotateCw, X } from "lucide-react";
 import { ArtifactTabRow } from "@/components/artifact-tab-row";
+import { ClientMacChromeView } from "@/client/client-mac-chrome-view";
 import { ClientSimulatorFrame } from "@/client/client-simulator-frame";
+import { inMacShell, type MacShellTarget } from "@/client/macShell";
 import type { ClientArtifactsApi } from "@/client/useClientArtifacts";
 import { usePanelWidth } from "@/client/usePanelWidth";
 import { SIMULATOR_URL, simulatorUrl } from "@/lib/artifactTabs";
@@ -39,6 +41,12 @@ export function ClientArtifactPanel({
     ? active
     : items.find((i) => i.kind === "simulator");
   const simulatorUdid = simulator?.udid;
+  // Claude's Chrome on the Mac, live; outside the shell (Safari) its tab
+  // only says so.
+  const macChromeDevice =
+    active?.kind === "chrome" && inMacShell(window as unknown as MacShellTarget)
+      ? active.macDevice
+      : undefined;
 
   return (
     <div style={{ width }} className="flex shrink-0 bg-zinc-950">
@@ -122,11 +130,20 @@ export function ClientArtifactPanel({
               </button>
             </>
           )}
-          {active?.kind === "chrome" && (
+          {macChromeDevice && active && (
+            <div className="absolute inset-0">
+              <ClientMacChromeView
+                key={active.key}
+                viewKey={active.key}
+                deviceId={macChromeDevice}
+              />
+            </div>
+          )}
+          {active?.kind === "chrome" && !macChromeDevice && (
             <p>
-              {
-                "Chrome tourne sur pc1 : sa fenêtre ne s'affiche pas sur le Mac."
-              }
+              {active.macDevice
+                ? "Claude navigue dans le Chrome du Mac."
+                : "Chrome tourne sur pc1 : sa fenêtre ne s'affiche pas sur le Mac."}
             </p>
           )}
           {active?.kind === "opencli" && (

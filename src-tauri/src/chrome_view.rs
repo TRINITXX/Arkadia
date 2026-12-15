@@ -467,9 +467,31 @@ pub struct Prepared {
     target: Target,
     /// The browser the account's pairing is wanted on (the Mac's while
     /// Alexis is in front of it, else its pc1 profile's), when known: the
-    /// chat server switches a chat to it when it may (9b).
+    /// chat server switches a chat to it when it may (9b). Whatever the
+    /// target: on the Mac too it may be pc1's (a terminal engaged there
+    /// once Alexis left, a pairing written late).
     #[serde(skip_serializing_if = "Option::is_none")]
     device_id: Option<String>,
+    /// On the Mac only, the account's Mac browser (`Routed::mac`), when
+    /// known: the panel's Chrome tab is marked with it (lot 9d). The chat
+    /// server never reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mac_device_id: Option<String>,
+}
+
+impl Prepared {
+    /// A request answered on the Mac's Chrome: no pc1 window, `steered`
+    /// keeps the page's « elsewhere » note away.
+    fn on_mac(profile: String, routed: Option<&crate::chrome_pairing::Routed>) -> Prepared {
+        Prepared {
+            profile,
+            steered: true,
+            profile_started: false,
+            target: Target::Mac,
+            device_id: routed.and_then(|r| r.wanted.clone()),
+            mac_device_id: routed.and_then(|r| r.mac.clone()),
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -1278,21 +1300,16 @@ fn prepare_outside(
     let routed = crate::chrome_pairing::account_of_email(email)
         .map(|account| crate::chrome_pairing::reconcile_for_request(&account));
     let held = routed.as_ref().map_or(Target::Pc1, |r| r.target);
-    let wanted = routed.and_then(|r| r.wanted);
     if !crate::chrome_pairing::runs_pc1_window(engaged, held) {
         log(&format!(
             "request {} outside Arkadia: on the Mac's Chrome, no anchor",
             short(id)
         ));
         // The profile set: the hook exits, opening nothing.
-        return Ok(Prepared {
-            profile: crate::chrome_profile::profile_dir_for_email(email)
-                .unwrap_or_else(|| email.to_owned()),
-            steered: true,
-            profile_started: false,
-            target: Target::Mac,
-            device_id: wanted,
-        });
+        return Ok(Prepared::on_mac(
+            crate::chrome_profile::profile_dir_for_email(email).unwrap_or_else(|| email.to_owned()),
+            routed.as_ref(),
+        ));
     }
     let dir = crate::chrome_profile::profile_dir_for_email(email)
         .ok_or_else(|| "no Chrome profile paired with this account".to_string())?;
@@ -1321,7 +1338,8 @@ fn prepare_outside(
         steered,
         profile_started,
         target: Target::Pc1,
-        device_id: wanted,
+        device_id: routed.and_then(|r| r.wanted),
+        mac_device_id: None,
     })
 }
 
@@ -1724,6 +1742,7 @@ pub async fn chrome_view_show(
             profile_started,
             target: Target::Pc1,
             device_id: None,
+            mac_device_id: None,
         })
     })
     .await
@@ -1750,14 +1769,7 @@ pub async fn chrome_view_prepare(
         // The account's pairing first.
         let routed = crate::chrome_pairing::reconcile_for_request(&account);
         if !crate::chrome_pairing::runs_pc1_window(engaged.as_deref(), routed.target) {
-            // `steered` keeps the page's « elsewhere » note away.
-            return Ok(Prepared {
-                profile: profile_label(&account),
-                steered: true,
-                profile_started: false,
-                target: Target::Mac,
-                device_id: routed.wanted,
-            });
+            return Ok(Prepared::on_mac(profile_label(&account), Some(&routed)));
         }
         let state = worker.state::<ChromeView>();
         // A window to launch: the hook waits for it (`write_wait`).
@@ -1777,6 +1789,7 @@ pub async fn chrome_view_prepare(
             profile_started,
             target: Target::Pc1,
             device_id: routed.wanted,
+            mac_device_id: None,
         })
     })
     .await
@@ -4595,6 +4608,34 @@ mod tests {
         assert_eq!(profile_dir_of_app_id("Chrome.UserData.GuestProfile"), None);
         assert_eq!(profile_dir_of_app_id("Chrome.UserData.Profile"), None);
         assert_eq!(profile_dir_of_app_id("Msedge"), None);
+    }
+
+    #[test]
+    fn a_request_on_the_mac_keeps_wanted_and_names_the_mac_apart() {
+        const MAC: &str = "43992401-827e-44a5-86b9-b79253c0cc09";
+        const PC1: &str = "0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+        // A terminal engaged on the Mac once Alexis left it: wanted is pc1's,
+        // the chat server must not switch a chat to the Mac.
+        let routed = crate::chrome_pairing::Routed {
+            target: Target::Pc1,
+            wanted: Some(PC1.into()),
+            mac: Some(MAC.into()),
+        };
+        let told = serde_json::to_value(Prepared::on_mac("Profil".into(), Some(&routed))).unwrap();
+        assert_eq!(told["target"], "mac");
+        assert_eq!(told["deviceId"], PC1);
+        assert_eq!(told["macDeviceId"], MAC);
+        // No account, or no Mac browser known: neither is made up.
+        let unknown = crate::chrome_pairing::Routed {
+            mac: None,
+            wanted: None,
+            ..routed
+        };
+        let told = serde_json::to_value(Prepared::on_mac("Profil".into(), Some(&unknown))).unwrap();
+        assert!(told.get("deviceId").is_none());
+        assert!(told.get("macDeviceId").is_none());
+        let told = serde_json::to_value(Prepared::on_mac("Profil".into(), None)).unwrap();
+        assert!(told.get("macDeviceId").is_none());
     }
 
     #[test]

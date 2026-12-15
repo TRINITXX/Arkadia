@@ -238,8 +238,14 @@ export type ChatEvent =
       text: string;
     }
   /** The machine whose Chrome the chat's session browses in, on change
-   *  (`followChromeDevice`); a replay sends the latest alone. */
-  | { type: "chrome_browser"; chatId: string; where: "mac" | "pc1" }
+   *  (`followChromeDevice`); a replay sends the latest alone. On the Mac,
+   *  `deviceId` is its browser's id (the chat's Chrome tab, lot 9d). */
+  | {
+      type: "chrome_browser";
+      chatId: string;
+      where: "mac" | "pc1";
+      deviceId?: string;
+    }
   | { type: "closed"; chatId: string; error?: string }
   | { type: "error"; chatId?: string; message: string }
   /** From Rust: the server process of an account ended. */

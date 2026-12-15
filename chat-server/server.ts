@@ -87,8 +87,9 @@ import {
   chromeBrowsersOf,
   CHROME_CONTROL_MS,
   CHROME_HOOK_BUDGET_MS,
+  chromeFound,
+  chromeToTell,
   chromeWhere,
-  chromeWhereToSend,
   controlFits,
   inboxPaired,
   livePid,
@@ -97,6 +98,8 @@ import {
   recentChromeCall,
   type ChromeAnswer,
   type ChromeBrowser,
+  type ChromeFound,
+  type ChromeTold,
   type ChromeWhere,
 } from "./chromePanel.ts";
 import {
@@ -558,9 +561,10 @@ async function sessionChrome(
  * used in the last 2 min (`browserToSelect`, against the hook's start
  * `startedAt`). Never throws. `selectChromeBrowser` also rewrites the
  * account's pairing, to the value Arkadia keeps there anyway.
- * Returns where the session browses then, for the chat's chip: null when
- * Claude Code could not say (controls missing, failed or late, no browser
- * the session's yet, a switch that never answered).
+ * Returns the browser the session browses in then, for the chat's chip
+ * and its Chrome tab: null when Claude Code could not say (controls
+ * missing, failed or late, no browser the session's yet, a switch that
+ * never answered).
  */
 async function followChromeDevice(
   q: Query | null,
@@ -569,12 +573,12 @@ async function followChromeDevice(
   lastCallAt: number | undefined,
   startedAt: number,
   deadline: number,
-): Promise<ChromeWhere | null> {
+): Promise<ChromeFound | null> {
   const controls = chromeControls(q);
   const browsers = await chromeBrowsersNow(controls, deadline);
   if (!controls || !browsers) return null;
   const device = browserToSelect(deviceId, browsers, lastCallAt, startedAt);
-  if (!device) return chromeWhere(browsers, null);
+  if (!device) return chromeFound(browsers, null);
   try {
     const selected = await withinChromeControl(
       () => controls.select(device),
@@ -584,12 +588,12 @@ async function followChromeDevice(
     if (selected === null) return null;
   } catch {
     // Refused (the browser left meanwhile): the call goes on where it was.
-    return chromeWhere(browsers, null);
+    return chromeFound(browsers, null);
   }
   console.error(
     `[chrome] ${chatId.slice(0, 8)} switched to ${device.slice(0, 8)}`,
   );
-  return chromeWhere(browsers, device);
+  return chromeFound(browsers, device);
 }
 delete process.env.ARKADIA_CHAT_ACCOUNT;
 
@@ -820,10 +824,12 @@ export type ServerEvent =
   /**
    * The machine whose Chrome the chat's session browses in, sent when it
    * changes: its chip says « Chrome du Mac » from it, never from Arkadia's
-   * wish (`followChromeDevice`). Kept out of the log: a replay sends the
-   * latest alone, after the log, so an older one never wins.
+   * wish (`followChromeDevice`). On the Mac, `deviceId` is its browser's
+   * id: the chat's Chrome tab is marked with it (lot 9d). Kept out of the
+   * log: a replay sends the latest alone, after the log, so an older one
+   * never wins.
    */
-  | { type: "chrome_browser"; chatId: string; where: ChromeWhere }
+  | { type: "chrome_browser"; chatId: string; where: ChromeWhere; deviceId?: string }
   | { type: "closed"; chatId: string; error?: string }
   | { type: "error"; chatId?: string; message: string };
 
@@ -1032,7 +1038,7 @@ class Chat {
   /** When its last Claude in Chrome call began (`followChromeDevice`). */
   private chromeCallAt: number | undefined;
   /** Where its session browses, as last told the page (`chrome_browser`). */
-  private chromeTold: ChromeWhere | undefined;
+  private chromeTold: ChromeTold | undefined;
   /**
    * Whether its session browses on the Mac, as its last call answered by
    * Arkadia found (`followChromeDevice`). Unknown counts as pc1, where it
@@ -1363,7 +1369,7 @@ class Chat {
                     ? asked.answer.target
                     : undefined;
                   if (!asked || !target) return {};
-                  const where = await followChromeDevice(
+                  const found = await followChromeDevice(
                     this.query,
                     this.chatId,
                     asked.answer.deviceId,
@@ -1371,8 +1377,9 @@ class Chat {
                     startedAt,
                     deadline,
                   );
+                  const where = found?.where ?? null;
                   this.chromeOnMac = where === "mac";
-                  this.tellChromeWhere(where);
+                  this.tellChromeWhere(found);
                   // Sent to the Mac but staying on pc1, or nowhere known:
                   // Arkadia prepared no window here, Claude's tabs would
                   // land outside the pane. Asked again for pc1's, at once.
@@ -1779,12 +1786,12 @@ class Chat {
     return Promise.all([...this.bangs.values()].map((run) => run.stop())).then(() => {});
   }
 
-  /** Tells the page where the session browses, when that changed (`chromeWhereToSend`). */
-  private tellChromeWhere(where: ChromeWhere | null): void {
-    const told = chromeWhereToSend(where, this.chromeTold);
+  /** Tells the page where the session browses, when that changed (`chromeToTell`). */
+  private tellChromeWhere(found: ChromeFound | null): void {
+    const told = chromeToTell(found, this.chromeTold);
     if (!told || this.silent) return;
     this.chromeTold = told;
-    emit({ type: "chrome_browser", chatId: this.chatId, where: told });
+    emit({ type: "chrome_browser", chatId: this.chatId, ...told });
   }
 
   /** Sends an event to the page and keeps it for a later reattach. */
@@ -1816,7 +1823,7 @@ class Chat {
       emit({
         type: "chrome_browser",
         chatId: this.chatId,
-        where: this.chromeTold,
+        ...this.chromeTold,
       });
     }
     emit({ type: "replayed", chatId: this.chatId });

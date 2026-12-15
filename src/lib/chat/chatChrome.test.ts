@@ -10,6 +10,8 @@ import {
   callShowsTab,
   chromeBrowsersOf,
   CHROME_SWITCH_IDLE_MS,
+  chromeFound,
+  chromeToTell,
   chromeWhere,
   chromeWhereToSend,
   controlFits,
@@ -214,6 +216,50 @@ describe("chromeWhereToSend", () => {
   it("always tells a chat never told yet, unknown as pc1: a relaunch leaves no stale « Chrome du Mac »", () => {
     expect(chromeWhereToSend(null, undefined)).toBe("pc1");
     expect(chromeWhereToSend("pc1", undefined)).toBe("pc1");
+  });
+});
+
+describe("chromeFound", () => {
+  const MAC = "43992401-827e-44a5-86b9-b79253c0cc09";
+  const browsers = [
+    { device_id: "pc1", os_platform: "Windows", current: true },
+    { device_id: MAC, os_platform: "macOS", current: false },
+  ];
+
+  it("names the session's browser with its id, its machine as chromeWhere", () => {
+    expect(chromeFound(browsers, null)).toEqual({
+      where: "pc1",
+      deviceId: "pc1",
+    });
+    expect(chromeFound(browsers, MAC)).toEqual({ where: "mac", deviceId: MAC });
+    expect(chromeFound(browsers, "gone")).toBeNull();
+  });
+});
+
+describe("chromeToTell", () => {
+  const MAC = "43992401-827e-44a5-86b9-b79253c0cc09";
+  const OTHER_MAC = "5b0c5d1e-1111-4a2b-9c3d-0123456789ab";
+  const onMac = { where: "mac" as const, deviceId: MAC };
+  const onPc1 = { where: "pc1" as const, deviceId: "pc1-id" };
+
+  it("tells the Mac with its browser's id, pc1 without any", () => {
+    expect(chromeToTell(onMac, undefined)).toEqual(onMac);
+    expect(chromeToTell(onMac, { where: "pc1" })).toEqual(onMac);
+    expect(chromeToTell(onPc1, onMac)).toEqual({ where: "pc1" });
+    expect(chromeToTell(null, undefined)).toEqual({ where: "pc1" });
+  });
+
+  it("tells another browser of the Mac, the machine unchanged", () => {
+    expect(chromeToTell({ where: "mac", deviceId: OTHER_MAC }, onMac)).toEqual({
+      where: "mac",
+      deviceId: OTHER_MAC,
+    });
+  });
+
+  it("tells nothing when nothing changed, or nothing is known", () => {
+    expect(chromeToTell(onMac, onMac)).toBeNull();
+    expect(chromeToTell(onPc1, { where: "pc1" })).toBeNull();
+    expect(chromeToTell(null, onMac)).toBeNull();
   });
 });
 

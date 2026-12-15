@@ -37,9 +37,20 @@ pc1 décide, pour chaque compte Claude, si Claude in Chrome pilote le Chrome de 
 - La page n'envoie ni chemin, ni argument, ni commande : l'appli choisit le dossier, et les options de Chrome sont fixes.
 - Lecture réelle, sans lancer Chrome : `cargo test real_mac_profile_ids -- --ignored --nocapture`.
 
+## Chrome de Claude en direct (`chrome_view.rs`, `cdp.rs`)
+
+L'onglet « Chrome » du panneau de la page montre un onglet du Chrome de Claude : image en direct, onglets et adresse dessinés par la page, clics, molette et clavier renvoyés. L'appli le pilote par CDP sur `127.0.0.1:9333` seulement (adresse d'une cible refusée si elle nomme un autre hôte ou port).
+
+- `mac_chrome_view_open { viewId, deviceId, width, height, onEvent }` : le profil est retrouvé par le `bridgeDeviceId` du service worker de l'extension, puis l'onglet actif de sa dernière fenêtre normale (dernière à avoir eu le focus, sinon la plus récente). Sa fenêtre prend `width` × (`height` + les barres de Chrome), sans focus. 4 vues au plus, ouvertures en cours comprises ; un même `viewId` remplace la vue précédente, même en cours d'ouverture.
+- `onEvent` est un `Channel` de Tauri : `frame` (JPEG en base64, taille CSS de la page), `tabs` (onglets de la fenêtre, à l'ouverture puis relus chaque seconde, envoyés s'ils changent), `gone` (raison en français : Chrome arrêté, profil absent, aucune fenêtre, fenêtre fermée). L'onglet montré suit l'onglet actif de sa fenêtre : un onglet fermé laisse place au suivant.
+- `mac_chrome_view_resize`, `_select`, `_close_tab` (onglet de la dernière liste envoyée), `_navigate` (http(s) seulement ; un domaine reçoit `https://`, tout autre texte devient une recherche Google), `_history` (`back`, `forward`, `reload`), `_input` (souris, molette, touche, texte, bornes vérifiées), `_close`.
+- Rien ne met Chrome devant (onglets et fenêtres par les API `chrome.*` du service worker, la page se croit au premier plan par `Emulation.setFocusEmulationEnabled`), sauf `mac_chrome_view_show_window` : la fenêtre prend le focus et Arkadia cède le premier plan au Chrome de Claude.
+- Un rechargement de la page de pc1 ou la fermeture de l'appli arrête toutes les vues. `_close`, un rechargement ou la fermeture arrêtent aussi une vue en cours d'ouverture, qui ne prend jamais sa place (image arrêtée, connexions fermées).
+- Essai réel, dans une fenêtre créée sans focus puis fermée (Chrome de Claude lancé sans fenêtre s'il ne tourne pas) : `cargo test real_chrome_view -- --ignored --nocapture`.
+
 ## Ce que les pages peuvent atteindre
 
-- Les commandes `mac_notify`, `mac_set_badge`, `mac_voice_*` (dictée) et `mac_chrome_*` (Chrome de Claude), ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
+- Les commandes `mac_notify`, `mac_set_badge`, `mac_voice_*` (dictée), `mac_chrome_*` et `mac_chrome_view_*` (Chrome de Claude), ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
 - `build.rs` déclare un manifeste applicatif : sans lui, Tauri laisserait toute page appeler les commandes de l'appli, quelle que soit son origine. Chaque commande revérifie la fenêtre et l'origine (`notify::guard`).
 - La page de départ (`ui/`, `tauri://localhost`) et toute autre page n'atteignent rien. Vérifié le 15/12/2026 avec une compilation de débogage : l'appel depuis `ui/` est refusé, celui de la page de pc1 passe.
 - La cale de `src/client/tauriShim.ts` envoie tout le reste à pc1.

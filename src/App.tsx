@@ -73,10 +73,13 @@ import {
   shownArtifact,
   hasPages,
   hasPanel,
+  chromeBrowserMark,
   isChrome,
+  isChromeDevice,
   openArtifact,
   selectArtifact,
   setArtifactTitle,
+  setChromeMac,
   showChrome,
   updateChrome,
   type ArtifactChange,
@@ -893,6 +896,12 @@ export function App() {
   // Panes whose window holds a tab of Claude's (`chrome-ready`): no note
   // says Claude may work elsewhere, whatever a later steer found.
   const chromeReady = useRef(new Set<string>());
+  // Panes whose Claude in Chrome drives the Mac's Chrome (lot 9d): that
+  // browser's id. Their Chrome tab says so, pc1 shows no window for them.
+  const chromeMac = useRef(new Map<string, string>());
+  // Each pane's Chrome profile, as Arkadia's last answer named it: the
+  // title of a tab on the Mac's Chrome, as pc1's window gives its own.
+  const chromeProfiles = useRef(new Map<string, string>());
   // Bumped once the windows of before a page reload are known again.
   const [chromeKnown, setChromeKnown] = useState(0);
   // A reload of this page (watchdog repair) forgets the panel, not Rust:
@@ -940,10 +949,47 @@ export function App() {
       const accountId = paneAccountId(
         subscriptionAccount(owner.panes[paneId]?.accountId),
       );
+      const macDevice = chromeMac.current.get(paneId);
       changeArtifacts((state) => ({
-        state: showChrome(state, owner.id, paneId, accountId),
+        state: showChrome(state, owner.id, paneId, accountId, macDevice),
         closed: [],
       }));
+    };
+    // Pane `paneId`'s Claude browses in the Mac's Chrome, browser `device`,
+    // or back on pc1 (null): its tab says so, comes forward the first time
+    // when `forward` (a live event, never a replayed one), and pc1's window
+    // shows again once back. Another Arkadia's pane: nothing.
+    const markChromeMac = (
+      paneId: string,
+      device: string | null,
+      forward: boolean,
+    ) => {
+      // Unchanged: a terminal on the Mac says so at each Chrome call.
+      if ((chromeMac.current.get(paneId) ?? null) === device) {
+        if (device && forward) comeForwardOnce(paneId);
+        return;
+      }
+      const owner = artifactTabsRef.current.find((t) =>
+        Object.prototype.hasOwnProperty.call(t.panes, paneId),
+      );
+      if (!owner) return;
+      if (device) chromeMac.current.set(paneId, device);
+      else chromeMac.current.delete(paneId);
+      chromePanes.current.add(paneId);
+      if (device && forward) comeForwardOnce(paneId);
+      const profile = chromeProfiles.current.get(paneId);
+      changeArtifacts((state) => {
+        const marked = setChromeMac(state, paneId, device);
+        return {
+          state:
+            device && profile
+              ? updateChrome(marked, chromeKey(paneId), {
+                  title: `Chrome, ${profile}`,
+                })
+              : marked,
+          closed: [],
+        };
+      });
     };
     const stops = [
       // `engaged`: a chat busy in Chrome keeps that machine's browser for
@@ -963,7 +1009,7 @@ export function App() {
           );
           const key = chromeKey(paneId);
           chromePanes.current.add(paneId);
-          invoke<ChromeShown & { target?: ChromeTarget }>(
+          invoke<ChromeShown & { target?: ChromeTarget; macDeviceId?: string }>(
             "chrome_view_prepare",
             {
               id,
@@ -973,11 +1019,23 @@ export function App() {
             },
           )
             .then((shown) => {
+              chromeProfiles.current.set(paneId, shown.profile);
+              const chat = Boolean(tab.panes[paneId]?.chat);
               // The Mac's Chrome (Alexis at the Mac, 15/12/2026): pc1
-              // opened no window, the panel has nothing to show. The chip
-              // is not set from here: a chat's server says where its
-              // session really is (`chrome_browser`); a terminal has no chip.
-              if (shown.target === "mac") return;
+              // opened no window. The chip is not set from here: a chat's
+              // server says where its session really is (`chrome_browser`),
+              // its tab with it; a terminal has no chip, its tab says « Mac »
+              // from Arkadia's answer, `macDeviceId` (lot 9d).
+              if (shown.target === "mac") {
+                if (!chat && isChromeDevice(shown.macDeviceId)) {
+                  markChromeMac(paneId, shown.macDeviceId, true);
+                }
+                return;
+              }
+              // A terminal back on pc1: its tab shows pc1's window again.
+              if (!chat && chromeMac.current.has(paneId)) {
+                markChromeMac(paneId, null, false);
+              }
               // Not steered, Claude's tabs may land in another window: the
               // panel comes forward at once, its note says so. A chip on
               // « Chrome du Mac » stays until the chat's server says pc1.
@@ -1022,6 +1080,8 @@ export function App() {
         const paneId = key.slice(7);
         chromeReady.current.delete(paneId);
         setChromePane(paneId, false);
+        // Its tab shows the Mac's Chrome: pc1's window closing leaves it.
+        if (chromeMac.current.has(paneId)) return;
         const inPanel = Object.values(artifactsRef.current).some((t) =>
           t.items.some((i) => i.key === key),
         );
@@ -1030,7 +1090,8 @@ export function App() {
       }),
       // Where a chat's session really browses (a chat's id is its pane's):
       // its chip says « Chrome du Mac » from this alone. A replay sends the
-      // latest only, after the chat's log.
+      // latest only, after the chat's log, before `replayed`
+      // (`chatReplaying`): it marks the tab, never brings it forward.
       subscribeEveryChat((event) => {
         if (event.type !== "chrome_browser") return;
         setChromePaneWhere(
@@ -1038,6 +1099,15 @@ export function App() {
           event.where,
           chromeReady.current.has(event.chatId),
         );
+        // Its Chrome tab follows: on the Mac, marked with its browser (the
+        // one known when the server named none); back on pc1, unmarked.
+        const mark = chromeBrowserMark(
+          event.where,
+          event.deviceId,
+          chromeMac.current.get(event.chatId),
+          chatReplaying(event.chatId),
+        );
+        if (mark) markChromeMac(event.chatId, mark.device, mark.forward);
       }),
     ];
     return () => stops.forEach((stop) => stop());
@@ -1052,6 +1122,8 @@ export function App() {
       if (live.has(paneId)) continue;
       chromePanes.current.delete(paneId);
       chromeReady.current.delete(paneId);
+      chromeMac.current.delete(paneId);
+      chromeProfiles.current.delete(paneId);
       setChromePaneState(paneId, "off");
       void invoke("chrome_view_close", { key: chromeKey(paneId) }).catch(
         () => {},
@@ -1081,10 +1153,19 @@ export function App() {
       const accountId = paneAccountId(
         subscriptionAccount(tab.panes[paneId]?.accountId),
       );
-      changeArtifacts((state) => ({
-        state: showChrome(state, tab.id, paneId, accountId),
-        closed: [],
-      }));
+      const macDevice = chromeMac.current.get(paneId);
+      const profile = chromeProfiles.current.get(paneId);
+      changeArtifacts((state) => {
+        const added = showChrome(state, tab.id, paneId, accountId, macDevice);
+        // No pc1 window names its profile: the tab is titled from here.
+        return {
+          state:
+            macDevice && profile
+              ? updateChrome(added, key, { title: `Chrome, ${profile}` })
+              : added,
+          closed: [],
+        };
+      });
     },
     [changeArtifacts],
   );

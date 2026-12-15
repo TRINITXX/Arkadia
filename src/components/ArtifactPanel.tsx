@@ -12,6 +12,7 @@ import { ArtifactTabRow } from "@/components/artifact-tab-row";
 import {
   SIMULATOR_URL,
   isChrome,
+  isMacChrome,
   isOpenCli,
   isSimulator,
   opencliText,
@@ -192,6 +193,7 @@ export function ArtifactPanel({
   // first time, reloaded when Claude published it again, else as it was left.
   const activeItemKey = active?.key;
   const activeNonce = active?.nonce;
+  const activeMacDevice = active?.macDevice;
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el || !active) return;
@@ -245,6 +247,13 @@ export function ArtifactPanel({
         .catch(() => {});
       return;
     }
+    if (isMacChrome(active)) {
+      // Claude browses in the Mac's Chrome (lot 9d): pc1 has no window to
+      // show, the body says so.
+      void invoke("artifact_view_hide_all").catch(() => {});
+      void invoke("chrome_view_hide").catch(() => {});
+      return;
+    }
     if (isChrome(active)) {
       // A pane's real Chrome window instead of a page (launched on the
       // first show). The artifact windows step aside.
@@ -286,9 +295,17 @@ export function ArtifactPanel({
       .catch((e) => setError(String(e)));
     // Keyed on the artifact and its nonce only: a title change is no reload.
     // The simulator also waits on serve-sim and its reload button, and
-    // follows its device.
+    // follows its device; a Chrome tab follows its machine (the Mac's or
+    // pc1's window, same key).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeItemKey, activeNonce, simulator, simulatorAttempt, simulatorPage]);
+  }, [
+    activeItemKey,
+    activeNonce,
+    activeMacDevice,
+    simulator,
+    simulatorAttempt,
+    simulatorPage,
+  ]);
 
   // The panel leaves the screen with its tab: the pages hide and stay as
   // they are, for when the tab comes back.
@@ -499,7 +516,7 @@ export function ArtifactPanel({
             <X size={14} />
           </button>
         </div>
-        {isChrome(active) && active?.note && (
+        {isChrome(active) && !isMacChrome(active) && active?.note && (
           <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-amber-950/40 px-3 py-1.5 text-xs text-amber-200">
             <TriangleAlert size={13} className="shrink-0" />
             <span className="min-w-0">{active.note}</span>
@@ -519,13 +536,15 @@ export function ArtifactPanel({
                   : "Démarrage du simulateur…"
             : isOpenCli(active)
               ? opencliText(active?.key ?? "", opencliOwner)
-              : isChrome(active)
-                ? error
-                  ? `Impossible d'ouvrir Chrome : ${error}`
-                  : "Ouverture de Chrome…"
-                : error
-                  ? `Impossible d'afficher l'artefact : ${error}`
-                  : "Chargement de l'artefact…"}
+              : isMacChrome(active)
+                ? "Claude navigue dans le Chrome du Mac."
+                : isChrome(active)
+                  ? error
+                    ? `Impossible d'ouvrir Chrome : ${error}`
+                    : "Ouverture de Chrome…"
+                  : error
+                    ? `Impossible d'afficher l'artefact : ${error}`
+                    : "Chargement de l'artefact…"}
           {/* The artifact, frozen while a region is traced over it. */}
           {snipSrc && (
             <div

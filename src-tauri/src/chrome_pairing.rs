@@ -133,6 +133,11 @@ pub(crate) struct Routed {
     /// The browser Arkadia wants the account on (`decide`), when known: a
     /// chat switches to it when it may (9b).
     pub wanted: Option<String>,
+    /// The account's Mac browser: its id in the Mac registry, else the
+    /// pairing's when it holds a Mac's. None when no Mac browser is known.
+    /// Never what a chat switches to: the page marks the pane's Chrome tab
+    /// with it (`macDeviceId`, lot 9d).
+    pub mac: Option<String>,
 }
 
 /// Which browser a pairing that holds `current` points at.
@@ -877,7 +882,18 @@ impl Facts {
         Routed {
             target: held_target(self.current.as_deref(), &self.registry),
             wanted: wanted.map(|r| r.device_id.clone()),
+            mac: self.mac_device(),
         }
+    }
+
+    /// The account's Mac browser: its registry entry, else the id the
+    /// pairing holds when it is a Mac's.
+    fn mac_device(&self) -> Option<String> {
+        self.mac.as_ref().map(|m| m.device_id.clone()).or_else(|| {
+            self.current
+                .clone()
+                .filter(|_| held_target(self.current.as_deref(), &self.registry) == Target::Mac)
+        })
     }
 
     /// Arkadia Lab's answer: the pairing as the file holds it, wanted as it
@@ -889,6 +905,7 @@ impl Facts {
         Routed {
             target: held_target(self.current.as_deref(), &self.registry),
             wanted: self.current.clone(),
+            mac: self.mac_device(),
         }
     }
 }
@@ -935,6 +952,7 @@ pub(crate) fn reconcile(account: &str) -> Routed {
             Routed {
                 target: route.target,
                 wanted: Some(route.device_id),
+                mac: facts.mac_device(),
             }
         }
         Err(e) => {
@@ -1286,16 +1304,38 @@ mod tests {
             facts(Some(MAC)).as_held(),
             Routed {
                 target: Target::Mac,
-                wanted: Some(MAC.into())
+                wanted: Some(MAC.into()),
+                mac: Some(MAC.into())
             }
         );
         assert_eq!(
             facts(None).as_held(),
             Routed {
                 target: Target::Pc1,
-                wanted: None
+                wanted: None,
+                mac: Some(MAC.into())
             }
         );
+    }
+
+    #[test]
+    fn the_mac_browser_is_the_registrys_else_a_mac_pairing() {
+        let facts = |entry: Option<MacDevice>, current: Option<&str>| Facts {
+            file: None,
+            who: "a@x.fr".into(),
+            registry: [("b@x.fr".to_owned(), mac(true))].into(),
+            mac: entry,
+            current: current.map(str::to_owned),
+            present: false,
+        };
+        assert_eq!(
+            facts(Some(mac(false)), Some(PC1)).mac_device(),
+            Some(MAC.into())
+        );
+        // Not in the registry under its email, but paired with a Mac's id.
+        assert_eq!(facts(None, Some(MAC)).mac_device(), Some(MAC.into()));
+        assert_eq!(facts(None, Some(PC1)).mac_device(), None);
+        assert_eq!(facts(None, None).mac_device(), None);
     }
 
     #[test]

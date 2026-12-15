@@ -403,6 +403,24 @@ describe("buildRemoteSnapshot", () => {
                 note: "Claude navigue ailleurs",
               },
               {
+                key: "chrome:p2",
+                url: "",
+                accountId: "main",
+                title: "Chrome, Minifashion",
+                nonce: 1,
+                kind: "chrome",
+                macDevice: "43992401-827e-44a5-86b9-b79253c0cc09",
+              },
+              {
+                key: "chrome:p3",
+                url: "",
+                accountId: "main",
+                title: null,
+                nonce: 1,
+                kind: "chrome",
+                macDevice: "43992401-827E-44A5-86B9-B79253C0CC09",
+              },
+              {
                 key: "opencli:p1",
                 url: "",
                 accountId: "",
@@ -447,6 +465,14 @@ describe("buildRemoteSnapshot", () => {
           // Anything but a UDID never reaches the Mac's frame.
           { key: "simulator:p3", kind: "simulator", title: null },
           { key: "chrome:p1", kind: "chrome", title: null },
+          // Claude in the Mac's Chrome: its browser, a valid id only.
+          {
+            key: "chrome:p2",
+            kind: "chrome",
+            title: "Chrome, Minifashion",
+            macDevice: "43992401-827e-44a5-86b9-b79253c0cc09",
+          },
+          { key: "chrome:p3", kind: "chrome", title: null },
           { key: "opencli:p1", kind: "opencli", title: "X / Reddit" },
         ],
       },

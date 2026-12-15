@@ -41,7 +41,7 @@ use tauri::Webview;
 use crate::notify::{self, guard};
 
 /// Claude in Chrome's extension id.
-const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
+pub(crate) const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
 const DEVICE_KEY: &[u8] = b"bridgeDeviceId";
 const ACCOUNT_KEY: &[u8] = b"accountUuid";
 const READ_ARG: &str = "--read-chrome-store";
@@ -49,7 +49,7 @@ const READ_ARG: &str = "--read-chrome-store";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(5);
 /// Started directly, not through `open`, which would bring it to front.
 const CHROME_BIN: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const DEBUG_PORT: u16 = 9333;
+pub(crate) const DEBUG_PORT: u16 = 9333;
 /// Where a profile without the extension opens, for its first sign-in.
 const STORE_URL: &str = "https://chromewebstore.google.com/detail/fcoeoabgfenejglbffodgkkbkcdhcgfn";
 /// The email → profile folder table, in Arkadia's folder.
@@ -88,7 +88,7 @@ fn arkadia_dir() -> Result<PathBuf, String> {
 }
 
 /// Claude's Chrome's `--user-data-dir`.
-fn user_data_dir() -> Result<PathBuf, String> {
+pub(crate) fn user_data_dir() -> Result<PathBuf, String> {
     Ok(arkadia_dir()?.join("Chrome"))
 }
 
@@ -152,13 +152,14 @@ fn lock_pid(target: &str) -> Option<u32> {
 }
 
 /// Whether Claude's Chrome runs: its lock names a live Chrome process.
-fn running(ud: &Path) -> bool {
-    let Ok(target) = std::fs::read_link(ud.join("SingletonLock")) else {
-        return false;
-    };
-    let Some(pid) = target.to_str().and_then(lock_pid) else {
-        return false;
-    };
+pub(crate) fn running(ud: &Path) -> bool {
+    chrome_pid(ud).is_some()
+}
+
+/// The pid of Claude's Chrome (its browser process), if it runs.
+pub(crate) fn chrome_pid(ud: &Path) -> Option<u32> {
+    let target = std::fs::read_link(ud.join("SingletonLock")).ok()?;
+    let pid = target.to_str().and_then(lock_pid)?;
     // Live, and still Chrome: a stale lock's pid may have been reused.
     Command::new("/bin/ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
@@ -166,6 +167,7 @@ fn running(ud: &Path) -> bool {
         .stderr(Stdio::null())
         .output()
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("Google Chrome"))
+        .then_some(pid)
 }
 
 // ─── Extension storage ──────────────────────────────────────────────
@@ -178,7 +180,7 @@ pub struct Ids {
 }
 
 /// Claude's ids are lowercase UUIDs: anything else is not one.
-fn is_uuid(id: &str) -> bool {
+pub(crate) fn is_uuid(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 36
         && bytes.iter().enumerate().all(|(i, c)| match i {
@@ -422,7 +424,7 @@ fn chrome_args(ud: &Path, dir: &str, url: Option<&str>) -> Vec<OsString> {
 /// for on a thread of its own so that it leaves no zombie. A Chrome not yet
 /// running is waited for until it holds its lock, so that the next launch
 /// joins it rather than starting a second one.
-fn launch(ud: &Path, dir: &str, url: Option<&str>) -> Result<(), String> {
+pub(crate) fn launch(ud: &Path, dir: &str, url: Option<&str>) -> Result<(), String> {
     if !Path::new(CHROME_BIN).is_file() {
         return Err("Google Chrome introuvable dans Applications".into());
     }

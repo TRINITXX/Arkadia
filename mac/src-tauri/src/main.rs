@@ -6,13 +6,16 @@
 //!
 //! pc1's page, and no other, reaches the app's commands: a native
 //! notification and the Dock badge (`notify`), the Mac's dictation
-//! (`voice`) and Claude's own Chrome (`claude_chrome`), opened by
+//! (`voice`), Claude's own Chrome (`claude_chrome`) and its live view
+//! (`chrome_view`), opened by
 //! `capabilities/pc1.json` alone.
 //! The app tells it whether Alexis is at the Mac (`presence`). The start
 //! page and any other page reach nothing; the plugins' commands are refused
 //! without a capability that lists them, and none does.
 
 mod auth;
+mod cdp;
+mod chrome_view;
 mod claude_chrome;
 mod menu;
 mod notify;
@@ -95,7 +98,16 @@ fn main() {
             voice::mac_voice_close,
             claude_chrome::mac_chrome_profiles,
             claude_chrome::mac_chrome_start,
-            claude_chrome::mac_chrome_setup
+            claude_chrome::mac_chrome_setup,
+            chrome_view::mac_chrome_view_open,
+            chrome_view::mac_chrome_view_resize,
+            chrome_view::mac_chrome_view_select,
+            chrome_view::mac_chrome_view_close_tab,
+            chrome_view::mac_chrome_view_navigate,
+            chrome_view::mac_chrome_view_history,
+            chrome_view::mac_chrome_view_input,
+            chrome_view::mac_chrome_view_show_window,
+            chrome_view::mac_chrome_view_close
         ])
         .on_window_event(|window, event| {
             // Closing the window quits, as the red button does in every app
@@ -113,6 +125,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Arkadia")
         .run(|app, event| {
+            if let RunEvent::Exit = event {
+                chrome_view::close_all();
+                return;
+            }
             // The Dock icon clicked, or the app opened again, after the
             // system cut the sheet short (`Outcome::Interrupted`): ask again.
             // With the window up, the icon brings it back from the Dock.
@@ -207,6 +223,10 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
         // artifacts), and a list would break them.
         .on_navigation(|url| url.scheme() != "file")
         .on_page_load(|_window, payload| {
+            // The page that opened the Chrome views is gone.
+            if payload.event() == PageLoadEvent::Started {
+                chrome_view::close_all();
+            }
             if payload.event() == PageLoadEvent::Finished && notify::is_pc1(payload.url()) {
                 presence::page_loaded();
             }

@@ -51,6 +51,20 @@ describe("shownArtifact", () => {
     );
   });
 
+  it("hands the panel a Chrome tab of the Mac's Chrome with its browser", () => {
+    const mac = "43992401-827e-44a5-86b9-b79253c0cc09";
+    const onMac: RemoteArtifacts = {
+      activeKey: "chrome:p1",
+      items: [
+        { key: "chrome:p1", kind: "chrome", title: null, macDevice: mac },
+      ],
+    };
+    expect(shownArtifact(onMac, "t1", null)?.macDevice).toBe(mac);
+    expect(shownArtifact(panel("chrome:p1"), "t1", null)?.macDevice).toBe(
+      undefined,
+    );
+  });
+
   it("falls back to the first item as the desktop panel, none without a panel", () => {
     expect(shownArtifact(panel("artifact-9"), "t1", null)?.key).toBe(
       "artifact-1",

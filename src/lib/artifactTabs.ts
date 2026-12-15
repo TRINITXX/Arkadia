@@ -39,6 +39,9 @@ export interface ArtifactItem {
   udid?: string;
   /** Said above the window: Claude may browse in another window. */
   note?: string | null;
+  /** A Chrome item whose Claude in Chrome drives the Mac's Chrome: that
+   *  browser's id (a lowercase UUID). No pc1 window shows then. */
+  macDevice?: string;
   /** The pane whose Claude published the page, else the one it was opened
    *  from: a reply sent from the page goes to that pane's chat. */
   fromPaneId?: string;
@@ -47,6 +50,19 @@ export interface ArtifactItem {
 /** A Chrome window, not a page: Claude in Chrome's or OpenCLI's. */
 export function isChrome(item: ArtifactItem | undefined): boolean {
   return item?.kind === "chrome" || item?.kind === "opencli";
+}
+
+/** A pane's Chrome item whose Claude browses in the Mac's Chrome. */
+export function isMacChrome(item: ArtifactItem | undefined): boolean {
+  return item?.kind === "chrome" && isChromeDevice(item.macDevice);
+}
+
+const CHROME_DEVICE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A Claude in Chrome browser's id: a lowercase UUID, nothing else. */
+export function isChromeDevice(value: unknown): value is string {
+  return typeof value === "string" && CHROME_DEVICE.test(value);
 }
 
 /** The Mac's iOS simulator, serve-sim's preview page in a native window. */
@@ -410,12 +426,15 @@ function showWindow(
 }
 
 /** Pane `paneId`'s Chrome comes forward in tab `tabId`'s panel, added as
- *  its last tab when the panel did not show it. */
+ *  its last tab when the panel did not show it: marked with `macDevice`
+ *  when Claude browses in the Mac's Chrome (anything but a browser id is
+ *  ignored). */
 export function showChrome(
   state: ArtifactsByTab,
   tabId: string,
   paneId: string,
   accountId: string,
+  macDevice?: string,
 ): ArtifactsByTab {
   return showWindow(state, tabId, {
     key: chromeKey(paneId),
@@ -426,7 +445,55 @@ export function showChrome(
     kind: "chrome",
     paneId,
     note: null,
+    ...(isChromeDevice(macDevice) ? { macDevice } : {}),
   });
+}
+
+/** Pane `paneId`'s Chrome item now browses in the Mac's Chrome, browser
+ *  `macDevice`, or back on pc1 (null). The same state when nothing changes
+ *  or no tab shows it; anything but a browser id reads as pc1. */
+export function setChromeMac(
+  state: ArtifactsByTab,
+  paneId: string,
+  macDevice: string | null,
+): ArtifactsByTab {
+  const key = chromeKey(paneId);
+  const device = isChromeDevice(macDevice) ? macDevice : undefined;
+  for (const [tabId, current] of Object.entries(state)) {
+    const item = current.items.find((i) => i.key === key);
+    if (!item) continue;
+    if (item.macDevice === device) return state;
+    const items = current.items.map((i) => {
+      if (i.key !== key) return i;
+      const { macDevice: _was, ...rest } = i;
+      return device ? { ...rest, macDevice: device } : rest;
+    });
+    return { ...state, [tabId]: { ...current, items } };
+  }
+  return state;
+}
+
+/** How a chat's Chrome tab follows its `chrome_browser`: `device` for
+ *  `setChromeMac`, `forward` when the tab may come forward. */
+export interface ChromeMark {
+  device: string | null;
+  forward: boolean;
+}
+
+/** What a chat's `chrome_browser` (`where`, `deviceId`) does to its Chrome
+ *  tab, `known` the Mac browser it is marked with: on the Mac, marked with
+ *  the browser named (else the known one); back on pc1, unmarked. Only a
+ *  live event brings it forward: a replay (`replaying`, page reloaded)
+ *  marks it alone. null: nothing to do. */
+export function chromeBrowserMark(
+  where: "mac" | "pc1",
+  deviceId: unknown,
+  known: string | undefined,
+  replaying: boolean,
+): ChromeMark | null {
+  if (where === "pc1") return known ? { device: null, forward: false } : null;
+  const device = isChromeDevice(deviceId) ? deviceId : known;
+  return device ? { device, forward: !replaying } : null;
 }
 
 /** Pane `paneId`'s « X / Reddit » tab comes forward in tab `tabId`'s panel,

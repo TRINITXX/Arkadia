@@ -15,6 +15,15 @@ fn main() {
             "mac_chrome_profiles",
             "mac_chrome_start",
             "mac_chrome_setup",
+            "mac_chrome_view_open",
+            "mac_chrome_view_resize",
+            "mac_chrome_view_select",
+            "mac_chrome_view_close_tab",
+            "mac_chrome_view_navigate",
+            "mac_chrome_view_history",
+            "mac_chrome_view_input",
+            "mac_chrome_view_show_window",
+            "mac_chrome_view_close",
         ]),
     ))
     .expect("failed to run tauri-build");

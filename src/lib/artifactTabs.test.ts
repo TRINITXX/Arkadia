@@ -14,6 +14,11 @@ import {
   openArtifact,
   selectArtifact,
   setArtifactTitle,
+  setChromeMac,
+  chromeBrowserMark,
+  isChrome,
+  isChromeDevice,
+  isMacChrome,
   showChrome,
   showOpenCli,
   showSimulator,
@@ -393,6 +398,66 @@ describe("artifact tabs", () => {
       expect(items.filter((i) => i.kind !== "chrome")).toHaveLength(
         MAX_ARTIFACTS_PER_TAB,
       );
+    });
+
+    it("is marked with the Mac's browser when Claude browses there", () => {
+      const mac = "43992401-827e-44a5-86b9-b79253c0cc09";
+      const onMac = showChrome({}, "t1", "p1", "main", mac);
+      expect(onMac.t1.items[0].macDevice).toBe(mac);
+      expect(isMacChrome(onMac.t1.items[0])).toBe(true);
+      expect(isChrome(onMac.t1.items[0])).toBe(true);
+      // pc1's tab, as before: no mark.
+      const onPc1 = showChrome({}, "t1", "p1", "main");
+      expect(onPc1.t1.items[0]).not.toHaveProperty("macDevice");
+      expect(isMacChrome(onPc1.t1.items[0])).toBe(false);
+      // Anything but a lowercase browser id is no mark.
+      for (const bad of [mac.toUpperCase(), "nope", ""]) {
+        expect(isChromeDevice(bad)).toBe(false);
+        const shown = showChrome({}, "t1", "p1", "main", bad);
+        expect(shown.t1.items[0]).not.toHaveProperty("macDevice");
+      }
+    });
+
+    it("moves to the Mac's Chrome and back, the same state when nothing changes", () => {
+      const mac = "43992401-827e-44a5-86b9-b79253c0cc09";
+      const shown = showChrome({}, "t1", "p1", "main");
+      const onMac = setChromeMac(shown, "p1", mac);
+      expect(onMac.t1.items[0].macDevice).toBe(mac);
+      expect(setChromeMac(onMac, "p1", mac)).toBe(onMac);
+      const back = setChromeMac(onMac, "p1", null);
+      expect(back.t1.items[0]).not.toHaveProperty("macDevice");
+      expect(back.t1.items[0]).toEqual(shown.t1.items[0]);
+      expect(setChromeMac(shown, "p1", null)).toBe(shown);
+      // A pane with no Chrome tab, or no browser id: nothing.
+      expect(setChromeMac(shown, "p9", mac)).toBe(shown);
+      expect(setChromeMac(shown, "p1", mac.toUpperCase())).toBe(shown);
+    });
+
+    it("comes forward on a live chrome_browser only, never on a replayed one", () => {
+      const mac = "43992401-827e-44a5-86b9-b79253c0cc09";
+      const other = "5b0c5d1e-1111-4a2b-9c3d-0123456789ab";
+      // Live: marked, and forward (once, `comeForwardOnce`).
+      expect(chromeBrowserMark("mac", mac, undefined, false)).toEqual({
+        device: mac,
+        forward: true,
+      });
+      // Replayed after a page reload: marked, left where it is.
+      expect(chromeBrowserMark("mac", mac, undefined, true)).toEqual({
+        device: mac,
+        forward: false,
+      });
+      // No browser named: the known one; none known, nothing.
+      expect(chromeBrowserMark("mac", undefined, other, true)).toEqual({
+        device: other,
+        forward: false,
+      });
+      expect(chromeBrowserMark("mac", "nope", undefined, false)).toBeNull();
+      // Back on pc1: unmarked, never forward; never marked, nothing.
+      expect(chromeBrowserMark("pc1", undefined, mac, false)).toEqual({
+        device: null,
+        forward: false,
+      });
+      expect(chromeBrowserMark("pc1", undefined, undefined, false)).toBeNull();
     });
 
     it("takes the profile name and the note Arkadia reports", () => {

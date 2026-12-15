@@ -15,6 +15,7 @@ import {
 import type { AccountMark, AccountsState } from "@/lib/accounts";
 import {
   hasPanel,
+  isChromeDevice,
   isOpenCli,
   isPage,
   isSimulator,
@@ -148,6 +149,9 @@ export interface RemoteArtifact {
   /** The simulator's device (a UDID) once a command named one; absent,
    *  serve-sim's own. Optional: the iPhone app reads none of it. */
   udid?: string;
+  /** A `chrome` tab whose Claude browses in the Mac's Chrome: that
+   *  browser's id (lot 9d), else absent. Optional as `udid`. */
+  macDevice?: string;
 }
 
 /** A tab's artifact panel, open on the desktop. */
@@ -287,6 +291,9 @@ function remoteArtifact(item: ArtifactItem): RemoteArtifact {
     title: item.title,
     ...(kind === "page" ? { url: item.url } : {}),
     ...(kind === "simulator" && isUdid(item.udid) ? { udid: item.udid } : {}),
+    ...(kind === "chrome" && isChromeDevice(item.macDevice)
+      ? { macDevice: item.macDevice }
+      : {}),
   };
 }
 

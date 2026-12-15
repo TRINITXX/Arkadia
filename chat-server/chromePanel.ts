@@ -79,8 +79,12 @@ export function inboxPaired(inbox: string, readyPid: number): boolean {
  * `chrome_view.rs`). `target` and `deviceId` came with the Mac's Chrome
  * (15/12/2026): `target` "pc1" iff Arkadia prepared the pane's window on
  * pc1, "mac" when it prepared none there. `deviceId` is the browser the
- * account wants in both cases: the Mac's while Alexis is at the Mac, pc1's
- * when he is away. An older Arkadia leaves both out.
+ * account wants, whatever the target: the Mac's while Alexis is at the Mac,
+ * pc1's when he is away (on "mac" too, a terminal engaged there once he
+ * left); a chat switches to it (`browserToSelect`). An older Arkadia leaves
+ * both out. The answer also carries `macDeviceId` on "mac" (lot 9d): the
+ * account's Mac browser, which marks the page's Chrome tab; never a browser
+ * to switch to, it is not read here.
  */
 export interface ChromeAnswer {
   profileStarted: boolean;
@@ -181,20 +185,37 @@ export function browserToSelect(
 /** Which machine's Chrome a chat's session browses in, for its chip. */
 export type ChromeWhere = "mac" | "pc1";
 
+/** The browser a chat's session browses in: its machine and its id. */
+export interface ChromeFound {
+  where: ChromeWhere;
+  deviceId: string;
+}
+
 /**
- * Where the session browses once its call goes on: its current browser, or
- * `selected` when `selectChromeBrowser` just moved it there. null when no
- * browser is the session's yet: the chip learns nothing.
+ * The browser the session browses in once its call goes on: its current
+ * one, or `selected` when `selectChromeBrowser` just moved it there. null
+ * when no browser is the session's yet: the chip learns nothing.
  */
-export function chromeWhere(
+export function chromeFound(
   browsers: readonly ChromeBrowser[],
   selected: string | null,
-): ChromeWhere | null {
+): ChromeFound | null {
   const browser = browsers.find((b) =>
     selected === null ? b.current : b.device_id === selected,
   );
   if (!browser) return null;
-  return browser.os_platform === "macOS" ? "mac" : "pc1";
+  return {
+    where: browser.os_platform === "macOS" ? "mac" : "pc1",
+    deviceId: browser.device_id,
+  };
+}
+
+/** Where the session browses once its call goes on (`chromeFound`'s machine). */
+export function chromeWhere(
+  browsers: readonly ChromeBrowser[],
+  selected: string | null,
+): ChromeWhere | null {
+  return chromeFound(browsers, selected)?.where ?? null;
 }
 
 /**
@@ -212,6 +233,34 @@ export function chromeWhereToSend(
 ): ChromeWhere | null {
   if (lastSent === undefined) return where ?? "pc1";
   return where !== null && where !== lastSent ? where : null;
+}
+
+/** What a chat told the page of its browser (`chrome_browser`). */
+export interface ChromeTold {
+  where: ChromeWhere;
+  /** The Mac browser's id, on the Mac only: the panel's Chrome tab shows it (lot 9d). */
+  deviceId?: string;
+}
+
+/**
+ * What a chat tells the page of its browser now: the machine as
+ * `chromeWhereToSend` decides, with the Mac browser's id when it is the
+ * Mac's; also a change of Mac browser while the machine stays the Mac.
+ * null when nothing changed.
+ */
+export function chromeToTell(
+  found: ChromeFound | null,
+  last: ChromeTold | undefined,
+): ChromeTold | null {
+  const where = chromeWhereToSend(found?.where ?? null, last?.where);
+  const onMac = found?.where === "mac" ? found.deviceId : undefined;
+  if (where === "mac") return onMac ? { where, deviceId: onMac } : { where };
+  if (where !== null) return { where };
+  // Still the Mac, another of its browsers: the tab follows it.
+  if (onMac && last?.where === "mac" && onMac !== last.deviceId) {
+    return { where: "mac", deviceId: onMac };
+  }
+  return null;
 }
 
 /**
