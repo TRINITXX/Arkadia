@@ -14,6 +14,9 @@ mod claude_cli;
 mod claude_watcher;
 mod conversation;
 mod credits;
+// Test bridge (`scripts/mac-check.sh eval`): debug builds only, never released.
+#[cfg(debug_assertions)]
+mod debug_bridge;
 mod dictation_mute;
 mod durable_file;
 mod exe_link;
@@ -205,6 +208,8 @@ pub fn run() {
                 if let Some(window) = app_handle.get_webview_window("main") {
                     wire_main_window(&app_handle, &window);
                 }
+                #[cfg(debug_assertions)]
+                debug_bridge::spawn(app_handle.clone());
                 // Phone companion server (loopback, behind `tailscale serve`),
                 // and the always-on gate that can start Arkadia for the phone.
                 // Arkadia Lab leaves both to the daily instance (see `lab`).

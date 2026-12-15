@@ -9,6 +9,19 @@
 #   scripts/mac-check.sh run            (re)start the debug app on the Mac screen
 #   scripts/mac-check.sh stop           quit the debug app
 #   scripts/mac-check.sh log [n]        last n lines of the app's output
+#   scripts/mac-check.sh eval '<js>'    run JS in the debug app's page, print {ok,value}
+#   scripts/mac-check.sh shot <name>    the debug app's window into .screenshots/<name>.png
+#
+# eval and shot drive the page without the screen (the Mac is often locked):
+# `eval` posts the JS to the debug-only bridge of the app (src-tauri/src/
+# debug_bridge.rs, 127.0.0.1:47690 on the Mac, absent from release builds).
+# The JS is an expression (`document.title`) or a function body with `return`
+# (`const b = [...document.querySelectorAll('button')].find(b => b.textContent
+# .includes('Terminal')); b.click(); return !!b`); async code may `await`.
+# `shot` captures only that window (`screencapture -x -o -l<window number>`,
+# which works on a locked screen) to /tmp/<name>.png on the Mac, then copies
+# it here. The number comes from the bridge's /windows, else from CuaDriver's
+# list_windows (the layer-0 window of the app's pid with the largest width).
 #
 # The copy keeps its own node_modules and target. The debug app never touches
 # the Mac's installed Arkadia (other identifier), but shares
@@ -20,7 +33,17 @@ DEST='builds/arkadia-port-check'
 STEP="${1:-check}"
 shift || true
 
-if [[ "$STEP" != run && "$STEP" != stop && "$STEP" != log ]]; then
+if [[ "$STEP" == eval ]]; then
+  # The JS travels base64-encoded: it would not survive ssh's re-quoting.
+  [[ -n "${1:-}" ]] || { echo "usage: $0 eval '<js>'"; exit 2; }
+  set -- "$(printf '%s' "$1" | base64 | tr -d '\n')"
+elif [[ "$STEP" == shot ]]; then
+  NAME="${1:-}"
+  [[ "$NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: $0 shot <name> (letters, digits, . _ -)"; exit 2; }
+  set -- "$NAME"   # nothing else reaches the Mac's shell
+fi
+
+if [[ "$STEP" != run && "$STEP" != stop && "$STEP" != log && "$STEP" != eval && "$STEP" != shot ]]; then
   { git ls-files -z; git ls-files -z -o --exclude-standard; } |
     tar --null --ignore-failed-read -T - -cf - 2>/dev/null |
     ssh -o ConnectTimeout=20 mac "mkdir -p ~/$DEST && tar -xf - -C ~/$DEST"
@@ -53,6 +76,25 @@ case "$STEP" in
     pkill -f "$APP" && echo "stopped" || echo "was not running" ;;
   log)
     grep -v '^\s*at ' "$LOG" | tail -n "${1:-40}" | cut -c1-300 ;;
+  eval)
+    printf '%s' "$1" | base64 -D | curl -sS --max-time 20 -X POST --data-binary @- http://127.0.0.1:47690/eval; echo ;;
+  shot)
+    pid=$(pgrep -f "$APP" | head -1)
+    [ -n "$pid" ] || { echo "debug app not running"; exit 1; }
+    # Only if the bridge's answer is this very app (another debug Arkadia may hold the port).
+    win=$(curl -sS --max-time 5 http://127.0.0.1:47690/windows | jq -r --argjson pid "$pid" 'select(.pid == $pid) | .windows[] | select(.label == "main") | .windowNumber // empty' 2>/dev/null)
+    if [ -z "$win" ]; then
+      win=$(/Applications/CuaDriver.app/Contents/MacOS/cua-driver call list_windows "{\"pid\":$pid}" |
+        jq -r '[.. | objects | select(has("layer") and .layer == 0)] | sort_by(-(.bounds.width // .width // 0)) | .[0] | (.window_id // .id // .windowNumber) // empty')
+    fi
+    [ -n "$win" ] || { echo "no window number for pid $pid"; exit 1; }
+    /usr/local/bin/in-gui-session /usr/sbin/screencapture -x -o -l"$win" "/tmp/$1.png" || { echo "screencapture failed"; exit 1; }
+    echo "window $win -> /tmp/$1.png" ;;
   *) echo "unknown step: $STEP"; exit 2 ;;
 esac
 REMOTE
+
+if [[ "$STEP" == shot ]]; then
+  mkdir -p .screenshots
+  scp -q -o ConnectTimeout=20 "mac:/tmp/$NAME.png" ".screenshots/$NAME.png" && echo ".screenshots/$NAME.png"
+fi
