@@ -3,6 +3,7 @@ import { Store } from "@tauri-apps/plugin-store";
 import { DEFAULT_CUSTOM_PALETTE } from "@/lib/palettes";
 import { resolveBackgroundId } from "@/lib/backgrounds";
 import { lastParts } from "@/lib/paths";
+import { isMacOS } from "@/lib/platform";
 import {
   DEFAULT_BACKGROUND_ID,
   DEFAULT_EDITOR_PROTOCOL,
@@ -21,6 +22,7 @@ import {
   type BackgroundId,
   type CustomPalette,
   type EditorProtocol,
+  type Host,
   type NotifStyle,
   type PaletteId,
   type Project,
@@ -78,6 +80,7 @@ const KEY_SCROLLBACK_LINES = "scrollbackLines";
 const KEY_SESSION_SNAPSHOT = "sessionSnapshot";
 const KEY_AUTO_RESTORE_SESSION = "autoRestoreSession";
 const KEY_AUTO_SWITCH_ON_LIMIT = "autoSwitchOnLimit";
+const KEY_NEW_TAB_HOST = "newTabHost";
 const KEY_LIMIT_STATE = "limitState";
 
 const FONT_SIZE_MIN = 10;
@@ -143,6 +146,8 @@ export interface PersistedState {
   autoRestoreSession: boolean;
   /** Move a Claude paused on a usage limit to the account with most room. */
   autoSwitchOnLimit: boolean;
+  /** Which machine new tabs open on (the sidebar's two-logo switch). */
+  newTabHost: Host;
 }
 
 const DEFAULT_STATE: PersistedState = {
@@ -170,11 +175,17 @@ const DEFAULT_STATE: PersistedState = {
   sessionSnapshot: null,
   autoRestoreSession: false,
   autoSwitchOnLimit: true,
+  newTabHost: isMacOS ? "mac" : "pc1",
 };
 
 /** Reads a boolean store key, defaulting to `fallback`. */
 function boolOr(raw: unknown, fallback: boolean): boolean {
   return typeof raw === "boolean" ? raw : fallback;
+}
+
+/** Validates the persisted machine for new tabs, falling back to this one. */
+function normalizeNewTabHost(raw: unknown): Host {
+  return raw === "pc1" || raw === "mac" ? raw : DEFAULT_STATE.newTabHost;
 }
 
 /** Validates a persisted tool-density value, falling back to the default. */
@@ -405,11 +416,6 @@ function normalizeProject(p: unknown): Project | null {
         : null,
     rootOrder: typeof x.rootOrder === "number" ? x.rootOrder : undefined,
     activeOrder: typeof x.activeOrder === "number" ? x.activeOrder : undefined,
-    onMac: x.onMac === true ? true : undefined,
-    macPath:
-      typeof x.macPath === "string" && x.macPath.trim()
-        ? x.macPath.trim()
-        : undefined,
   };
 }
 
@@ -544,6 +550,7 @@ export async function loadState(
   const rawAutoSwitchOnLimit = await store.get<unknown>(
     KEY_AUTO_SWITCH_ON_LIMIT,
   );
+  const rawNewTabHost = await store.get<unknown>(KEY_NEW_TAB_HOST);
 
   return {
     projects: dedupeProjectsByPath(
@@ -598,6 +605,7 @@ export async function loadState(
       rawAutoSwitchOnLimit,
       DEFAULT_STATE.autoSwitchOnLimit,
     ),
+    newTabHost: normalizeNewTabHost(rawNewTabHost),
   };
 }
 
@@ -683,6 +691,7 @@ export async function saveState(state: PersistedState): Promise<void> {
   await store.set(KEY_SCROLLBACK_LINES, state.scrollbackLines);
   await store.set(KEY_AUTO_RESTORE_SESSION, state.autoRestoreSession);
   await store.set(KEY_AUTO_SWITCH_ON_LIMIT, state.autoSwitchOnLimit);
+  await store.set(KEY_NEW_TAB_HOST, state.newTabHost);
   // Never clobber the previous session's snapshot with an empty one: after a
   // relaunch the tabs start empty, and this key IS what "restore previous
   // session" reads.

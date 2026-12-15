@@ -9,9 +9,6 @@ interface ProjectContextMenuProps {
   currentWorkspaceId: string | null | undefined;
   onRename: () => void;
   onChangeColor: () => void;
-  /** Opens the « Sur le Mac » dialog; `onMac` marks the row when it is on. */
-  onMacSettings: () => void;
-  onMac: boolean;
   onDelete: () => void;
   onMoveToWorkspace: (workspaceId: string | null) => void;
   /** Set when opened on a single-tab row of the sidebar "Active" list. */
@@ -26,8 +23,6 @@ export function ProjectContextMenu({
   currentWorkspaceId,
   onRename,
   onChangeColor,
-  onMacSettings,
-  onMac,
   onDelete,
   onMoveToWorkspace,
   onHideUntilRestart,
@@ -91,10 +86,6 @@ export function ProjectContextMenu({
     >
       <Item label="Renommer" action={onRename} />
       <Item label="Changer la couleur" action={onChangeColor} />
-      <Item
-        label={onMac ? "Sur le Mac… (activé)" : "Sur le Mac…"}
-        action={onMacSettings}
-      />
       <div className="relative">
         <button
           onMouseEnter={() => setMoveOpen(true)}
