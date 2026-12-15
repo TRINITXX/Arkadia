@@ -210,3 +210,43 @@ describe("the images on a tool's line", () => {
     expect(withToolImages(refs, ["C:\\p\\a.png"])).toBe(refs);
   });
 });
+
+describe("the images on a tool's line, on macOS", () => {
+  const tool = (name: string, input: Record<string, string>): ChatItem => ({
+    kind: "tool",
+    id: "t",
+    name,
+    input,
+  });
+
+  it("finds a Read's image and resolves a screenshot's relative name with /", () => {
+    expect(
+      toolImagePath(
+        tool("Read", { file_path: "/Users/me/p/a.png" }),
+        "/Users/me/p",
+        "mac",
+      ),
+    ).toBe("/Users/me/p/a.png");
+    expect(
+      toolImagePath(
+        tool("mcp__playwright__browser_take_screenshot", {
+          filename: ".screenshots/v1.png",
+        }),
+        "/Users/me/p",
+        "mac",
+      ),
+    ).toBe("/Users/me/p/.screenshots/v1.png");
+  });
+
+  it("keeps an absolute screenshot name as it is", () => {
+    expect(
+      toolImagePath(
+        tool("mcp__chrome-devtools__take_screenshot", {
+          filePath: "/tmp/shot.png",
+        }),
+        "/Users/me/p",
+        "mac",
+      ),
+    ).toBe("/tmp/shot.png");
+  });
+});

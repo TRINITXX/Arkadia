@@ -9,6 +9,11 @@ import {
   resolveRelative,
   splitImagePaths,
 } from "@/lib/imagePaths";
+import {
+  currentPathPlatform,
+  isAbsoluteLocalPath,
+  type PathPlatform,
+} from "@/lib/paths";
 
 /**
  * The chat's images: under each message a strip of what was pasted in it and
@@ -140,26 +145,29 @@ export function stripRefs(refs: ImageRef[], drawn: Set<string>): ImageRef[] {
 }
 
 /** The image a `Read` call reads, if it is one. */
-export function readImagePath(item: ChatItem): string | null {
+export function readImagePath(
+  item: ChatItem,
+  platform: PathPlatform = currentPathPlatform,
+): string | null {
   if (item.kind !== "tool" || item.name !== "Read") return null;
   const path = item.input.file_path;
-  return typeof path === "string" && isImagePath(path) ? path : null;
+  return typeof path === "string" && isImagePath(path, platform) ? path : null;
 }
 
 /** A screenshot tool that saves a file: Playwright's, Chrome DevTools'. */
 const SHOT_TOOL_RE = /(?:^|__)(?:browser_)?take_screenshot$/;
-const ABSOLUTE_RE = /^[A-Za-z]:[\\/]/;
 
 /**
  * The image a call looks at or makes: the one a `Read` reads, the file a
  * screenshot tool saves (named in its input, else in its result). A name
- * without a drive is the working folder's.
+ * without a drive (a root, on the Mac) is the working folder's.
  */
 export function toolImagePath(
   item: ChatItem,
   cwd: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): string | null {
-  const read = readImagePath(item);
+  const read = readImagePath(item, platform);
   if (read || item.kind !== "tool" || !SHOT_TOOL_RE.test(item.name))
     return read;
   if (item.result?.isError) return null;
@@ -167,13 +175,13 @@ export function toolImagePath(
     (v): v is string => typeof v === "string" && v.trim() !== "",
   );
   if (named) {
-    const path = ABSOLUTE_RE.test(named)
+    const path = isAbsoluteLocalPath(named, platform)
       ? named
-      : cwd && resolveRelative(cwd, named);
-    return path && isImagePath(path) ? path : null;
+      : cwd && resolveRelative(cwd, named, platform);
+    return path && isImagePath(path, platform) ? path : null;
   }
-  const saved = splitImagePaths(item.result?.text ?? "", cwd).find(
-    (s) => s.path && isImagePath(s.path),
+  const saved = splitImagePaths(item.result?.text ?? "", cwd, platform).find(
+    (s) => s.path && isImagePath(s.path, platform),
   );
   return saved?.path ?? null;
 }

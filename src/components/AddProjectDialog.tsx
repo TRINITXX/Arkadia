@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { desktopDir } from "@tauri-apps/api/path";
 import { PROJECT_COLORS, shortenPath } from "@/store";
 import { useOverlay } from "@/lib/overlays";
+import { basename } from "@/lib/paths";
 
 interface AddProjectDialogProps {
   open: boolean;
@@ -45,12 +46,7 @@ export function AddProjectDialog({
         setPath(selected);
         // Auto-fill name with the folder's leaf if name is empty
         if (!name.trim()) {
-          const parts = selected
-            .replace(/\//g, "\\")
-            .split("\\")
-            .filter(Boolean);
-          const leaf = parts[parts.length - 1] ?? "";
-          setName(leaf);
+          setName(basename(selected));
         }
       }
     } catch (e) {

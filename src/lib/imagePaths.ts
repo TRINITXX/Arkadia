@@ -1,58 +1,92 @@
 // Detection of on-disk image paths mentioned in conversation text, so the
-// modern view can try to render them inline. Absolute Windows paths only
-// (tool inputs are near-always absolute; relative would need cwd plumbing).
+// modern view can try to render them inline. Absolute paths of the platform
+// (Windows drive paths, or macOS ones under a known root or `~/`): tool inputs
+// are near-always absolute; relative would need cwd plumbing. Every function
+// takes the platform last, defaulting to the page's own (`@/lib/paths`).
 // Videos count as images here: they show as a still of themselves and the
 // lightbox plays them (`isVideoPath` tells them apart).
+
+import {
+  currentPathPlatform,
+  isAbsoluteLocalPath,
+  pathNameCharSource,
+  pathSlashSource,
+  pathSeparator,
+  pathStartSource,
+  type PathPlatform,
+} from "@/lib/paths";
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
 /** Mirrors `video_mime` in `src-tauri/src/media.rs`. Never `.ts`: TypeScript. */
 const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpe?g|ogv|3gp)$/i;
 
-/**
- * One character of a path, for every pattern of absolute paths here (a `u`
- * one): anything Windows allows in a name but `:`, the backtick and `'`. An
- * apostrophe between two letters belongs to the name (Windows' own
- * `Capture d'écran ….png`); any other one closes a quote around the path.
- */
-const NAME_CHAR = String.raw`(?:[^\n\r"'\x60<>|?*:]|(?<=\p{L})'(?=\p{L}))`;
+const MEDIA_EXTS =
+  "png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpe?g|ogv|3gp";
 
 /**
- * Absolute Windows paths ending in an image extension, both slash styles.
- * Spaces are allowed (`…\Claude Desktop\…` is a real project root): the match
- * is lazy from the drive letter to the first image extension, and `:` can only
- * follow the drive letter, so two paths on one line never merge. An extension
- * that goes on (`demo.mp4.png`, `clip.mov-frames\1.png`) is not the end. A prose
- * false positive (`C:\dir then shot.png`) just fails its probe silently.
- * Its characters: `NAME_CHAR`.
+ * The patterns of one platform's absolute paths (all `u` ones), built once.
+ * Name characters and starts come from `@/lib/paths`.
+ *
+ * - `img`: paths ending in an image or video extension, both slash styles on
+ *   Windows. Spaces are allowed (`…\Claude Desktop\…` is a real project
+ *   root): the match is lazy from the start to the first extension, and `:`
+ *   can only follow a Windows drive letter, so two paths on one line never
+ *   merge. An extension that goes on (`demo.mp4.png`, `clip.mov-frames\1.png`)
+ *   is not the end. A prose false positive (`C:\dir then shot.png`) just
+ *   fails its probe silently.
+ * - `file`: paths to any file: lazy to the first extension that ends a name,
+ *   never a folder's (`v1.2\`). Spaces are allowed, as in `img`: a prose
+ *   false positive (`C:\proj holds app.ts`) fails its probe (`path_exists`)
+ *   and stays text. A name that starts with its dot (`.claude`, `.gitignore`)
+ *   is no file's: often a folder.
+ * - `clickable`: a whole path, a `:line:col` suffix aside. Colons only follow
+ *   the drive letter, so `https://…` never matches.
  */
-const IMG_PATH_RE = new RegExp(
-  String.raw`(?<![A-Za-z])[A-Za-z]:[\\/]${NAME_CHAR}*?\.(?:png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpe?g|ogv|3gp)\b(?![.-]\w)`,
-  "giu",
-);
+interface PathPatterns {
+  img: RegExp;
+  file: RegExp;
+  clickable: RegExp;
+}
 
-/**
- * Absolute Windows paths to any file: lazy from the drive letter to the first
- * extension that ends a name, never a folder's (`v1.2\`), both slash styles.
- * Spaces are allowed, as in `IMG_PATH_RE`: a prose false positive
- * (`C:\proj holds app.ts`) fails its probe (`path_exists`) and stays text.
- * A name that starts with its dot (`.claude`, `.gitignore`) is no file's:
- * often a folder.
- */
-const FILE_PATH_RE = new RegExp(
-  String.raw`(?<![A-Za-z])[A-Za-z]:[\\/]${NAME_CHAR}*?(?<![\\/])\.[A-Za-z0-9]{1,8}(?![\w\\/])(?![.-]\w)`,
-  "gu",
-);
+const patternCache = new Map<PathPlatform, PathPatterns>();
+
+function patternsFor(platform: PathPlatform): PathPatterns {
+  const cached = patternCache.get(platform);
+  if (cached) return cached;
+  const start = pathStartSource(platform);
+  const nameChar = pathNameCharSource(platform);
+  const slash = pathSlashSource(platform);
+  const made: PathPatterns = {
+    img: new RegExp(
+      String.raw`${start}${nameChar}*?\.(?:${MEDIA_EXTS})\b(?![.-]\w)`,
+      "giu",
+    ),
+    file: new RegExp(
+      String.raw`${start}${nameChar}*?(?<!${slash})\.[A-Za-z0-9]{1,8}(?![\w\\/])(?![.-]\w)`,
+      "gu",
+    ),
+    clickable: new RegExp(
+      String.raw`^(${start}${nameChar}+?)(?::\d+(?::\d+)?)?$`,
+      "u",
+    ),
+  };
+  patternCache.set(platform, made);
+  return made;
+}
 
 /**
  * `text` cut around the absolute paths of files other than images and videos
  * (those are `splitImagePaths`'), so the chat can draw each as a tag with its
  * name. Segments cover the whole input, in order.
  */
-export function splitFilePaths(text: string): PathSegment[] {
+export function splitFilePaths(
+  text: string,
+  platform: PathPlatform = currentPathPlatform,
+): PathSegment[] {
   const out: PathSegment[] = [];
   let cursor = 0;
-  for (const m of text.matchAll(FILE_PATH_RE)) {
-    if (isImagePath(m[0]) || isVideoPath(m[0])) continue;
+  for (const m of text.matchAll(patternsFor(platform).file)) {
+    if (isImagePath(m[0], platform) || isVideoPath(m[0], platform)) continue;
     if (m.index > cursor) out.push({ text: text.slice(cursor, m.index) });
     out.push({ text: m[0], path: m[0] });
     cursor = m.index + m[0].length;
@@ -64,24 +98,24 @@ export function splitFilePaths(text: string): PathSegment[] {
 }
 
 /** `text` when it is one file's absolute path alone (`splitFilePaths`). */
-export function filePathAlone(text: string): string | null {
-  const segments = splitFilePaths(text.trim());
+export function filePathAlone(
+  text: string,
+  platform: PathPlatform = currentPathPlatform,
+): string | null {
+  const segments = splitFilePaths(text.trim(), platform);
   return segments.length === 1 ? (segments[0].path ?? null) : null;
 }
 
-/** A whole absolute path, a `:line:col` suffix aside (`clickablePath`). */
-const CLICKABLE_PATH_RE = new RegExp(
-  String.raw`^([A-Za-z]:[\\/]${NAME_CHAR}+?)(?::\d+(?::\d+)?)?$`,
-  "u",
-);
-
 /**
- * `text` when it is an absolute Windows path, whole (a `:line:col` suffix
+ * `text` when it is an absolute path of the platform, whole (a `:line:col` suffix
  * stripped), else `null`: what a click on inline code or a tool's header
- * opens. Colons only follow the drive letter, so `https://…` never matches.
+ * opens.
  */
-export function clickablePath(text: string): string | null {
-  const m = CLICKABLE_PATH_RE.exec(text.trim());
+export function clickablePath(
+  text: string,
+  platform: PathPlatform = currentPathPlatform,
+): string | null {
+  const m = patternsFor(platform).clickable.exec(text.trim());
   return m ? m[1] : null;
 }
 
@@ -99,14 +133,20 @@ export function imagePathKey(path: string): string {
   return path.replace(/\//g, "\\").toLowerCase();
 }
 
-/** True when `path` looks like an absolute Windows path to an image file. */
-export function isImagePath(path: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(path) && IMAGE_EXT_RE.test(path.trim());
+/** True when `path` looks like an absolute path to an image file. */
+export function isImagePath(
+  path: string,
+  platform: PathPlatform = currentPathPlatform,
+): boolean {
+  return isAbsoluteLocalPath(path, platform) && IMAGE_EXT_RE.test(path.trim());
 }
 
-/** True when `path` looks like an absolute Windows path to a video file. */
-export function isVideoPath(path: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(path) && VIDEO_EXT_RE.test(path.trim());
+/** True when `path` looks like an absolute path to a video file. */
+export function isVideoPath(
+  path: string,
+  platform: PathPlatform = currentPathPlatform,
+): boolean {
+  return isAbsoluteLocalPath(path, platform) && VIDEO_EXT_RE.test(path.trim());
 }
 
 /**
@@ -120,14 +160,18 @@ export function findImagePaths(
   text: string,
   max = 12,
   baseDir?: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): string[] {
   const found: { at: number; path: string }[] = [];
-  for (const m of text.matchAll(IMG_PATH_RE)) {
+  for (const m of text.matchAll(patternsFor(platform).img)) {
     found.push({ at: m.index, path: m[0] });
   }
   if (baseDir) {
     for (const m of text.matchAll(REL_IMG_PATH_RE)) {
-      found.push({ at: m.index, path: resolveRelative(baseDir, m[0]) });
+      found.push({
+        at: m.index,
+        path: resolveRelative(baseDir, m[0], platform),
+      });
     }
     found.sort((a, b) => a.at - b.at);
   }
@@ -157,9 +201,10 @@ export interface PathSegment {
 export function splitImagePaths(
   text: string,
   baseDir?: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): PathSegment[] {
   const hits: { at: number; raw: string; path: string }[] = [];
-  for (const m of text.matchAll(IMG_PATH_RE)) {
+  for (const m of text.matchAll(patternsFor(platform).img)) {
     hits.push({ at: m.index, raw: m[0], path: m[0] });
   }
   if (baseDir) {
@@ -167,7 +212,7 @@ export function splitImagePaths(
       hits.push({
         at: m.index,
         raw: m[0],
-        path: resolveRelative(baseDir, m[0]),
+        path: resolveRelative(baseDir, m[0], platform),
       });
     }
     hits.sort((a, b) => a.at - b.at);
@@ -187,9 +232,16 @@ export function splitImagePaths(
   return out;
 }
 
-/** `rel` joined onto `baseDir` with Windows separators; `./` is dropped. */
-export function resolveRelative(baseDir: string, rel: string): string {
+/** `rel` joined onto `baseDir` with the platform's separators; `./` is dropped. */
+export function resolveRelative(
+  baseDir: string,
+  rel: string,
+  platform: PathPlatform = currentPathPlatform,
+): string {
+  const sep = pathSeparator(platform);
   const base = baseDir.replace(/[\\/]+$/, "");
-  const tail = rel.replace(/^(?:\.[\\/])+/, "").replace(/\//g, "\\");
-  return `${base}\\${tail}`;
+  const tail = rel
+    .replace(/^(?:\.[\\/])+/, "")
+    .replace(platform === "mac" ? /\\/g : /\//g, sep);
+  return `${base}${sep}${tail}`;
 }

@@ -2,6 +2,7 @@ import type { JsonObject } from "@/lib/chat/chatProtocol";
 import { toolLabel, toolRunning, type ToolItem } from "@/lib/chat/chatGroups";
 import { readImagePath } from "@/lib/chat/chatImages";
 import { isVisualTool } from "@/lib/chat/chatVisual";
+import { shortenHome } from "@/lib/paths";
 import type { LivePhase, LiveTool } from "@/lib/chat/chatState";
 
 /**
@@ -30,7 +31,7 @@ export function shortPath(path: string, cwd: string | null): string {
     if (p.toLowerCase().startsWith(root.toLowerCase()))
       return p.slice(root.length);
   }
-  const home = p.replace(/^[A-Za-z]:\/Users\/[^/]+/, "~");
+  const home = shortenHome(p);
   return home.length > 60 ? `…/${home.split("/").slice(-2).join("/")}` : home;
 }
 

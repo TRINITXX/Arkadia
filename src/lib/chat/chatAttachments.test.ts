@@ -185,3 +185,47 @@ describe("pasted images put back in the input", () => {
     expect(merged.images.map((i) => i.n)).toEqual([1, 2]);
   });
 });
+
+describe("attached paths on macOS", () => {
+  const A = "/Users/trinitx/Pictures/Capture d'écran 2026-10-31 13.09.56.png";
+  const B = "~/Documents/note de frais.pdf";
+
+  it("go quoted on the last line and come back apart from the text", () => {
+    const sent = withAttachedPaths("regarde", [A, B]);
+    expect(sent).toBe(`regarde\n\n"${A}" "${B}"`);
+    expect(splitAttachedLines(sent, "mac")).toEqual({
+      text: "regarde",
+      paths: [A, B],
+    });
+  });
+
+  it("show as cards in the frame, a bare path alone on its line too", () => {
+    expect(messageCards(`vois\n/Users/me/a.png\n"${B}"`, "mac")).toEqual({
+      text: "vois",
+      paths: ["/Users/me/a.png", B],
+    });
+  });
+
+  it("keep prose, a URL path and a bare /word as text", () => {
+    expect(messageCards("/api/users/list.json", "mac")).toEqual({
+      text: "/api/users/list.json",
+      paths: [],
+    });
+    expect(
+      messageCards("/Users/me/a.png le menu déborde", "mac").paths,
+    ).toEqual([]);
+  });
+
+  it("read a pasted text of paths, nothing else", () => {
+    expect(pastedPaths(`${A}\n/Volumes/Disk/b.mp4`, "mac")).toEqual([
+      A,
+      "/Volumes/Disk/b.mp4",
+    ]);
+    expect(pastedPaths("/Users/me/a.png\nsalut", "mac")).toBeNull();
+    expect(pastedPaths("C:\\a\\b.png", "mac")).toBeNull();
+  });
+
+  it("name a card by its last part", () => {
+    expect(fileName("/Users/me/Projets/")).toBe("Projets");
+  });
+});

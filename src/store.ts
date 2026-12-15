@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Store } from "@tauri-apps/plugin-store";
 import { DEFAULT_CUSTOM_PALETTE } from "@/lib/palettes";
 import { resolveBackgroundId } from "@/lib/backgrounds";
+import { lastParts } from "@/lib/paths";
 import {
   DEFAULT_BACKGROUND_ID,
   DEFAULT_EDITOR_PROTOCOL,
@@ -719,7 +720,5 @@ export const PROJECT_COLORS = [
 ];
 
 export function shortenPath(path: string): string {
-  const parts = path.replace(/\//g, "\\").split("\\").filter(Boolean);
-  if (parts.length <= 2) return parts.join("\\");
-  return parts.slice(-2).join("\\");
+  return lastParts(path);
 }

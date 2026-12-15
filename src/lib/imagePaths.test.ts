@@ -227,3 +227,72 @@ describe("clickablePath", () => {
     expect(clickablePath("https://example.com/a.png")).toBeNull();
   });
 });
+
+describe("on macOS", () => {
+  const MAC = "mac";
+
+  it("finds images and videos under a known root or ~/, spaces allowed", () => {
+    expect(
+      findImagePaths(
+        'voir /Users/me/Claude Desktop/a.png, "~/Projets/b.mov" et /tmp/c.jpg.',
+        12,
+        null,
+        MAC,
+      ),
+    ).toEqual([
+      "/Users/me/Claude Desktop/a.png",
+      "~/Projets/b.mov",
+      "/tmp/c.jpg",
+    ]);
+  });
+
+  it("ignores a bare /word, a URL path, a fraction and a Windows path", () => {
+    const prose =
+      "GET /api/img/logo.png, https://x.io/Users/a/b.png, and/or /tmp then c.png, C:\\a\\d.png";
+    expect(findImagePaths(prose, 12, null, MAC)).toEqual([]);
+    expect(splitFilePaths("fetch /api/users/list.json now", MAC)).toEqual([
+      { text: "fetch /api/users/list.json now" },
+    ]);
+  });
+
+  it("does not read a POSIX path on Windows", () => {
+    expect(findImagePaths("voir /Users/me/a.png", 12, null, "windows")).toEqual(
+      [],
+    );
+  });
+
+  it("resolves a relative image onto the working folder with /", () => {
+    expect(
+      splitImagePaths("voir ./.shots/y.png ok", "/Users/me/p/", MAC),
+    ).toEqual([
+      { text: "voir " },
+      { text: "./.shots/y.png", path: "/Users/me/p/.shots/y.png" },
+      { text: " ok" },
+    ]);
+  });
+
+  it("cuts the file paths of the prose, a dotfile or a folder is none", () => {
+    const text = "edit /Users/me/app/notes.md and ~/.zshrc or /Users/me/v1.2/";
+    expect(splitFilePaths(text, MAC)).toEqual([
+      { text: "edit " },
+      { text: "/Users/me/app/notes.md", path: "/Users/me/app/notes.md" },
+      { text: " and ~/.zshrc or /Users/me/v1.2/" },
+    ]);
+    expect(filePathAlone("/Users/me/a.txt", MAC)).toBe("/Users/me/a.txt");
+  });
+
+  it("opens a whole path in inline code, a :line suffix aside, never a URL", () => {
+    expect(clickablePath("/Users/me/src/a.ts:12:3", MAC)).toBe(
+      "/Users/me/src/a.ts",
+    );
+    expect(clickablePath("~/Projets/app", MAC)).toBe("~/Projets/app");
+    expect(clickablePath("/api/users", MAC)).toBeNull();
+    expect(clickablePath("https://example.com/a.png", MAC)).toBeNull();
+  });
+
+  it("tells images and videos by extension from a rooted path", () => {
+    expect(isImagePath("/Users/me/a.PNG", "mac")).toBe(true);
+    expect(isVideoPath("~/Movies/a.mov", "mac")).toBe(true);
+    expect(isImagePath("C:\\a\\b.png", "mac")).toBe(false);
+  });
+});

@@ -1,5 +1,11 @@
 import type { ChatDraft, DraftFile, DraftImage } from "@/lib/chat/chatDrafts";
 import { imagePathKey } from "@/lib/imagePaths";
+import {
+  basename,
+  currentPathPlatform,
+  pathStartSource,
+  type PathPlatform,
+} from "@/lib/paths";
 import { foldPastes, renumberPastes } from "@/lib/chat/chatPastes";
 
 /**
@@ -9,26 +15,42 @@ import { foldPastes, renumberPastes } from "@/lib/chat/chatPastes";
  * The user's frame shows them as cards again, never as text.
  */
 
-/** Characters Windows forbids in a name, `:` past the drive letter included. */
+/** Characters Windows forbids in a name, `:` past the drive letter included
+ *  (a Mac's names are held to the same, for want of a looser rule). */
 const PATH_BODY = String.raw`[^"<>|?*:\r\n]*`;
-/** An absolute Windows path, whole. */
-const ABS_PATH_RE = new RegExp(String.raw`^[A-Za-z]:[\\/]${PATH_BODY}$`);
-/** An absolute Windows path in double quotes, anywhere in a text. */
-const QUOTED_PATH_RE = new RegExp(
-  String.raw`"([A-Za-z]:[\\/]${PATH_BODY})"`,
-  "g",
-);
-/** A line made of quoted paths only. */
-const QUOTED_LINE_RE = new RegExp(
-  String.raw`^(?:"[A-Za-z]:[\\/]${PATH_BODY}"\s*)+$`,
-);
 
-/** A bare path alone on its line, as an attachment: it ends with a file's
- *  extension, so prose after a path (« …130956.png le menu déborde ») keeps
- *  the line as text. */
-const BARE_LINE_RE = new RegExp(
-  String.raw`^[A-Za-z]:[\\/]${PATH_BODY}\.[A-Za-z0-9]{1,8}$`,
-);
+/** The patterns of one platform's absolute paths (`@/lib/paths`), built once. */
+interface AttachmentPatterns {
+  /** An absolute path, whole. */
+  abs: RegExp;
+  /** An absolute path in double quotes, anywhere in a text. */
+  quoted: RegExp;
+  /** A line made of quoted paths only. */
+  quotedLine: RegExp;
+  /** A bare path alone on its line, as an attachment: it ends with a file's
+   *  extension, so prose after a path (« …130956.png le menu déborde ») keeps
+   *  the line as text. */
+  bareLine: RegExp;
+}
+
+const patternCache = new Map<PathPlatform, AttachmentPatterns>();
+
+function patternsFor(platform: PathPlatform): AttachmentPatterns {
+  const cached = patternCache.get(platform);
+  if (cached) return cached;
+  const start = pathStartSource(platform);
+  const made: AttachmentPatterns = {
+    abs: new RegExp(String.raw`^${start}${PATH_BODY}$`, "u"),
+    quoted: new RegExp(String.raw`"(${start}${PATH_BODY})"`, "gu"),
+    quotedLine: new RegExp(String.raw`^(?:"${start}${PATH_BODY}"\s*)+$`, "u"),
+    bareLine: new RegExp(
+      String.raw`^${start}${PATH_BODY}\.[A-Za-z0-9]{1,8}$`,
+      "u",
+    ),
+  };
+  patternCache.set(platform, made);
+  return made;
+}
 /** A code fence's opening or closing line. */
 const FENCE_RE = /^\s*(?:```|~~~)/;
 
@@ -39,8 +61,7 @@ let nextId = 0;
 
 /** The name a card shows: the path's last part (a folder's, too). */
 export function fileName(path: string): string {
-  const parts = path.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] ?? path;
+  return basename(path);
 }
 
 /** `paths` deduped (case and slash style ignored), first spelling kept. */
@@ -61,16 +82,17 @@ export function withAttachedPaths(text: string, paths: string[]): string {
   return text ? `${text}\n\n${line}` : line;
 }
 
-function quotedIn(line: string): string[] {
-  return [...line.matchAll(QUOTED_PATH_RE)].map((m) => m[1]);
+function quotedIn(line: string, platform: PathPlatform): string[] {
+  return [...line.matchAll(patternsFor(platform).quoted)].map((m) => m[1]);
 }
 
 /** The paths an attachment line is made of (quoted paths alone, or one
  *  bare file path alone), or null for any other line. */
-function attachedIn(line: string): string[] | null {
+function attachedIn(line: string, platform: PathPlatform): string[] | null {
+  const { quotedLine, bareLine } = patternsFor(platform);
   const bare = line.trim();
-  if (bare && QUOTED_LINE_RE.test(bare)) return quotedIn(bare);
-  return BARE_LINE_RE.test(bare) ? [bare] : null;
+  if (bare && quotedLine.test(bare)) return quotedIn(bare, platform);
+  return bareLine.test(bare) ? [bare] : null;
 }
 
 /** `text`'s lines, each told whether it sits in a code block (its fences
@@ -106,14 +128,17 @@ function tidy(lines: string[]): string {
  * A message's text without its attachment lines, and those paths. What the
  * input gets back: a path quoted inside a sentence stays where it was typed.
  */
-export function splitAttachedLines(text: string): {
+export function splitAttachedLines(
+  text: string,
+  platform: PathPlatform = currentPathPlatform,
+): {
   text: string;
   paths: string[];
 } {
   const paths: string[] = [];
   const kept: string[] = [];
   for (const { line, code } of linesOf(text)) {
-    const attached = code ? null : attachedIn(line);
+    const attached = code ? null : attachedIn(line, platform);
     if (attached) paths.push(...attached);
     else kept.push(line);
   }
@@ -125,7 +150,10 @@ export function splitAttachedLines(text: string): {
  * as a card, in reading order. A path quoted inside a sentence leaves its
  * file name there, so the sentence still reads.
  */
-export function messageCards(text: string): { text: string; paths: string[] } {
+export function messageCards(
+  text: string,
+  platform: PathPlatform = currentPathPlatform,
+): { text: string; paths: string[] } {
   const paths: string[] = [];
   const kept: string[] = [];
   for (const { line, code } of linesOf(text)) {
@@ -133,14 +161,14 @@ export function messageCards(text: string): { text: string; paths: string[] } {
       kept.push(line);
       continue;
     }
-    const attached = attachedIn(line);
+    const attached = attachedIn(line, platform);
     if (attached) {
       paths.push(...attached);
       continue;
     }
     kept.push(
       outsideCode(line, (part) =>
-        part.replace(QUOTED_PATH_RE, (_, path: string) => {
+        part.replace(patternsFor(platform).quoted, (_, path: string) => {
           paths.push(path);
           return `\`${fileName(path)}\``;
         }),
@@ -155,7 +183,11 @@ export function messageCards(text: string): { text: string; paths: string[] } {
  * quoted paths (Explorer's « Copier en tant que chemin d'accès »), or one
  * bare path per line. Whether they exist is the caller's to check.
  */
-export function pastedPaths(text: string): string[] | null {
+export function pastedPaths(
+  text: string,
+  platform: PathPlatform = currentPathPlatform,
+): string[] | null {
+  const { quotedLine, abs } = patternsFor(platform);
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -163,8 +195,8 @@ export function pastedPaths(text: string): string[] | null {
   if (lines.length === 0) return null;
   const paths: string[] = [];
   for (const line of lines) {
-    if (QUOTED_LINE_RE.test(line)) paths.push(...quotedIn(line));
-    else if (ABS_PATH_RE.test(line)) paths.push(line);
+    if (quotedLine.test(line)) paths.push(...quotedIn(line, platform));
+    else if (abs.test(line)) paths.push(line);
     else return null;
   }
   return paths.length <= MAX_PASTED_PATHS ? dedupe(paths) : null;

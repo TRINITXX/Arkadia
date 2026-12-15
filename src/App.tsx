@@ -13,6 +13,7 @@ import { AccountsPanel } from "@/components/AccountsPanel";
 import { RemindersButton } from "@/components/RemindersButton";
 import { RemindersDot } from "@/components/RemindersDot";
 import { isMacOS } from "@/lib/platform";
+import { pathRoot } from "@/lib/paths";
 import { startReminderPolling } from "@/lib/reminderStore";
 import { AccountChip } from "@/components/AccountChip";
 import { useAccounts } from "@/lib/useAccounts";
@@ -3560,7 +3561,7 @@ export function App() {
         matches.forEach((p) => onDeleteProject(p.id));
         if (a.after) {
           const parent = parentOf(projects, a.path);
-          const cwd = parent?.path ?? "C:\\";
+          const cwd = parent?.path ?? pathRoot();
           void invoke("run_detached", { command: a.after, cwd });
         }
         const label =
