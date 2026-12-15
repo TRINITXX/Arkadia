@@ -40,4 +40,6 @@ ssh mac '~/builds/bin/arkadia-mac-build.sh --no-sync'
 
 Signature : identité auto-signée « Arkadia Local Signing », dans un trousseau à elle (`~/builds/arkadia-mac/signing`, mot de passe généré, sans rapport avec celui d'Alexis). Elle ne change pas d'une compilation à l'autre : macOS garde les autorisations de l'appli. Sans ce trousseau, le script signe ad hoc.
 
+Le script quitte l'appli ouverte avant d'installer. S'il la quitte pendant que macOS affiche sa demande d'autorisation des notifications, la demande disparaît et macOS refuse ensuite sans redemander (erreur `UNErrorDomain` 1 dans le journal, mesuré le 15/12/2026) : les activer dans Réglages Système > Notifications > Arkadia (`open "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.trinitx.arkadia.mac"`).
+
 Essai sans Touch ID (écran verrouillé, par SSH) : seule une compilation de débogage l'accepte, avec `ARKADIA_MAC_SKIP_TOUCH_ID=1`.
