@@ -113,6 +113,13 @@ Mesuré ensuite par ssh (15/12, 13 h) :
 - Relancer le binaire de Chrome avec le même `--user-data-dir`, un autre `--profile-directory` et `--no-startup-window` charge ce profil dans le Chrome en cours, sans fenêtre (« Ouverture dans une session de navigateur existante »). Relancer un profil déjà chargé ne fait rien.
 - Un dossier de profil neuf dont le fichier `Preferences` porte `{"profile":{"name": …}}` avant son premier chargement prend ce nom.
 - `chrome.storage.local` de l'extension connectée porte `accountUuid`, égal au `oauthAccount.accountUuid` du `.claude.json` du compte, à côté de `bridgeDeviceId` : le Mac dit quel compte est connecté dans quel profil sans connaître les emails. Profil sans `accountUuid` : extension absente ou pas connectée.
+- Dans le service worker de l'extension (CDP `Runtime.evaluate`) : `chrome.debugger.getTargets()` donne pour chaque onglet son `tabId` et l'identifiant de sa cible CDP ; `chrome.tabs.update(id, {active:true})` et `chrome.windows.update(id, {width, height})` agissent sans donner le focus à la fenêtre (`focused` reste faux). `chrome.windows.create({focused:false})` aussi.
+- Screencast (`Page.startScreencast`, jpeg 70) : un onglet caché n'envoie aucune image, l'onglet actif d'une fenêtre sans focus en envoie (une image par changement, environ 110 à 135 Ko à 700 px de large). Le rendre actif suffit.
+
+Lot 9d-9e (choix d'Alexis du 15/12 : maquette A, « comme Chrome ») : dans l'onglet « Chrome » du panneau du Mac, rangée d'onglets façon Chrome (icône, titre, croix), barre avec Précédent, Suivant, Recharger, adresse et bouton « Voir la vraie fenêtre », puis l'image en direct. Maquette : `.screenshots/onglet-chrome-du-mac-a_v1.png`.
+- Le Mac pilote son Chrome de Claude par CDP sur 127.0.0.1:9333 : profil retrouvé par le `bridgeDeviceId` de son service worker, onglets et fenêtres par les API `chrome.*` évaluées dans ce service worker (jamais `Target.activateTarget` ni `Page.bringToFront`, qui donnent le focus), image et saisie par la cible CDP de l'onglet. La fenêtre de l'onglet montré prend la taille du panneau.
+- Seul « Voir la vraie fenêtre » met Chrome devant.
+- pc1 ouvre un onglet « Chrome » dans le panneau d'une session qui navigue sur le Mac, terminal compris, avec l'identifiant du navigateur du Mac. Sur pc1, cet onglet dit que Claude navigue dans le Chrome du Mac.
 
 Sous-lots : 9a appariement et routage sur pc1 ; 9b chats (bascule) et pilule ; essai avec Alexis devant le Mac (Chrome sans fenêtre ou caché derrière, frappe, moments où l'extension le mettrait devant) ; 9c Chrome de Claude sur le Mac (lancement, profils, identifiants remontés à pc1, notification) ; 9d-9e image en direct et saisie ; essai final avec Alexis.
 
