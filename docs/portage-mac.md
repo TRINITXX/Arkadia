@@ -99,6 +99,13 @@ But d'Alexis : travailler en local depuis le Mac grâce à Arkadia, vite même e
 - Au retour de pc1, Arkadia le rejoint tout seul, sans fermer les sessions du Mac, qui entrent dans la liste de pc1 (logo Apple, visibles sur pc1 et l'iPhone).
 - L'iPhone ne voit pas les sessions du Mac tant que pc1 est éteint.
 
+## Bouton « Mettre à jour » (choix d'Alexis du 15/12/2026 au soir)
+
+- Sur les deux machines. Une modif enregistrée sur pc1 lance la compilation des deux versions en arrière-plan (pc1 par « Rebuild Arkadia.bat », le Mac sur lui-même, à partir du dernier commit, jamais du travail en cours). Le bouton apparaît quand la version est prête : le clic ne fait que fermer et rouvrir Arkadia.
+- Écartés : compilation par GitHub (plus lente, clés de signature confiées à GitHub), serveur de mise à jour sur le VPS (utile seulement pour plusieurs Mac), compilation au clic (attente).
+- Le Mac n'a aucun certificat de signature (vérifié le 15/12) : créer un certificat auto-signé stable, sinon chaque version fait perdre les permissions (micro, Accessibilité, Enregistrement d'écran).
+- Place du bouton : maquettes à montrer.
+
 ## pc1 avant le départ
 
 - Alexis : régler le BIOS pour redémarrer après une coupure de courant (carte Gigabyte Z790 D AX, réglage de retour du courant à passer sur « toujours allumé »), taper son mot de passe pour l'ouverture de session automatique.
