@@ -18,6 +18,7 @@ Thumbs.db
 # Tauri generated
 src-tauri/gen/
 src-tauri/target/
+mac/src-tauri/gen/
 
 # Local env
 .env

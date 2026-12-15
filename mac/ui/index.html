@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Arkadia</title>
+    <link rel="stylesheet" href="start.css" />
+    <script src="start.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <p id="connecting" class="muted">Connexion à pc1…</p>
+      <section id="down" hidden>
+        <h1>pc1 ne répond pas</h1>
+        <p class="muted">
+          Vérifiez que pc1 est allumé et que Tailscale est connecté sur ce Mac.
+        </p>
+        <button id="retry" type="button">Réessayer</button>
+        <p id="next" class="muted small"></p>
+      </section>
+    </main>
+  </body>
+</html>
