@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RenderPayload } from "@/types";
 import {
+  _resetPaneTransportForTests,
+  markRemote,
+  startPeerLink,
+} from "./paneTransport";
+import {
   displayedFrame,
   dropFrame,
   getFrame,
@@ -9,6 +14,18 @@ import {
   sizeToReclaim,
   subscribeFrame,
 } from "./frameStore";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: () => Promise.resolve(),
+}));
+/** The page's listeners, by event, as Rust would call them. */
+const heard = new Map<string, (e: { payload: unknown }) => void>();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, cb: (e: { payload: unknown }) => void) => {
+    heard.set(name, cb);
+    return Promise.resolve(() => {});
+  },
+}));
 
 function frame(id: string, title = ""): RenderPayload {
   return {
@@ -32,6 +49,8 @@ function frame(id: string, title = ""): RenderPayload {
 afterEach(() => {
   dropFrame("a");
   dropFrame("b");
+  dropFrame("m1");
+  _resetPaneTransportForTests();
 });
 
 describe("frameStore", () => {
@@ -103,5 +122,40 @@ describe("frameStore", () => {
     expect(displayedFrame(held, "b", false)).toBe(f1);
     publishFrame(frame("b", "two"));
     expect(displayedFrame(held, "b", false)).toBe(f1);
+  });
+});
+
+describe("frames of a remote pane (peer-event)", () => {
+  /** The other machine's event, as Rust relays it to the page. */
+  const hear = async (payload: unknown, name = "terminal-render") => {
+    await startPeerLink();
+    heard.get("peer-event")?.({ payload: { name, payload } });
+  };
+
+  it("publishes them like local frames, to the pane's own subscribers", async () => {
+    markRemote("m1");
+    const onRemote = vi.fn();
+    const onLocal = vi.fn();
+    subscribeFrame("m1", onRemote);
+    subscribeFrame("a", onLocal);
+    const f = frame("m1", "on the Mac");
+    await hear(f);
+    expect(getFrame("m1")).toBe(f);
+    expect(onRemote).toHaveBeenCalledTimes(1);
+    expect(onLocal).not.toHaveBeenCalled();
+  });
+
+  it("drops a frame of a pane not marked remote", async () => {
+    markRemote("m1");
+    await hear(frame("a"));
+    expect(getFrame("a")).toBeNull();
+  });
+
+  it("drops what is not a frame, and the other peer events", async () => {
+    markRemote("m1");
+    await hear(null);
+    await hear({ title: "no pane" });
+    await hear(frame("m1"), "terminal-bell");
+    expect(getFrame("m1")).toBeNull();
   });
 });

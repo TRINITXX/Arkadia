@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { RenderPayload } from "@/types";
 import { holdPaneShown } from "@/lib/shownPanes";
+import { isRemote, subscribePeerEvent } from "@/lib/paneTransport";
 import { forgetDictationPane, noteDictationFrame } from "@/lib/dictationMute";
 
 const frames = new Map<string, RenderPayload>();
@@ -25,6 +26,16 @@ export function publishFrame(payload: RenderPayload): void {
   const subs = listeners.get(payload.session_id);
   if (subs) for (const cb of subs) cb();
 }
+
+// A remote pane's frames come through the peer link (`peer-event`, already
+// filtered to the panes this page shows) and land here like local ones, which
+// App publishes. Only panes marked remote: a frame for any other pane is not
+// this page's to store.
+subscribePeerEvent("terminal-render", (payload) => {
+  const frame = payload as RenderPayload;
+  if (typeof frame?.session_id === "string" && isRemote(frame.session_id))
+    publishFrame(frame);
+});
 
 /** The latest frame for a pane, or null before its first render event. */
 export function getFrame(paneId: string): RenderPayload | null {

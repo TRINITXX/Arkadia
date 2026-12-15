@@ -2,14 +2,21 @@ import { describe, expect, it, vi } from "vitest";
 
 /** The chat servers' lines, as Rust relays them (`chat-event`). */
 let relay: ((e: { payload: string }) => void) | null = null;
+/** The other machine's events (`peer-event`), as the peer link relays them. */
+let peer: ((e: { payload: unknown }) => void) | null = null;
+let peerState: ((e: { payload: unknown }) => void) | null = null;
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: (_name: string, cb: (e: { payload: string }) => void) => {
-    relay = cb;
+  listen: (name: string, cb: (e: { payload: never }) => void) => {
+    if (name === "chat-event") relay = cb;
+    if (name === "peer-event") peer = cb;
+    if (name === "peer-state") peerState = cb;
     return Promise.resolve(() => {});
   },
 }));
 /** The commands sent to the chat servers (`chat_command`), as they go out. */
 const sent: { type: string; taskId?: string }[] = [];
+/** Every call to Rust, as [command, args]: where a command went. */
+const invoked: [string, unknown][] = [];
 /**
  * A local chat's message held while its model starts (`local_model.rs`):
  * the chat's other commands wait behind it, `interrupt` and `close` go at
@@ -18,6 +25,8 @@ const sent: { type: string; taskId?: string }[] = [];
 let behind: (() => void)[] | null = null;
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (name: string, args?: { command?: { type: string } }) => {
+    if (name !== "peer_state") invoked.push([name, args]);
+    if (name === "peer_invoke") return Promise.resolve(5);
     const command = args?.command;
     if (name !== "chat_command" || !command) return Promise.resolve();
     const passes = command.type === "interrupt" || command.type === "close";
@@ -36,15 +45,21 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+const { markRemote, unmarkRemote } = await import("@/lib/paneTransport");
 const {
   IDLE_CHAT,
   chatActivity,
   chatCommand,
   chatEventsReady,
   liveServerAccounts,
+  chatServerLive,
   setWaitsForModel,
   stopAndCloseChat,
+  subscribeChat,
   subscribeChatActivity,
+  subscribeEveryChat,
+  subscribeRemoteServerExit,
+  subscribeServerExit,
 } = await import("@/lib/chat/chatEvents");
 
 describe("the chat servers running (chatEvents)", () => {
@@ -216,5 +231,159 @@ describe("a chat closed at work (stopAndCloseChat)", () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("a chat of the other machine (remote pane)", () => {
+  const hearPeer = (event: Record<string, unknown>) =>
+    peer?.({
+      payload: { name: "chat-event", payload: JSON.stringify(event) },
+    });
+
+  it("sends its commands through the peer link, without the caller's account", async () => {
+    await chatEventsReady();
+    markRemote("mac-chat");
+    invoked.length = 0;
+    const command = { type: "interrupt", chatId: "mac-chat" } as const;
+    await chatCommand("acc2", command);
+    expect(invoked).toEqual([
+      ["peer_invoke", { cmd: "chat_command", args: { command } }],
+      ["peer_result", { id: 5 }],
+    ]);
+    unmarkRemote("mac-chat");
+  });
+
+  it("keeps a local chat's command exactly as it was, even while another is remote", async () => {
+    await chatEventsReady();
+    markRemote("mac-chat");
+    invoked.length = 0;
+    const command = { type: "interrupt", chatId: "pc-chat" } as const;
+    await chatCommand("acc2", command);
+    expect(invoked).toEqual([
+      ["remote_desktop_chat_input", { pane: "pc-chat" }],
+      ["chat_command", { accountId: "acc2", command }],
+    ]);
+    unmarkRemote("mac-chat");
+  });
+
+  it("builds the chat from the lines of peer-event, as from a local line", async () => {
+    await chatEventsReady();
+    markRemote("mac-chat");
+    const seen: string[] = [];
+    const off = subscribeChat("mac-chat", (e) => seen.push(e.type));
+    hearPeer({ type: "user_sent", chatId: "mac-chat", text: "x", images: 0 });
+    expect(seen).toEqual(["user_sent"]);
+    expect(chatActivity("mac-chat").busy).toBe(true);
+    off();
+    unmarkRemote("mac-chat");
+  });
+
+  it("ignores a line of the other machine for a chat that is not its own", async () => {
+    await chatEventsReady();
+    markRemote("mac-chat");
+    const seen: string[] = [];
+    const off = subscribeChat("pc-chat", (e) => seen.push(e.type));
+    hearPeer({ type: "user_sent", chatId: "pc-chat", text: "x", images: 0 });
+    expect(seen).toEqual([]);
+    expect(chatActivity("pc-chat")).toEqual(IDLE_CHAT);
+    off();
+    unmarkRemote("mac-chat");
+  });
+
+  it("keeps its server out of this machine's: never listed, never ended by this machine's exit", async () => {
+    await chatEventsReady();
+    markRemote("mac-chat");
+    const before = liveServerAccounts();
+    await chatCommand(undefined, {
+      type: "start",
+      chatId: "pc-main",
+      cwd: "C:/p",
+    });
+    await chatCommand(undefined, {
+      type: "start",
+      chatId: "mac-chat",
+      cwd: "/Users/m/p",
+    });
+    // Both servers are keyed `main`, but only this machine's is this one's.
+    expect(liveServerAccounts()).toEqual(before);
+    expect(chatServerLive("mac-chat")).toBe(true);
+    hearPeer({ type: "user_sent", chatId: "mac-chat", text: "x", images: 0 });
+    relay?.({
+      payload: JSON.stringify({ type: "server_exit", account: "main" }),
+    });
+    expect(chatActivity("mac-chat").busy).toBe(true);
+    expect(chatServerLive("mac-chat")).toBe(true);
+    expect(liveServerAccounts()).not.toContain(undefined);
+    unmarkRemote("mac-chat");
+  });
+
+  it("ends only the other machine's chats when its server stops", async () => {
+    await chatEventsReady();
+    markRemote("mac-chat");
+    await chatCommand(undefined, {
+      type: "start",
+      chatId: "pc-main",
+      cwd: "C:/p",
+    });
+    await chatCommand(undefined, {
+      type: "start",
+      chatId: "mac-chat",
+      cwd: "/Users/m/p",
+    });
+    relay?.({
+      payload: JSON.stringify({
+        type: "user_sent",
+        chatId: "pc-main",
+        text: "x",
+        images: 0,
+      }),
+    });
+    hearPeer({ type: "user_sent", chatId: "mac-chat", text: "x", images: 0 });
+    const exits: string[] = [];
+    const remoteExits: string[] = [];
+    const offExit = subscribeServerExit((a) => exits.push(a));
+    const offRemote = subscribeRemoteServerExit((a) => remoteExits.push(a));
+    const closed: string[] = [];
+    const off = subscribeEveryChat((e) => {
+      if (e.type === "closed") closed.push(e.chatId);
+    });
+    hearPeer({ type: "server_exit", account: "main" });
+    expect(chatActivity("mac-chat")).toEqual(IDLE_CHAT);
+    expect(chatActivity("pc-main").busy).toBe(true);
+    expect(chatServerLive("mac-chat")).toBe(false);
+    expect(chatServerLive("pc-main")).toBe(true);
+    // A chat's resume after an exit hears its own machine's only.
+    expect(exits).toEqual([]);
+    expect(remoteExits).toEqual(["main"]);
+    expect(closed).toEqual(["mac-chat"]);
+    offExit();
+    offRemote();
+    off();
+    unmarkRemote("mac-chat");
+  });
+
+  it("keys a remote chat by the account its snapshot gives it", async () => {
+    await chatEventsReady();
+    markRemote("mac-acc");
+    peerState?.({
+      payload: {
+        connected: true,
+        state: {
+          active: [
+            {
+              tabs: [{ panes: [{ id: "mac-acc", chatAccount: "macAcc" }] }],
+            },
+          ],
+          groups: [],
+        },
+      },
+    });
+    // The caller names this machine's account: the Mac's own key rules.
+    await chatCommand("acc2", { type: "start", chatId: "mac-acc", cwd: "/p" });
+    hearPeer({ type: "user_sent", chatId: "mac-acc", text: "x", images: 0 });
+    hearPeer({ type: "server_exit", account: "macAcc" });
+    expect(chatActivity("mac-acc")).toEqual(IDLE_CHAT);
+    expect(chatServerLive("mac-acc")).toBe(false);
+    unmarkRemote("mac-acc");
   });
 });

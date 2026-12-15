@@ -7,12 +7,25 @@ import {
 } from "@/lib/chat/chatActivity";
 import type { ChatCommand, ChatEvent } from "@/lib/chat/chatProtocol";
 import { desktopTakesBack, SERVER_GONE } from "@/lib/chat/phoneChat";
+import {
+  getPeerState,
+  isRemote,
+  paneInvoke,
+  peerLinkReady,
+  subscribePeerEvent,
+} from "@/lib/paneTransport";
 
 /**
  * The page's link to the chat servers (`chat.rs`): one `chat-event` listener
  * for the page's whole life, dispatching each line to its chat. Chats come
  * and go, the listener stays, so it never leaks one per chat, and a chat
  * waits for it before starting: none of its first events can be missed.
+ *
+ * The chats of the other machine (`paneTransport`, a remote pane) are built
+ * from the same events, which come through the peer link (`peer-event`) into
+ * the same `dispatch`, and their commands go the same way. The two machines'
+ * servers never mix: a remote chat never counts in `liveServers`, a remote
+ * `server_exit` only ends remote chats.
  */
 
 type Listener = (event: ChatEvent) => void;
@@ -21,6 +34,7 @@ export { SERVER_GONE } from "@/lib/chat/phoneChat";
 
 const byChat = new Map<string, Set<Listener>>();
 const onExit = new Set<(account: string) => void>();
+const onRemoteExit = new Set<(account: string) => void>();
 let ready: Promise<void> | null = null;
 
 // Pure, in its own module: the iPhone app folds them too (`phoneChatFeel`).
@@ -50,6 +64,8 @@ const accountOf = new Map<string, string>();
  * the whole server (the sleep delay) goes to these only.
  */
 const liveServers = new Set<string>();
+/** The same for the other machine's servers (`liveServers` stays this one's). */
+const remoteServers = new Set<string>();
 /** Chats replaying their life after a reattach: their activity isn't current yet. */
 const replaying = new Set<string>();
 /**
@@ -112,13 +128,29 @@ function notifySoon(chatId: string): void {
   }, NOTIFY_MS);
 }
 
+/** A chat's server key on the other machine, from its last snapshot. */
+function peerChatAccount(chatId: string): string | undefined {
+  const snapshot = getPeerState().state;
+  if (!snapshot) return undefined;
+  const projects = [
+    ...snapshot.active,
+    ...snapshot.groups.flatMap((g) => g.projects),
+  ];
+  for (const project of projects)
+    for (const tab of project.tabs)
+      for (const pane of tab.panes)
+        if (pane.id === chatId && pane.chatAccount !== undefined)
+          return pane.chatAccount ?? "main";
+  return undefined;
+}
+
 function setActivity(chatId: string, next: ChatActivity): void {
   if (sameActivity(next, heardActivity(chatId))) return;
   activity.set(chatId, next);
   notifySoon(chatId);
 }
 
-function dispatch(line: string): void {
+function dispatch(line: string, remote = false): void {
   let event: ChatEvent;
   try {
     event = JSON.parse(line) as ChatEvent;
@@ -126,16 +158,17 @@ function dispatch(line: string): void {
     return;
   }
   if (event.type === "server_exit") {
-    liveServers.delete(event.account);
-    // Its chats are gone: nothing works nor waits in them any more.
+    (remote ? remoteServers : liveServers).delete(event.account);
+    // Its chats are gone: nothing works nor waits in them any more. Those of
+    // the machine it ran on, never the other's on an account of the same key.
     const gone: string[] = [];
     for (const [chatId, account] of accountOf) {
-      if (account !== event.account) continue;
+      if (account !== event.account || isRemote(chatId) !== remote) continue;
       replaying.delete(chatId);
       setActivity(chatId, IDLE_CHAT);
       gone.push(chatId);
     }
-    for (const cb of onExit) cb(event.account);
+    for (const cb of remote ? onRemoteExit : onExit) cb(event.account);
     // Each of them ended: the watch of every chat hears it as its `closed`
     // (a turn cut there is an end to notify, `chatNotify`).
     for (const chatId of gone) {
@@ -146,6 +179,8 @@ function dispatch(line: string): void {
   }
   if (!("chatId" in event) || !event.chatId) return;
   const chatId = event.chatId;
+  // A line of the other machine only counts for a chat that is its own.
+  if (remote && !isRemote(chatId)) return;
   if (event.type === "attached") replaying.add(chatId);
   // A visual's check names its server: a reloaded page reports there, even
   // for a chat it hasn't started again (`chatCommandFor`).
@@ -160,12 +195,17 @@ function dispatch(line: string): void {
   for (const cb of everyChat) cb(event);
 }
 
-/** Resolves once the page listens to the chat servers. */
+// The other machine's chat lines: the payload is the line, as a local one.
+subscribePeerEvent("chat-event", (payload) => {
+  if (typeof payload === "string") dispatch(payload, true);
+});
+
+/** Resolves once the page listens to the chat servers (and the peer link). */
 export function chatEventsReady(): Promise<void> {
   ready ??= listen<string>("chat-event", (e) => dispatch(e.payload)).then(
     () => undefined,
   );
-  return ready;
+  return ready.then(peerLinkReady);
 }
 
 /** Every chat's events, shown or not (the usage limit's watch). */
@@ -190,10 +230,21 @@ export function subscribeChat(chatId: string, cb: Listener): () => void {
   };
 }
 
-/** `account` is the server's key: an account id, or `main`. */
+/**
+ * `account` is the server's key: an account id, or `main`. Only this
+ * machine's servers: the other machine's keys may equal them.
+ */
 export function subscribeServerExit(cb: (account: string) => void): () => void {
   onExit.add(cb);
   return () => onExit.delete(cb);
+}
+
+/** The same for the other machine's servers (a remote pane's chats). */
+export function subscribeRemoteServerExit(
+  cb: (account: string) => void,
+): () => void {
+  onRemoteExit.add(cb);
+  return () => onRemoteExit.delete(cb);
 }
 
 /** A closed chat's Claude Code is gone by then: another may take its session. */
@@ -279,7 +330,8 @@ export function liveServerAccounts(): (string | undefined)[] {
  */
 export function chatServerLive(chatId: string): boolean {
   const account = accountOf.get(chatId);
-  return account !== undefined && liveServers.has(account);
+  const servers = isRemote(chatId) ? remoteServers : liveServers;
+  return account !== undefined && servers.has(account);
 }
 
 /** A command to the server that runs `chatId` (its start named the account). */
@@ -300,18 +352,36 @@ export function chatCommand(
    */
   from: "desktop" | "phone" | "auto" = "desktop",
 ): Promise<void> {
+  const remote = !!command.chatId && isRemote(command.chatId);
   // The user at the PC: a chat the phone drove goes back to the PC (no more
   // rings on the phone), as a terminal does on a key (`send_input`).
-  if (from === "desktop" && command.chatId && desktopTakesBack(command.type))
+  // (A chat of the other machine isn't on pc1's phone relay: nothing to take back.)
+  if (
+    !remote &&
+    from === "desktop" &&
+    command.chatId &&
+    desktopTakesBack(command.type)
+  )
     void invoke("remote_desktop_chat_input", { pane: command.chatId }).catch(
       () => {},
     );
   if (command.type === "start") {
-    accountOf.set(command.chatId, accountId ?? "main");
-    liveServers.add(accountId ?? "main");
+    // A remote chat runs on the account the other machine's snapshot gives
+    // it, the key of its `server_exit`: never the caller's.
+    const key = remote
+      ? (peerChatAccount(command.chatId) ?? accountId ?? "main")
+      : (accountId ?? "main");
+    accountOf.set(command.chatId, key);
+    (remote ? remoteServers : liveServers).add(key);
     // A new Claude Code (« Reprendre ») starts at rest: nothing of the
     // last one's still counts. A reattach replays from `attached` anyway.
     setActivity(command.chatId, IDLE_CHAT);
   }
+  // The other machine runs it on the account its own snapshot gives the
+  // chat: the caller's `accountId` is for this machine's servers.
+  if (remote)
+    return paneInvoke<void>(command.chatId as string, "chat_command", {
+      command,
+    }).then(() => undefined);
   return invoke("chat_command", { accountId: accountId ?? null, command });
 }

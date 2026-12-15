@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { measureCellSize } from "@/lib/cellSize";
 import { readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager";
 import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
 import { isMacOS } from "@/lib/platform";
 import { railTakesKey } from "@/lib/railEnter";
 import { getFrame, rememberDesktopSize, usePaneFrame } from "@/lib/frameStore";
+import {
+  getPeerState,
+  isRemote,
+  paneInvoke,
+  quietWhenRemote,
+  subscribePeerState,
+} from "@/lib/paneTransport";
 import { useElementVisible } from "@/lib/useElementVisible";
 import { TerminalRow } from "@/components/TerminalRow";
 import type { PaneState, TerminalFont, TerminalPalette } from "@/types";
@@ -48,9 +54,16 @@ export function Terminal({
   // still ends up rendering its initial prompt.
   useEffect(() => {
     if (getFrame(pane.id)) return;
-    void invoke("request_render", { sessionId: pane.id }).catch(() => {
-      /* session may not exist yet (race during spawn) — backend kick covers it */
-    });
+    const ask = () =>
+      void paneInvoke(pane.id, "request_render", { sessionId: pane.id }).catch(
+        () => {
+          /* session may not exist yet (race during spawn) — backend kick covers it */
+        },
+      );
+    // A remote pane is reported shown first (`shownPanes`, one microtask
+    // after the mount), as the peer link does on reconnection.
+    if (isRemote(pane.id)) void Promise.resolve().then(ask);
+    else ask();
   }, [pane.id]);
 
   // Auto-resize PTY to match the visual size of the pane.
@@ -75,10 +88,17 @@ export function Terminal({
       lastRows = rows;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        void invoke("resize_terminal", {
+        void paneInvoke(pane.id, "resize_terminal", {
           sessionId: pane.id,
           cols,
           rows,
+        }).catch((err) => {
+          // Lost (the other machine is away or busy): sent again next time.
+          if (isRemote(pane.id)) {
+            lastCols = -1;
+            lastRows = -1;
+          }
+          quietWhenRemote(pane.id)(err);
         });
       }, 50);
     };
@@ -95,7 +115,21 @@ export function Terminal({
     const rect = el.getBoundingClientRect();
     apply(rect.width - PADDING_TOTAL, rect.height - PADDING_TOTAL);
 
+    // The other machine is back: its PTY may have lost the size meanwhile.
+    let linked = getPeerState().connected;
+    const offLink = subscribePeerState(() => {
+      const now = getPeerState().connected;
+      if (now && !linked && isRemote(pane.id)) {
+        lastCols = -1;
+        lastRows = -1;
+        const r = el.getBoundingClientRect();
+        apply(r.width - PADDING_TOTAL, r.height - PADDING_TOTAL);
+      }
+      linked = now;
+    });
+
     return () => {
+      offLink();
       observer.disconnect();
       if (timer) clearTimeout(timer);
     };
@@ -112,7 +146,10 @@ export function Terminal({
       if (pendingDelta === 0) return;
       const delta = pendingDelta;
       pendingDelta = 0;
-      void invoke("scroll_terminal", { sessionId: pane.id, delta });
+      void paneInvoke(pane.id, "scroll_terminal", {
+        sessionId: pane.id,
+        delta,
+      }).catch(quietWhenRemote(pane.id));
     };
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY === 0) return;
@@ -143,7 +180,7 @@ export function Terminal({
             ? `\x1b[200~${normalized}\x1b[201~`
             : normalized;
           onUserInput?.();
-          await invoke("send_input", {
+          await paneInvoke(pane.id, "send_input", {
             sessionId: pane.id,
             bytes: Array.from(new TextEncoder().encode(payload)),
           });
@@ -164,10 +201,10 @@ export function Terminal({
     if (bytes) {
       e.preventDefault();
       onUserInput?.();
-      await invoke("send_input", {
+      await paneInvoke(pane.id, "send_input", {
         sessionId: pane.id,
         bytes: Array.from(bytes),
-      });
+      }).catch(quietWhenRemote(pane.id));
     }
   };
 
