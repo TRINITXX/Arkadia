@@ -38,19 +38,31 @@ fn served_device(api: &Value) -> Option<&str> {
 }
 
 /// What to shut down: every simulator serve-sim's `/grid/api` lists as
-/// booted, and the one it serves (`/api`) even when the grid says nothing.
+/// booted or still booting (the hook may have just started it), and the one
+/// it serves (`/api`) even when the grid says nothing. Each one once,
+/// whatever the case of its UDID, the served one last.
 fn shutdown_targets(grid: Option<&Value>, served: Option<&str>) -> Vec<String> {
-    let mut order: Vec<String> = grid
+    let served = served.map(str::to_ascii_uppercase);
+    let mut order: Vec<String> = Vec::new();
+    let listed = grid
         .and_then(|g| g.get("devices")?.as_array())
         .into_iter()
         .flatten()
-        .filter(|d| d.get("state").and_then(Value::as_str) == Some("Booted"))
+        .filter(|d| {
+            matches!(
+                d.get("state").and_then(Value::as_str),
+                Some("Booted" | "Booting")
+            )
+        })
         .filter_map(|d| d.get("device")?.as_str())
-        .filter(|udid| is_udid(udid) && Some(*udid) != served)
-        .map(str::to_string)
-        .collect();
-    order.dedup();
-    order.extend(served.map(str::to_string));
+        .filter(|udid| is_udid(udid))
+        .map(str::to_ascii_uppercase);
+    for udid in listed {
+        if Some(&udid) != served.as_ref() && !order.contains(&udid) {
+            order.push(udid);
+        }
+    }
+    order.extend(served);
     order
 }
 
@@ -124,16 +136,22 @@ mod tests {
             { "device": served, "state": "Booted" },
             { "device": duo, "state": "Booted" },
             { "device": ipad, "state": "Shutdown" },
+            { "device": duo.to_lowercase(), "state": "Booted" },
+            { "device": "2B7E39CD-BCEF-4771-A524-3813C5E5E3DB", "state": "Booting" },
             { "device": "not-a-udid; rm -rf /", "state": "Booted" },
             { "device": 7, "state": "Booted" },
         ]});
+        let booting = "2B7E39CD-BCEF-4771-A524-3813C5E5E3DB";
         assert_eq!(
-            shutdown_targets(Some(&grid), Some(served)),
-            vec![duo, served]
+            shutdown_targets(Some(&grid), Some(&served.to_lowercase())),
+            vec![duo, booting, served]
         );
         // No grid (an older serve-sim): the served device still goes.
         assert_eq!(shutdown_targets(None, Some(served)), vec![served]);
-        assert_eq!(shutdown_targets(Some(&grid), None), vec![served, duo]);
+        assert_eq!(
+            shutdown_targets(Some(&grid), None),
+            vec![served, duo, booting]
+        );
         assert!(shutdown_targets(Some(&json!({ "devices": "x" })), None).is_empty());
     }
 }
