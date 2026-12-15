@@ -5,6 +5,13 @@
  * drop): a chat's cards, a terminal's prompt in quotes.
  */
 
+import type { PaneShell } from "@/lib/shellQuote";
+
+/** The shell of a pc1 pane the page types a path into: pc1's snapshot does
+ *  not say which panes run on the Mac, so pwsh's rule, which no name escapes
+ *  in zsh either (`shellQuote`). */
+export const CLIENT_SHELL: PaneShell = "pwsh";
+
 /** What an upload needs of `fetch` (a stand-in in the tests). */
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -84,11 +91,6 @@ export function failuresNotice(failures: readonly string[]): string | null {
 /** An error's text, for the notice. */
 export function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/** The paths as the desktop types a drop into a terminal: quoted, spaced. */
-export function quotedPaths(paths: readonly string[]): string {
-  return paths.map((p) => `"${p}"`).join(" ");
 }
 
 /** The files a drag or a paste carries (no folder: it has no bytes). */

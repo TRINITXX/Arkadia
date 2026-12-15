@@ -2,21 +2,22 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   carriesFiles,
+  CLIENT_SHELL,
   failuresNotice,
   filesOf,
   messageOf,
   paneAt,
-  quotedPaths,
   uploadFiles,
 } from "@/client/clientFiles";
 import { dropPathsInChat } from "@/lib/chat/chatDrop";
+import { quotePathsForShell, refusedPathsNotice } from "@/lib/shellQuote";
 
 /**
  * Files dropped from the Finder on a pane of the page, as `App`'s drag & drop
  * does on the desktop: sent to pc1 first (`uploadFiles`), then a chat pane
  * gets their pc1 paths as cards (`dropPathsInChat`) and a terminal gets them
- * quoted in its prompt. A drop elsewhere opens nothing (the browser would
- * show the file in place of the page).
+ * quoted for its shell (`quotePathsForShell`). A drop elsewhere opens
+ * nothing (the browser would show the file in place of the page).
  */
 export function useClientDrop(
   activePaneId: string | null,
@@ -60,9 +61,11 @@ export function useClientDrop(
             );
             return;
           }
-          const bytes = Array.from(
-            new TextEncoder().encode(quotedPaths(paths)),
-          );
+          const { text, refused } = quotePathsForShell(paths, CLIENT_SHELL);
+          const left = refusedPathsNotice(refused);
+          if (left) sayRef.current(left);
+          if (!text) return;
+          const bytes = Array.from(new TextEncoder().encode(text));
           return invoke("send_input", { sessionId: paneId, bytes });
         })
         .catch((err: unknown) => sayRef.current(messageOf(err)));

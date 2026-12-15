@@ -26,6 +26,13 @@ describe("quotePathsForPrompt", () => {
     expect(quotePathsForPrompt([])).toBe("");
   });
 
+  it("keeps a downloaded name from running a command in pwsh", () => {
+    expect(quotePathsForPrompt([`${ROLL}\\a\u201c;calc;\u201c.png`])).toBe(
+      `'${ROLL}\\a\u201c;calc;\u201c.png' `,
+    );
+    expect(quotePathsForPrompt([`${ROLL}\\a\nb.png`])).toBe("");
+  });
+
   it("never appends a newline (the caller must not submit)", () => {
     expect(quotePathsForPrompt([`${ROLL}\\a.png`])).not.toMatch(/[\r\n]/);
   });

@@ -6,7 +6,6 @@ import {
   filesOf,
   MAX_UPLOAD,
   paneAt,
-  quotedPaths,
   uploadFile,
   uploadFiles,
   type Fetcher,
@@ -103,12 +102,6 @@ describe("uploadFile", () => {
 });
 
 describe("what a drop or a paste carries", () => {
-  it("quotes the paths as the desktop's terminal drop", () => {
-    expect(quotedPaths(["C:\\a b.png", "C:\\c.pdf"])).toBe(
-      '"C:\\a b.png" "C:\\c.pdf"',
-    );
-  });
-
   it("takes the files and leaves a folder out", () => {
     const png = file("a.png", "image/png");
     const item = (f: File | null, dir = false) => ({

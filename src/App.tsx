@@ -229,6 +229,7 @@ import {
   type SessionSnapshot,
 } from "@/lib/sessionSnapshot";
 import { planReattach } from "@/lib/paneReattach";
+import { quotePathsForShell, refusedPathsNotice } from "@/lib/shellQuote";
 import {
   DEFAULT_BACKGROUND_ID,
   DEFAULT_EDITOR_PROTOCOL,
@@ -495,6 +496,11 @@ export function App() {
   const paneBornAt = useRef<Map<string, number>>(new Map());
   // Panes whose shell runs on the Mac (`spawnPane`): their tab shows a mark.
   const [macPanes, setMacPanes] = useState<ReadonlySet<string>>(new Set());
+  // Read by the file drop, subscribed once: a dropped path is quoted for zsh.
+  const macPanesRef = useRef(macPanes);
+  useEffect(() => {
+    macPanesRef.current = macPanes;
+  }, [macPanes]);
   // The open-chat listener below is subscribed once: it reads the projects
   // here, for a pane whose shell has not reported its folder yet.
   const projectsRef = useRef(projects);
@@ -3149,8 +3155,14 @@ export function App() {
           );
           return;
         }
-        const quoted = paths.map((p) => `"${p}"`).join(" ");
-        const bytes = Array.from(new TextEncoder().encode(quoted));
+        // Quoted for the pane's shell: a file's name must never run a
+        // command (`shellQuote`).
+        const shell = macPanesRef.current.has(targetPaneId) ? "posix" : "pwsh";
+        const { text, refused } = quotePathsForShell(paths, shell);
+        const notice = refusedPathsNotice(refused);
+        if (notice) pushToast("error", notice);
+        if (!text) return;
+        const bytes = Array.from(new TextEncoder().encode(text));
         void invoke("send_input", { sessionId: targetPaneId, bytes });
       })
       .then((fn) => {
@@ -3163,7 +3175,7 @@ export function App() {
       cancelled = true;
       unlistenFn?.();
     };
-  }, []);
+  }, [pushToast]);
 
   // Ctrl+T new tab
   useEffect(() => {

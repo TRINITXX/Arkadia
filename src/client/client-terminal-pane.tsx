@@ -4,10 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@/components/Terminal";
 import { Lightbox } from "@/components/modern/Lightbox";
 import {
+  CLIENT_SHELL,
   failuresNotice,
   filesOf,
   messageOf,
-  quotedPaths,
   uploadFiles,
 } from "@/client/clientFiles";
 import { paneStateOf } from "@/client/clientSidebar";
@@ -17,6 +17,7 @@ import {
   pasteBytes,
 } from "@/client/clientTerminals";
 import { getFrame } from "@/lib/frameStore";
+import { quotePathsForShell, refusedPathsNotice } from "@/lib/shellQuote";
 import type { RemotePane } from "@/lib/remoteSnapshot";
 import type { TerminalPalette } from "@/types";
 import { useClientTerminalMedia } from "@/client/useClientTerminalMedia";
@@ -85,10 +86,13 @@ export function ClientTerminalPane({
         .then(({ paths, failures }) => {
           const notice = failuresNotice(failures);
           if (notice) say(notice);
-          if (paths.length === 0) return;
+          const { text, refused } = quotePathsForShell(paths, CLIENT_SHELL);
+          const left = refusedPathsNotice(refused);
+          if (left) say(left);
+          if (!text) return;
           return invoke("send_input", {
             sessionId: pane.id,
-            bytes: Array.from(new TextEncoder().encode(quotedPaths(paths))),
+            bytes: Array.from(new TextEncoder().encode(text)),
           });
         })
         .catch((err: unknown) => say(messageOf(err)));
