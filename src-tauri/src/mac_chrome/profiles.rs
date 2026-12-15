@@ -575,7 +575,7 @@ pub struct SetupView {
 
 /// Every profile with the extension's storage, and the ids it holds (or
 /// held at its last good read).
-fn profiles(ud: &Path) -> Vec<ProfileView> {
+pub(crate) fn profiles(ud: &Path) -> Vec<ProfileView> {
     profile_dirs(ud)
         .into_iter()
         .filter(|dir| store_of(ud, dir).is_dir())
@@ -633,42 +633,56 @@ pub fn mac_chrome_setup(
     name: String,
 ) -> Result<SetupView, String> {
     guard(&webview)?;
+    setup(&email, &name)
+}
+
+/// The profile folder of `key` (a lowercased email) in the table
+/// `table_file` of user data dir `ud`, made (named `name`) when the table
+/// has none or its folder was removed; true when made.
+fn profile_for(
+    ud: &Path,
+    table_file: &Path,
+    key: &str,
+    name: &str,
+) -> Result<(String, bool), String> {
+    let _setup = SETUP.lock().map_err(|e| e.to_string())?;
+    let mut table = read_table(table_file)?;
+    match table.get(key).cloned() {
+        Some(dir) if ud.join(&dir).is_dir() => Ok((dir, false)),
+        // Its folder was removed: made again under the same name.
+        Some(dir) => {
+            create_profile(ud, &dir, name)?;
+            Ok((dir, true))
+        }
+        None => {
+            let in_use = profile_dirs(ud);
+            let n = next_profile_number(in_use.iter().chain(table.values()).map(String::as_str));
+            let dir = format!("Profile {n}");
+            create_profile(ud, &dir, name)?;
+            table.insert(key.to_owned(), dir.clone());
+            if let Err(e) = write_table(table_file, &table) {
+                let _ = std::fs::remove_dir_all(ud.join(&dir));
+                return Err(e);
+            }
+            Ok((dir, true))
+        }
+    }
+}
+
+/// `mac_chrome_setup` for the app itself: the page's command, and a
+/// session of this Mac whose account has no profile yet (`session`).
+pub(crate) fn setup(email: &str, name: &str) -> Result<SetupView, String> {
     // The table and the profiles are shared with the daily app; its locks
     // hold within one process only (as `chrome_pairing`, the Lab writes none).
     if crate::lab::LAB {
         return Err("Arkadia Lab ne crée aucun profil du Chrome de Claude".into());
     }
-    check_email(&email)?;
-    check_name(&name)?;
+    check_email(email)?;
+    check_name(name)?;
     let key = email.to_lowercase();
     let ud = user_data_dir()?;
     let table_file = arkadia_dir()?.join(TABLE_FILE);
-
-    let (dir, created) = {
-        let _setup = SETUP.lock().map_err(|e| e.to_string())?;
-        let mut table = read_table(&table_file)?;
-        match table.get(&key).cloned() {
-            Some(dir) if ud.join(&dir).is_dir() => (dir, false),
-            // Its folder was removed: made again under the same name.
-            Some(dir) => {
-                create_profile(&ud, &dir, &name)?;
-                (dir, true)
-            }
-            None => {
-                let in_use = profile_dirs(&ud);
-                let n =
-                    next_profile_number(in_use.iter().chain(table.values()).map(String::as_str));
-                let dir = format!("Profile {n}");
-                create_profile(&ud, &dir, &name)?;
-                table.insert(key.clone(), dir.clone());
-                if let Err(e) = write_table(&table_file, &table) {
-                    let _ = std::fs::remove_dir_all(ud.join(&dir));
-                    return Err(e);
-                }
-                (dir, true)
-            }
-        }
-    };
+    let (dir, created) = profile_for(&ud, &table_file, &key, name)?;
 
     match step_for(ids_of(&ud, &dir).as_ref()) {
         Step::SignIn => {}
@@ -866,6 +880,42 @@ mod tests {
         assert_eq!(read_table(&file), Ok(table));
         assert!(!file.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_account_s_profile_is_made_once_past_those_in_use() {
+        let ud = temp_dir("made");
+        let table = ud.join(TABLE_FILE);
+        // Alexis's own profile, made by hand, out of the table.
+        std::fs::create_dir_all(ud.join("Profile 1")).unwrap();
+        let made = profile_for(&ud, &table, "a@b.fr", "a@b.fr (claude)").unwrap();
+        assert_eq!(made, ("Profile 2".to_owned(), true));
+        assert_eq!(read_table(&table).unwrap()["a@b.fr"], "Profile 2");
+        let prefs: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(ud.join("Profile 2/Preferences")).unwrap())
+                .unwrap();
+        assert_eq!(prefs["profile"]["name"], "a@b.fr (claude)");
+        // Asked again: the same folder, left as it is.
+        assert_eq!(
+            profile_for(&ud, &table, "a@b.fr", "other").unwrap(),
+            ("Profile 2".to_owned(), false)
+        );
+        // Another account: past every folder and entry.
+        assert_eq!(
+            profile_for(&ud, &table, "c@d.fr", "c@d.fr").unwrap(),
+            ("Profile 3".to_owned(), true)
+        );
+        // Its folder removed: made again under the same name.
+        std::fs::remove_dir_all(ud.join("Profile 2")).unwrap();
+        assert_eq!(
+            profile_for(&ud, &table, "a@b.fr", "a@b.fr (claude)").unwrap(),
+            ("Profile 2".to_owned(), true)
+        );
+        // A table that does not read is never written over.
+        std::fs::write(&table, "{").unwrap();
+        assert!(profile_for(&ud, &table, "e@f.fr", "e@f.fr").is_err());
+        assert!(!ud.join("Profile 4").exists());
+        let _ = std::fs::remove_dir_all(ud);
     }
 
     #[test]

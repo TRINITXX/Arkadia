@@ -6,8 +6,12 @@ import {
   classifyKey,
   clickCountOf,
   createInputQueue,
+  findInput,
+  FIND_MAX,
   fitViewSize,
   GONE_DEFAULT,
+  inMacChromeView,
+  isFindChord,
   INITIAL_VIEW_STATE,
   isMissingCommand,
   isSecureUrl,
@@ -675,5 +679,54 @@ describe("createInputQueue", () => {
     second.clear();
     await out.answer();
     expect(out.sent).toEqual([down(1)]);
+  });
+});
+
+describe("find (Cmd+F)", () => {
+  const key = (k: string, mods: Partial<KeyLike> = {}): KeyLike => ({
+    key: k,
+    code: "KeyF",
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...mods,
+  });
+
+  it("is Cmd+F alone", () => {
+    expect(isFindChord(key("f", { metaKey: true }))).toBe(true);
+    expect(isFindChord(key("F", { metaKey: true }))).toBe(true);
+    expect(isFindChord(key("f"))).toBe(false);
+    expect(isFindChord(key("f", { ctrlKey: true }))).toBe(false);
+    expect(isFindChord(key("f", { metaKey: true, shiftKey: true }))).toBe(
+      false,
+    );
+    expect(isFindChord(key("f", { metaKey: true, altKey: true }))).toBe(false);
+    expect(isFindChord(key("g", { metaKey: true }))).toBe(false);
+  });
+
+  it("sends a text without controls, cut at FIND_MAX, never an empty one", () => {
+    expect(findInput("été", true)).toEqual({
+      kind: "find",
+      text: "été",
+      backwards: true,
+    });
+    expect(findInput("a\nb", false)?.text).toBe("a b");
+    expect([
+      ...(findInput("é".repeat(FIND_MAX + 5), false)?.text ?? ""),
+    ]).toHaveLength(FIND_MAX);
+    expect(findInput("", false)).toBeNull();
+    expect(findInput("  \t", false)).toBeNull();
+  });
+
+  it("tells the view's keys from the chat's", () => {
+    const inside = {
+      closest: (s: string) => (s === "[data-mac-chrome-view]" ? {} : null),
+    };
+    const outside = { closest: () => null };
+    expect(inMacChromeView(inside as unknown as EventTarget)).toBe(true);
+    expect(inMacChromeView(outside as unknown as EventTarget)).toBe(false);
+    expect(inMacChromeView({} as EventTarget)).toBe(false);
+    expect(inMacChromeView(null)).toBe(false);
   });
 });

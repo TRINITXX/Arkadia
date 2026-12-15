@@ -2,17 +2,22 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   type ComponentRef,
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { LoaderCircle, RotateCw } from "lucide-react";
 import { MacChromeBar } from "@/components/mac-chrome-bar";
+import { MacChromeFind } from "@/components/mac-chrome-find";
 import { MacChromeTabs } from "@/components/mac-chrome-tabs";
 import {
   classifyKey,
   clickCountOf,
+  findInput,
+  isFindChord,
   keyInputs,
+  MAC_CHROME_VIEW_ATTR,
   modifiersOf,
   mouseButton,
   pagePoint,
@@ -51,15 +56,22 @@ function keyLike(e: KeyboardEvent): KeyLike {
  * this is mounted. Typing goes through a hidden field that has the focus
  * once the image is clicked: named keys and Cmd+A, C, X, V, Z are sent as
  * keys, all the rest (accents, dead keys, IME, emoji) as text, never both.
+ * Cmd+F opens the view's find box, never the chat's search.
  */
 export function MacChromeView({
   viewKey,
   deviceId,
+  canFind = false,
 }: {
   /** The panel item's key. */
   viewKey: string;
   /** The Mac's Chrome browser (the panel item's `macDevice`). */
   deviceId: string;
+  /**
+   * Cmd+F opens the view's find box (the unified app's shell takes `find`
+   * inputs; the thin client's shell does not, its Cmd+F stays the chat's).
+   */
+  canFind?: boolean;
 }) {
   const view = useMacChromeView({ viewKey, deviceId });
   const { areaRef, state, input } = view;
@@ -68,6 +80,9 @@ export function MacChromeView({
   // The latest image, read by handlers that outlive a render (a drag).
   const frameRef = useRef<ChromeFrame | null>(null);
   const stopDrag = useRef<(() => void) | null>(null);
+  const [finding, setFinding] = useState(false);
+  // Bumped by each Cmd+F: the open box takes the focus again.
+  const [findKey, setFindKey] = useState(0);
 
   useEffect(() => {
     frameRef.current = state.frame;
@@ -190,6 +205,16 @@ export function MacChromeView({
 
   const shown = state.tabs.find((t) => t.tabId === state.shownTabId);
 
+  function find(text: string, backwards: boolean) {
+    const event = findInput(text, backwards);
+    if (event) input(event);
+  }
+
+  function closeFind() {
+    setFinding(false);
+    fieldRef.current?.focus({ preventScroll: true });
+  }
+
   if (state.phase === "unsupported")
     return (
       <div className="flex h-full items-center justify-center px-6 text-center text-xs text-zinc-500">
@@ -198,7 +223,18 @@ export function MacChromeView({
     );
 
   return (
-    <div className="flex h-full min-h-0 flex-col text-left">
+    <div
+      {...(canFind ? { [MAC_CHROME_VIEW_ATTR]: "" } : {})}
+      // Wherever the focus is in the view (image, address bar, tabs).
+      onKeyDown={(e) => {
+        if (!canFind || !isFindChord(keyLike(e))) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setFinding(true);
+        setFindKey((k) => k + 1);
+      }}
+      className="flex h-full min-h-0 flex-col text-left"
+    >
       <MacChromeTabs
         tabs={state.tabs}
         shownTabId={state.shownTabId}
@@ -252,6 +288,9 @@ export function MacChromeView({
               className="pointer-events-none absolute left-0 top-0 size-px resize-none opacity-0"
             />
           </>
+        )}
+        {finding && state.frame && (
+          <MacChromeFind focusKey={findKey} onFind={find} onClose={closeFind} />
         )}
         {state.phase === "loading" && !state.frame && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-zinc-500">

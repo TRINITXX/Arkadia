@@ -254,7 +254,48 @@ export type ChromeInput =
       code: string;
       modifiers: number;
     }
-  | { kind: "text"; text: string };
+  | { kind: "text"; text: string }
+  /** Cmd+F: the next (or previous) match of `text` in the page. */
+  | { kind: "find"; text: string; backwards: boolean };
+
+/** The longest text a find sends (`FIND_MAX` of the shell). */
+export const FIND_MAX = 200;
+
+/** On the view's root: its keys are its own, never the chat's search. */
+export const MAC_CHROME_VIEW_ATTR = "data-mac-chrome-view";
+
+/** Whether a key event comes from inside a Chrome view (its typing field, its find box). */
+export function inMacChromeView(target: EventTarget | null): boolean {
+  // Read as anything with `closest`: an element, never a window or a node.
+  const el = target as { closest?: (selector: string) => unknown } | null;
+  return (
+    typeof el?.closest === "function" &&
+    el.closest(`[${MAC_CHROME_VIEW_ATTR}]`) !== null
+  );
+}
+
+/** Cmd+F alone: the view's find, as Ctrl+F in pc1's Chrome window. */
+export function isFindChord(e: KeyLike): boolean {
+  return (
+    e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === "f"
+  );
+}
+
+/** The find of `text`, null when there is nothing to look for. */
+export function findInput(
+  text: string,
+  backwards: boolean,
+): Extract<ChromeInput, { kind: "find" }> | null {
+  // eslint-disable-next-line no-control-regex
+  const clean = [...text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")]
+    .slice(0, FIND_MAX)
+    .join("");
+  return clean.trim() ? { kind: "find", text: clean, backwards } : null;
+}
 
 export const MOD_ALT = 1;
 export const MOD_CTRL = 2;

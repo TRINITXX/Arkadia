@@ -34,6 +34,7 @@ import { galleryImages } from "@/lib/imageGallery";
 import { toolIcon } from "@/components/modern/toolIcons";
 import type { TerminalPalette, ToolDensity } from "@/types";
 import type { AgentStateValue } from "@/lib/agentState";
+import { inMacChromeView } from "@/lib/macChromeView";
 import {
   applyDelta,
   EMPTY_CONV,
@@ -634,6 +635,8 @@ export const ModernConversationView = memo(function ModernConversationView({
   useEffect(() => {
     if (!isActive || blocks.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
+      // The Mac's Chrome view has its own find (Cmd+F there).
+      if (inMacChromeView(e.target)) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         e.stopPropagation();

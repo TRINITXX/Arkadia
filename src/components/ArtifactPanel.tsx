@@ -568,6 +568,7 @@ export function ArtifactPanel({
           {liveMacDevice && active && (
             <div className="absolute inset-0">
               <MacChromeView
+                canFind
                 key={active.key}
                 viewKey={active.key}
                 deviceId={liveMacDevice}

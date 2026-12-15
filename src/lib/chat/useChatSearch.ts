@@ -14,6 +14,7 @@ import {
   type HighlightNames,
   type Occurrence,
 } from "@/lib/domHighlight";
+import { inMacChromeView } from "@/lib/macChromeView";
 import { queryTerms } from "@/lib/searchTerms";
 
 /** What the search walks: the user's and Claude's words, nothing else
@@ -62,6 +63,8 @@ export function useChatSearch(
   useEffect(() => {
     if (!armed) return;
     const onKey = (e: KeyboardEvent) => {
+      // The Mac's Chrome view has its own find (Cmd+F there).
+      if (inMacChromeView(e.target)) return;
       if (
         (e.ctrlKey || e.metaKey) &&
         !e.altKey &&

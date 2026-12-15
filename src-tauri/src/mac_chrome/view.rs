@@ -39,6 +39,7 @@ const SIZE_MAX: f64 = 4000.0;
 const URL_MAX: usize = 2048;
 const KEY_MAX: usize = 32;
 const TEXT_MAX: usize = 2000;
+const FIND_MAX: usize = 200;
 const POINT_MAX: f64 = 10_000.0;
 const DELTA_MAX: f64 = 10_000.0;
 const MODIFIERS_MAX: u8 = 15;
@@ -101,6 +102,9 @@ const NAVIGATE_JS: &str = "(tabId, url) => chrome.tabs.update(tabId, { url }).th
 const HISTORY_JS: &str = "(tabId, action) => (action === 'back' ? chrome.tabs.goBack(tabId)
   : action === 'forward' ? chrome.tabs.goForward(tabId) : chrome.tabs.reload(tabId)).then(() => true)";
 /// « Voir la vraie fenêtre » only.
+/// Run in the shown page: `window.find` selects the match and scrolls to
+/// it, wrapping around (case-insensitive, frames left out).
+const FIND_JS: &str = "(text, backwards) => { window.find(text, false, backwards, true); }";
 const FOCUS_JS: &str = "(id) => chrome.windows.update(id, { focused: true }).then(() => true)";
 
 // ─── What the page sends, checked ───────────────────────────────────
@@ -334,6 +338,13 @@ pub enum InputEvent {
     Text {
         text: String,
     },
+    /// Cmd+F in the view: the next (or previous) match of `text` in the
+    /// page, selected and scrolled to (Chrome's own find bar is not in the
+    /// page's image).
+    Find {
+        text: String,
+        backwards: bool,
+    },
 }
 
 impl InputEvent {
@@ -368,6 +379,11 @@ impl InputEvent {
                 ..
             } => !key.is_empty() && name(key) && name(code) && *modifiers <= MODIFIERS_MAX,
             Self::Text { text } => !text.is_empty() && text.chars().count() <= TEXT_MAX,
+            Self::Find { text, .. } => {
+                !text.is_empty()
+                    && text.chars().count() <= FIND_MAX
+                    && !text.chars().any(char::is_control)
+            }
         };
         ok.then_some(())
             .ok_or_else(|| "événement de saisie invalide".into())
@@ -424,6 +440,11 @@ fn input_command(event: &InputEvent, buttons: &mut u8) -> (&'static str, Value) 
             key_params(*action, key, code, *modifiers),
         ),
         InputEvent::Text { text } => ("Input.insertText", json!({ "text": text })),
+        // The text goes as data (a JSON array), never as script.
+        InputEvent::Find { text, backwards } => (
+            "Runtime.evaluate",
+            json!({ "expression": format!("({FIND_JS})(...{})", json!([text, backwards])) }),
+        ),
     }
 }
 
@@ -866,6 +887,13 @@ async fn find_worker(device_id: &str, notes: mpsc::UnboundedSender<Note>) -> Res
         }
     }
     Err(NO_PROFILE.into())
+}
+
+/// Whether the profile whose browser is `device_id` runs in Claude's Chrome
+/// now: its extension's service worker answers (`session`).
+pub(crate) async fn loaded(device_id: &str) -> bool {
+    let (notes, _) = mpsc::unbounded_channel();
+    find_worker(device_id, notes).await.is_ok()
 }
 
 impl View {
@@ -1611,6 +1639,29 @@ mod tests {
             (method, params),
             ("Input.insertText", json!({ "text": "é" }))
         );
+    }
+
+    #[test]
+    fn a_find_sends_its_text_as_data_only() {
+        let find: InputEvent = serde_json::from_value(
+            json!({ "kind": "find", "text": "l'été\"); alert(1", "backwards": true }),
+        )
+        .unwrap();
+        assert!(find.check().is_ok());
+        let (method, params) = input_command(&find, &mut 0);
+        assert_eq!(method, "Runtime.evaluate");
+        let expected = format!("({FIND_JS})(...{})", json!(["l'été\"); alert(1", true]));
+        assert_eq!(params, json!({ "expression": expected }));
+        assert!(expected.ends_with(r#"(...["l'été\"); alert(1",true])"#));
+
+        let find = |text: &str| InputEvent::Find {
+            text: text.into(),
+            backwards: false,
+        };
+        assert!(find(&"é".repeat(FIND_MAX)).check().is_ok());
+        assert!(find(&"é".repeat(FIND_MAX + 1)).check().is_err());
+        assert!(find("").check().is_err());
+        assert!(find("a\nb").check().is_err());
     }
 
     #[test]

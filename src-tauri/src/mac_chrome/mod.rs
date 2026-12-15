@@ -10,6 +10,8 @@
 //! - `cdp`: a DevTools Protocol client, on 127.0.0.1:9333 only.
 //! - `view`: one tab's live image, its window's tabs, and the page's input,
 //!   over a Tauri `Channel`.
+//! - `session`: a session of this Mac about to use Chrome gets its
+//!   account's profile started, or made (`chrome_view_prepare`).
 //!
 //! The shell app let only pc1's page in (its own ACL manifest and origin
 //! check). Here no manifest exists (one would make every Arkadia command
@@ -20,6 +22,7 @@
 
 mod cdp;
 pub(crate) mod profiles;
+pub(crate) mod session;
 pub(crate) mod view;
 
 use tauri::webview::{PageLoadEvent, PageLoadPayload};

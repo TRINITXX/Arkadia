@@ -1761,21 +1761,37 @@ pub async fn chrome_view_prepare(
     account: String,
     engaged: Option<String>,
 ) -> Result<Prepared, String> {
-    let worker = app.clone();
     let wait_id = id.clone();
     let pane = key.clone();
     let asked = std::time::Instant::now();
+    // macOS: no window of this module there. The Mac's own sessions browse
+    // in Claude's Chrome of the Mac, shown live by the page (`mac_chrome`):
+    // their account's profile is started on demand, or made
+    // (`mac_chrome::session`), and its browser marks the pane's tab (a
+    // terminal's from this answer, a chat's from its `chrome_browser`). No
+    // pc1 window, no pairing written. A chat back on pc1's Chrome
+    // (`engaged`) starts nothing. pc1's sessions on this Chrome (the pairing
+    // lot, over the peer link) will plug in at `chrome_pairing`, not here.
+    // No profile name: the table read there is pc1's, a Mac tab keeps
+    // « Chrome ».
+    #[cfg(target_os = "macos")]
+    let result: Result<Prepared, String> = {
+        let _ = &app;
+        let ready = if engaged.as_deref() == Some("pc1") {
+            crate::mac_chrome::session::Ready::default()
+        } else {
+            crate::mac_chrome::session::prepare(&account, || write_wait(&wait_id)).await
+        };
+        let mut prepared = Prepared::on_mac(String::new(), None);
+        prepared.profile_started = ready.profile_started;
+        prepared.device_id = ready.device_id.clone();
+        prepared.mac_device_id = ready.device_id;
+        Ok(prepared)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let worker = app.clone();
+    #[cfg(not(target_os = "macos"))]
     let result = tauri::async_runtime::spawn_blocking(move || {
-        // macOS: no window of this module there. The Mac's own sessions
-        // browse in Claude's Chrome of the Mac, shown live by the page
-        // (`mac_chrome`), their tab marked by the chat's `chrome_browser`:
-        // answered at once, no pc1 window, no launch, no pairing written.
-        // pc1's sessions on this Chrome (the pairing lot, over the peer
-        // link) will plug in at `chrome_pairing`, not here. No profile
-        // name: the table read there is pc1's, a Mac tab keeps « Chrome ».
-        if cfg!(target_os = "macos") {
-            return Ok(Prepared::on_mac(String::new(), None));
-        }
         // The account's pairing first.
         let routed = crate::chrome_pairing::reconcile_for_request(&account);
         if !crate::chrome_pairing::runs_pc1_window(engaged.as_deref(), routed.target) {
