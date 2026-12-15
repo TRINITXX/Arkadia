@@ -63,6 +63,9 @@ const EXIT_POLL: Duration = Duration::from_millis(100);
 const LAST_BYTES_WAIT: Duration = Duration::from_millis(500);
 /// Ended sessions the list keeps, the newest.
 const MAX_ENDED: usize = 50;
+/// How long a closed pane's program has to end after its SIGHUP before it
+/// gets SIGKILL: one that ignores the hang-up would hold its PTY for ever.
+const KILL_GRACE: Duration = Duration::from_secs(2);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -369,6 +372,17 @@ impl Process {
         let _ = self.killer.kill();
         true
     }
+
+    /// SIGKILL to a program still running after its hang-up (`KILL_GRACE`).
+    /// `Child::kill` sends SIGHUP again, waits 200 ms, then SIGKILL, never to
+    /// a program already reaped. Whether it was still running.
+    fn kill(&mut self) -> bool {
+        if self.ended() {
+            return false;
+        }
+        let _ = self.child.kill();
+        true
+    }
 }
 
 struct Pane {
@@ -381,6 +395,9 @@ struct Pane {
     stop: AtomicBool,
     /// The page was told so (`finish`).
     closed: AtomicBool,
+    /// Held while a frame or the end goes to the page, so that no frame
+    /// follows the closed event.
+    sending: Mutex<()>,
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     process: Mutex<Process>,
@@ -396,11 +413,34 @@ impl Pane {
     /// open, so the last bytes never come), whichever comes first: frames
     /// stop, the page gets the last one and the closed event, once.
     fn finish(&self, id: &str, sink: &Sink) {
+        let _sending = lock(&self.sending);
         self.stop.store(true, Ordering::Release);
         if !self.closed.swap(true, Ordering::AcqRel) {
             sink(PaneEvent::Render(self.frame(id)));
             sink(PaneEvent::Closed(id.to_string()));
         }
+    }
+
+    /// One tick of the frame thread, after its sleep: the pending changes go
+    /// to the page if due. False once the pane has ended: the thread stops,
+    /// and nothing is sent after the closed event.
+    fn flush_tick(&self, id: &str, sink: &Sink, last_sent: &mut Instant) -> bool {
+        if self.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        if !page_ready() || !self.dirty.load(Ordering::Acquire) {
+            return true;
+        }
+        let due = frame_due(self.shown.load(Ordering::Acquire), last_sent.elapsed());
+        if due && self.dirty.swap(false, Ordering::AcqRel) {
+            let _sending = lock(&self.sending);
+            if self.stop.load(Ordering::Acquire) {
+                return false;
+            }
+            sink(PaneEvent::Render(self.frame(id)));
+            *last_sent = Instant::now();
+        }
+        true
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), String> {
@@ -522,6 +562,7 @@ impl Terms {
             shown: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            sending: Mutex::new(()),
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
             process: Mutex::new(Process::new(child)),
@@ -567,18 +608,10 @@ impl Terms {
         let flush_sink = sink.clone();
         std::thread::spawn(move || {
             let mut last_sent = Instant::now();
-            while !flush_pane.stop.load(Ordering::Acquire) {
+            loop {
                 std::thread::sleep(FRAME_INTERVAL);
-                if !page_ready() || !flush_pane.dirty.load(Ordering::Acquire) {
-                    continue;
-                }
-                let due = frame_due(
-                    flush_pane.shown.load(Ordering::Acquire),
-                    last_sent.elapsed(),
-                );
-                if due && flush_pane.dirty.swap(false, Ordering::AcqRel) {
-                    flush_sink(PaneEvent::Render(flush_pane.frame(&flush_id)));
-                    last_sent = Instant::now();
+                if !flush_pane.flush_tick(&flush_id, &flush_sink, &mut last_sent) {
+                    break;
                 }
             }
         });
@@ -643,13 +676,19 @@ impl Terms {
         Ok(())
     }
 
-    /// Ends the pane's program if it still runs (`hang_up`) and forgets the
-    /// session.
+    /// Ends the pane's program if it still runs (`hang_up`, then SIGKILL
+    /// after `KILL_GRACE` if it ignored it) and forgets the session.
     fn close(&self, id: &str) -> Result<(), String> {
         let pane = lock(&self.panes).by_id.remove(id);
         lock(&self.list).remove(id);
         if let Some(pane) = pane {
-            lock(&pane.process).hang_up();
+            pane.shown.store(false, Ordering::Release);
+            if lock(&pane.process).hang_up() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(KILL_GRACE);
+                    lock(&pane.process).kill();
+                });
+            }
         }
         Ok(())
     }
@@ -679,6 +718,11 @@ impl Terms {
         for s in sessions.iter_mut().filter(|s| s.alive) {
             if let Some(pane) = panes.by_id.get(&s.id) {
                 s.title = lock(&pane.term).title().to_string();
+                // The page heard of its end before the wait thread wrote it
+                // in the list (up to `EXIT_POLL` later).
+                if pane.closed.load(Ordering::Acquire) {
+                    s.alive = false;
+                }
             }
         }
         sessions
@@ -1103,6 +1147,7 @@ mod tests {
             shown: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            sending: Mutex::new(()),
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
             process: Mutex::new(Process::new(child)),
@@ -1214,6 +1259,76 @@ mod tests {
         // The reader's EOF, coming later, tells the page nothing more.
         pane.finish("mac-e1", &sink);
         assert_eq!(lock(&events).len(), 1);
+    }
+
+    /// The closed event can come up to `EXIT_POLL` before the wait thread
+    /// ends the session in the list: the list already says it ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_the_page_saw_end_is_listed_as_ended() {
+        let terms = Terms::load(None);
+        let pane = pane_running(&["/usr/bin/true"]);
+        lock(&terms.panes)
+            .by_id
+            .insert("mac-e1".into(), pane.clone());
+        lock(&terms.list).add(info("mac-e1", true, 1));
+        assert!(terms.list()[0].alive);
+        pane.closed.store(true, Ordering::Release);
+        assert!(!terms.list()[0].alive);
+    }
+
+    /// A program that ignores SIGHUP would keep its PTY and its place for
+    /// ever: SIGKILL follows `KILL_GRACE` after the close.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_pane_that_ignores_the_hang_up_is_killed() {
+        let terms = Terms::load(None);
+        let pane = pane_running(&["/bin/sh", "-c", "trap '' HUP; exec /bin/sleep 30"]);
+        // Time for the shell to set its trap before the hang-up.
+        std::thread::sleep(Duration::from_millis(500));
+        pane.shown.store(true, Ordering::Release);
+        lock(&terms.panes)
+            .by_id
+            .insert("mac-h1".into(), pane.clone());
+        let closed = Instant::now();
+        terms.close("mac-h1").unwrap();
+        assert!(!pane.shown.load(Ordering::Acquire));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!lock(&pane.process).ended(), "sleep should ignore SIGHUP");
+        let deadline = closed + KILL_GRACE + Duration::from_secs(3);
+        while !lock(&pane.process).ended() {
+            assert!(Instant::now() < deadline, "not killed");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(closed.elapsed() >= KILL_GRACE);
+        // Reaped: never signalled again.
+        assert!(!lock(&pane.process).kill());
+    }
+
+    /// The frame thread stops at the pane's end: no frame after the closed
+    /// event.
+    #[cfg(unix)]
+    #[test]
+    fn no_frame_follows_the_closed_event() {
+        let pane = pane_running(&["/usr/bin/true"]);
+        let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let seen = events.clone();
+        let sink: Sink = Arc::new(move |event| {
+            lock(&seen).push(match event {
+                PaneEvent::Render(_) => "frame",
+                PaneEvent::Closed(_) => "closed",
+            });
+        });
+        page_loaded();
+        let mut last_sent = Instant::now();
+        pane.shown.store(true, Ordering::Release);
+        pane.dirty.store(true, Ordering::Release);
+        assert!(pane.flush_tick("mac-f1", &sink, &mut last_sent));
+        assert_eq!(lock(&events).as_slice(), ["frame"]);
+        pane.finish("mac-f1", &sink);
+        pane.dirty.store(true, Ordering::Release);
+        assert!(!pane.flush_tick("mac-f1", &sink, &mut last_sent));
+        assert_eq!(lock(&events).as_slice(), ["frame", "frame", "closed"]);
     }
 
     /// A real PTY: zsh as a login shell in a project, its output drawn by
