@@ -99,6 +99,23 @@ export function simulatorKey(paneId: string): string {
 /** Said in the simulator tab when the device's name is not known yet. */
 export const SIMULATOR_LABEL = "iPhone";
 
+/** The panel's width while it shows the simulator: the narrowest at which
+ *  serve-sim's page keeps the device at its full size (it shrinks it
+ *  below), plus the 6 px resize strip. Measured on serve-sim 0.1.50 on
+ *  15/12/2026: an iPhone 17 Pro Max needs 340 px, an iPad Pro 13" 480. */
+export function simulatorPanelWidth(device: string | null): number {
+  return (device?.startsWith("iPad") ? 480 : 340) + 6;
+}
+
+/** Whether `change` closed the last simulator tab of every Arkadia tab:
+ *  nobody watches the Mac's simulator any more, it may shut down. */
+export function closesLastSimulator(change: ArtifactChange): boolean {
+  return (
+    change.closed.some((key) => key.startsWith(simulatorKey(""))) &&
+    !Object.values(change.state).some((tab) => tab.items.some(isSimulator))
+  );
+}
+
 /** The key of pane `paneId`'s Chrome item (and native window). */
 export function chromeKey(paneId: string): string {
   return `chrome:${paneId}`;

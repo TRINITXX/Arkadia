@@ -4,7 +4,7 @@ import { ArtifactTabRow } from "@/components/artifact-tab-row";
 import { ClientSimulatorFrame } from "@/client/client-simulator-frame";
 import type { ClientArtifactsApi } from "@/client/useClientArtifacts";
 import { usePanelWidth } from "@/client/usePanelWidth";
-import { SIMULATOR_URL } from "@/lib/artifactTabs";
+import { SIMULATOR_URL, simulatorPanelWidth } from "@/lib/artifactTabs";
 import { openUrl } from "@/lib/bridge";
 
 const iconButton =
@@ -31,14 +31,28 @@ export function ClientArtifactPanel({
   const [simulatorAttempt, setSimulatorAttempt] = useState(0);
   const hasSimulator = items.some((i) => i.kind === "simulator");
   const showsSimulator = active?.kind === "simulator";
+  // As on pc1 (`ArtifactPanel`): narrowed to the device while it shows.
+  const fixedWidth = showsSimulator
+    ? simulatorPanelWidth(active?.title ?? null)
+    : null;
 
   return (
-    <div style={{ width }} className="flex shrink-0 bg-zinc-950">
-      <div
-        onPointerDown={onResizeStart}
-        className="w-1.5 shrink-0 cursor-col-resize border-l border-zinc-800 hover:bg-zinc-700"
-        title="Glisser pour changer la largeur"
-      />
+    <div
+      style={{ width: fixedWidth ?? width }}
+      className="flex shrink-0 bg-zinc-950"
+    >
+      {fixedWidth === null ? (
+        <div
+          onPointerDown={onResizeStart}
+          className="w-1.5 shrink-0 cursor-col-resize border-l border-zinc-800 hover:bg-zinc-700"
+          title="Glisser pour changer la largeur"
+        />
+      ) : (
+        <div
+          className="w-1.5 shrink-0 border-l border-zinc-800"
+          title="Largeur ajustée au simulateur"
+        />
+      )}
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-2">
           <ArtifactTabRow

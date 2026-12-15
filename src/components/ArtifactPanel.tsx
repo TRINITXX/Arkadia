@@ -15,6 +15,7 @@ import {
   isOpenCli,
   isSimulator,
   opencliText,
+  simulatorPanelWidth,
   type ArtifactItem,
 } from "@/lib/artifactTabs";
 import { openUrl } from "@/lib/bridge";
@@ -116,6 +117,11 @@ export function ArtifactPanel({
   const hidden = useAnyOverlayOpen();
   const active = items.find((i) => i.key === activeKey) ?? items[0];
   const simulator = useSimulatorReady(isSimulator(active), simulatorAttempt);
+  // The simulator on screen: the panel narrows to the device, the width
+  // dragged for the others stays theirs.
+  const fixedWidth = isSimulator(active)
+    ? simulatorPanelWidth(active?.title ?? null)
+    : null;
   const {
     snipping,
     src: snipSrc,
@@ -130,8 +136,8 @@ export function ArtifactPanel({
   }, [width]);
 
   useEffect(() => {
-    onWidthChange(settledWidth);
-  }, [settledWidth, onWidthChange]);
+    onWidthChange(fixedWidth ?? settledWidth);
+  }, [fixedWidth, settledWidth, onWidthChange]);
 
   // Width: load once.
   useEffect(() => {
@@ -329,12 +335,22 @@ export function ArtifactPanel({
     "flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100";
 
   return (
-    <div style={{ width }} className="flex shrink-0 bg-zinc-950">
-      <div
-        onPointerDown={onResizeStart}
-        className="w-1.5 shrink-0 cursor-col-resize border-l border-zinc-800 hover:bg-zinc-700"
-        title="Glisser pour changer la largeur"
-      />
+    <div
+      style={{ width: fixedWidth ?? width }}
+      className="flex shrink-0 bg-zinc-950"
+    >
+      {fixedWidth === null ? (
+        <div
+          onPointerDown={onResizeStart}
+          className="w-1.5 shrink-0 cursor-col-resize border-l border-zinc-800 hover:bg-zinc-700"
+          title="Glisser pour changer la largeur"
+        />
+      ) : (
+        <div
+          className="w-1.5 shrink-0 border-l border-zinc-800"
+          title="Largeur ajustée au simulateur"
+        />
+      )}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* The tabs and the buttons share the top row. */}
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-2">

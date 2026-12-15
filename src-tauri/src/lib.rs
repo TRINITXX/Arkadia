@@ -37,6 +37,7 @@ mod screenshots;
 mod session_preview;
 mod session_search;
 mod sessions;
+mod simulator;
 mod terminal;
 pub mod terminal_state;
 mod uiwatch;
@@ -354,6 +355,7 @@ pub fn run() {
             artifact_view::artifact_view_hide_all,
             artifact_view::artifact_view_close,
             artifact_view::artifact_view_close_all,
+            simulator::simulator_shutdown,
             chrome_profile::artifact_open_in_browser,
             chrome_profile::chrome_profiles_list,
             chrome_profile::chrome_pairing_get,

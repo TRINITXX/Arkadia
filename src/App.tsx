@@ -68,6 +68,7 @@ import {
   closeArtifact,
   closeArtifactByKey,
   closePanel,
+  closesLastSimulator,
   dropTab,
   shownArtifact,
   hasPages,
@@ -759,11 +760,17 @@ export function App() {
   // Applies a change and closes the native windows it dropped.
   const changeArtifacts = useCallback(
     (change: (state: ArtifactsByTab) => ArtifactChange) => {
-      const { state, closed } = change(artifactsRef.current);
+      const result = change(artifactsRef.current);
+      const { state, closed } = result;
       artifactsRef.current = state;
       setArtifacts(state);
       for (const key of closed) {
         void invoke("artifact_view_close", { key }).catch(() => {});
+      }
+      // The last iPhone tab gone (its cross, the panel's, its pane's or its
+      // tab's close, here or on the Mac page): the simulator shuts down.
+      if (closesLastSimulator(result)) {
+        void invoke("simulator_shutdown").catch(() => {});
       }
     },
     [],

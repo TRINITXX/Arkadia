@@ -4,6 +4,7 @@ import {
   closeArtifact,
   closeArtifactByKey,
   closePanel,
+  closesLastSimulator,
   dropTab,
   shownArtifact,
   hasPages,
@@ -16,6 +17,7 @@ import {
   showOpenCli,
   showSimulator,
   SIMULATOR_URL,
+  simulatorPanelWidth,
   updateChrome,
   type ArtifactsByTab,
 } from "@/lib/artifactTabs";
@@ -561,6 +563,27 @@ describe("artifact tabs", () => {
       expect(
         updateChrome(named, "simulator:p1", { title: "iPhone 17 Pro Max" }),
       ).toBe(named);
+    });
+
+    it("shuts the simulator down only with the last simulator tab", () => {
+      const two = showSimulator(
+        showSimulator(withPage().state, "t1", "p1", null),
+        "t2",
+        "p2",
+        null,
+      );
+      const first = closeArtifact(two, "t1", "simulator:p1");
+      expect(closesLastSimulator(first)).toBe(false);
+      expect(closesLastSimulator(dropTab(first.state, "t2"))).toBe(true);
+      expect(closesLastSimulator(closePanel(first.state, "t2"))).toBe(true);
+      // A page closing beside the simulator leaves it on.
+      expect(closesLastSimulator(closeArtifact(two, "t1", "k1"))).toBe(false);
+    });
+
+    it("narrows the panel to the device", () => {
+      expect(simulatorPanelWidth("iPhone 17 Pro Max")).toBe(346);
+      expect(simulatorPanelWidth(null)).toBe(346);
+      expect(simulatorPanelWidth("iPad Pro 13-inch (M5)")).toBe(486);
     });
   });
 });
