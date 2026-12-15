@@ -34,7 +34,9 @@ import { AgentBadge } from "./AgentBadge";
 import { AccountDot } from "./AccountDot";
 import { HostLogo } from "./HostLogo";
 import { HostSwitch } from "./HostSwitch";
+import { UpdateButton } from "./update-button";
 import type { AccountMark } from "@/lib/accounts";
+import type { UpdateReadyView } from "@/lib/updateReady";
 
 interface SidepanelProps {
   projects: Project[];
@@ -94,6 +96,10 @@ interface SidepanelProps {
   /** The « Rappels » button, above « Sessions récentes » (nothing while
    *  no reminder is due). */
   remindersPanel: React.ReactNode;
+  /** `useUpdateReady`'s result: the « Mettre à jour » button, above
+   *  « Sessions récentes » once a newer build is ready. Absent = no button
+   *  (the Mac page runs no Arkadia of its own). */
+  update?: UpdateReadyView;
   /** Where new tabs open, and its change: the two-logo switch above
    *  « + Project ». No change handler = no switch. */
   newTabHost?: Host;
@@ -277,6 +283,7 @@ export function Sidepanel({
   accountMarks,
   accountsPanel,
   remindersPanel,
+  update,
   newTabHost,
   onNewTabHostChange,
 }: SidepanelProps) {
@@ -645,6 +652,13 @@ export function Sidepanel({
           >
             ⟳ Restaurer la session précédente
           </button>
+        )}
+        {update && (
+          <UpdateButton
+            update={update}
+            projects={projects}
+            onActivateTab={onActivateTab}
+          />
         )}
         <button
           onClick={onOpenSessions}

@@ -199,6 +199,7 @@ import {
 import { forgetDictationPane } from "@/lib/dictationMute";
 import { useRemoteSnapshot } from "@/lib/useRemoteSnapshot";
 import { useRemoteActions } from "@/lib/useRemoteActions";
+import { useUpdateReady } from "@/lib/useUpdateReady";
 import {
   runReminderAction,
   useRemindersSignal,
@@ -478,6 +479,9 @@ export function App() {
     }
     return merged;
   }, [tabs, backgroundTasks, chatRings]);
+  // The sidebar's « Mettre à jour »: a newer build is ready, and the sessions
+  // a restart would cut off (this machine's tabs only).
+  const updateReady = useUpdateReady(tabs, effectivePaneStates);
   // Sticky set of panes that have ever looked like a Claude Code session (a
   // status glyph in the terminal title — ✳ waiting, or a busy spinner). Once a
   // pane qualifies it stays flagged for the app session, so the bottom prompt
@@ -4450,6 +4454,7 @@ export function App() {
           onNewTabHostChange={setNewTabHost}
           hiddenTabIds={hiddenSidebarTabIds}
           accountMarks={accountMarks}
+          update={updateReady}
           remindersPanel={
             <RemindersButton
               projects={projects}

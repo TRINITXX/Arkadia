@@ -104,7 +104,7 @@ But d'Alexis : travailler en local depuis le Mac grâce à Arkadia, vite même e
 - Sur les deux machines. Une modif enregistrée sur pc1 lance la compilation des deux versions en arrière-plan (pc1 par « Rebuild Arkadia.bat », le Mac sur lui-même, à partir du dernier commit, jamais du travail en cours). Le bouton apparaît quand la version est prête : le clic ne fait que fermer et rouvrir Arkadia.
 - Écartés : compilation par GitHub (plus lente, clés de signature confiées à GitHub), serveur de mise à jour sur le VPS (utile seulement pour plusieurs Mac), compilation au clic (attente).
 - Le Mac n'a aucun certificat de signature (vérifié le 15/12) : créer un certificat auto-signé stable, sinon chaque version fait perdre les permissions (micro, Accessibilité, Enregistrement d'écran).
-- Place du bouton : maquettes à montrer.
+- Place du bouton (choix du 16/12) : bouton orange pleine largeur en bas de la barre, juste au-dessus de « Sessions récentes ». Si des sessions travaillent au clic, une bulle les liste et propose « Redémarrer quand elles auront fini » (bouton principal) ou « Redémarrer maintenant ». Écartés : icône dans la barre des onglets, bandeau en haut de la barre, redémarrage sans prévenir.
 
 ## Installation finale sur le Mac (à faire avec Alexis, une seule fois)
 

@@ -9,6 +9,11 @@ import { Toolbar } from "@/components/Toolbar";
 import type { AgentStateValue } from "@/lib/agentState";
 import { publishHistory, publishReminders } from "@/lib/reminderStore";
 import type { HistoryEntry, Reminder } from "@/lib/reminders";
+import {
+  busySessions,
+  NO_UPDATE,
+  type UpdateReadyView,
+} from "@/lib/updateReady";
 import type { Project, Tab, ToolbarButton } from "@/types";
 
 /**
@@ -19,7 +24,11 @@ import type { Project, Tab, ToolbarButton } from "@/types";
  * unfolded; `?v=reminders-done`: on « Faits », a launched row unfolded (the
  * clicks are simulated: `#ready` appears once the last is made). `?v=folded`:
  * the sidebar folded, the due reminders' dot on the toolbar's button that
- * unfolds it.
+ * unfolds it. The « Mettre à jour » button, its hook's result made up:
+ * `?v=update` (nothing busy), `?v=update-busy` (the popover open on two busy
+ * sessions), `?v=update-waiting` (a deferred restart waits, popover open),
+ * `?v=update-error` (a refusal under the button). The sidebar folded shows
+ * no bottom block, so the button has no folded form.
  */
 const variant = new URLSearchParams(window.location.search).get("v");
 const folded = variant === "folded";
@@ -356,6 +365,39 @@ const toolbarButtons: ToolbarButton[] = [
   },
 ];
 
+/** The hook's result for each « Mettre à jour » variant, as App would pass it. */
+const noopUpdate = () => {};
+const workingNow = busySessions(tabs, states).filter((s) => s.tabId !== "t3");
+const readyUpdate: UpdateReadyView = {
+  ready: true,
+  status: {
+    ...NO_UPDATE,
+    ready: true,
+    builtAt: new Date(now - 6 * HOUR).toISOString(),
+  },
+  busySessions: [],
+  pending: null,
+  error: null,
+  apply: noopUpdate,
+  cancel: noopUpdate,
+};
+const UPDATE_VIEWS: Record<string, UpdateReadyView> = {
+  update: readyUpdate,
+  "update-busy": { ...readyUpdate, busySessions: workingNow },
+  "update-waiting": {
+    ...readyUpdate,
+    busySessions: workingNow,
+    pending: "whenIdle",
+  },
+  "update-error": {
+    ...readyUpdate,
+    error: "l'outil de remplacement n'a pas démarré : accès refusé",
+  },
+};
+const updateView = variant ? UPDATE_VIEWS[variant] : undefined;
+/** These two open the popover, by a click on the button. */
+const opensPopover = variant === "update-busy" || variant === "update-waiting";
+
 /** The toolbar over a folded sidebar: its first button unfolds it. */
 function FoldedPreview() {
   const noop = () => {};
@@ -434,7 +476,7 @@ async function openMenu(
 
 function Preview() {
   const [active, setActive] = useState<ReadonlySet<string>>(new Set());
-  const [ready, setReady] = useState(!menuSteps);
+  const [ready, setReady] = useState(!menuSteps && !opensPopover);
   // The sidebar opens on « Inactive » and switches when a project turns active.
   useEffect(() => setActive(new Set(["ark", "life", "gta", "cockpit"])), []);
   // The menu open, as clicked; `#ready` once the last click is made.
@@ -448,13 +490,35 @@ function Preview() {
       stopped = true;
     };
   }, []);
+  // The « Mettre à jour » popover open, as clicked.
+  useEffect(() => {
+    if (!opensPopover) return;
+    let stopped = false;
+    void (async () => {
+      const button = await waitFor(
+        () =>
+          buttonWith("button", "Mettre à jour") ??
+          buttonWith("button", "Redémarre"),
+      );
+      button.click();
+      await waitFor(() => document.querySelector('[role="dialog"]'));
+      if (!stopped) setReady(true);
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, []);
   const noop = () => {};
   return (
     <div
       id="preview"
       className="relative"
       // The sidebar (224 px), the gap (8), the menu (440) and a margin.
-      style={{ height: 640, width: menuSteps ? 224 + 8 + 440 + 16 : 232 }}
+      // The update popover (280 px) is wider than the sidebar.
+      style={{
+        height: 640,
+        width: menuSteps ? 224 + 8 + 440 + 16 : updateView ? 320 : 232,
+      }}
     >
       {ready && <span id="ready" />}
       <Sidepanel
@@ -489,6 +553,7 @@ function Preview() {
         activeProjectIds={active}
         hiddenTabIds={new Set()}
         accountMarks={{}}
+        update={updateView}
         remindersPanel={
           <RemindersButton
             projects={projects}

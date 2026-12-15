@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { PaneState, Tab } from "@/types";
 import type { AgentStateValue } from "./agentState";
-import { applyDelay, busySessions, IDLE_SETTLE_MS } from "./updateReady";
+import {
+  applyDelay,
+  busySessions,
+  busyTitle,
+  formatBuiltAt,
+  IDLE_SETTLE_MS,
+  updateClick,
+  updateErrorText,
+  updateLabel,
+  updateTooltip,
+} from "./updateReady";
 
 function tab(id: string, panes: PaneState[], host?: Tab["host"]): Tab {
   return {
@@ -68,5 +78,77 @@ describe("applyDelay", () => {
   it("does nothing until asked", () => {
     expect(applyDelay(null, 0)).toBeNull();
     expect(applyDelay(null, 1)).toBeNull();
+  });
+});
+
+describe("updateClick", () => {
+  it("restarts at once when no session works", () => {
+    expect(updateClick(null, 0)).toBe("restart");
+  });
+
+  it("opens the choices while a session works", () => {
+    expect(updateClick(null, 2)).toBe("choose");
+  });
+
+  it("opens the choices again while a deferred restart waits", () => {
+    expect(updateClick("whenIdle", 1)).toBe("choose");
+    expect(updateClick("whenIdle", 0)).toBe("choose");
+  });
+});
+
+describe("updateLabel", () => {
+  it("is the button's name until a restart is asked for", () => {
+    expect(updateLabel(null, 0)).toBe("Mettre à jour");
+    expect(updateLabel(null, 3)).toBe("Mettre à jour");
+  });
+
+  it("says the restart is under way", () => {
+    expect(updateLabel("now", 0)).toBe("Redémarrage…");
+    expect(updateLabel("whenIdle", 0)).toBe("Redémarrage…");
+  });
+
+  it("counts the sessions a deferred restart waits for, singular or plural", () => {
+    expect(updateLabel("whenIdle", 1)).toBe("Redémarre après 1 session");
+    expect(updateLabel("whenIdle", 2)).toBe("Redémarre après 2 sessions");
+  });
+});
+
+describe("busyTitle", () => {
+  it("agrees with the number of sessions", () => {
+    expect(busyTitle(1)).toBe("1 session travaille encore");
+    expect(busyTitle(2)).toBe("2 sessions travaillent encore");
+    expect(busyTitle(0)).toBe("Plus aucune session ne travaille");
+  });
+});
+
+describe("formatBuiltAt", () => {
+  it("shows the build in local time, day/month then hour and minutes", () => {
+    const built = new Date(2026, 11, 16, 1, 5).toISOString();
+    expect(formatBuiltAt(built)).toBe("16/12 à 01 h 05");
+  });
+
+  it("is null when the date is absent or unreadable", () => {
+    expect(formatBuiltAt(null)).toBeNull();
+    expect(formatBuiltAt("not a date")).toBeNull();
+  });
+});
+
+describe("updateTooltip", () => {
+  it("names the build date when known, then says what a click does", () => {
+    const built = new Date(2026, 11, 16, 1, 5).toISOString();
+    expect(updateTooltip(built)).toBe(
+      "Nouvelle version prête, compilée le 16/12 à 01 h 05\nLe clic ferme et rouvre Arkadia.",
+    );
+    expect(updateTooltip(null)).toBe(
+      "Nouvelle version prête\nLe clic ferme et rouvre Arkadia.",
+    );
+  });
+});
+
+describe("updateErrorText", () => {
+  it("puts the refusal under a French sentence", () => {
+    expect(updateErrorText("already restarting")).toBe(
+      "La mise à jour n'a pas pu démarrer : already restarting",
+    );
   });
 });

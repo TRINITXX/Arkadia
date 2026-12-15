@@ -85,3 +85,68 @@ export function applyDelay(
   if (mode === "whenIdle" && busyCount === 0) return IDLE_SETTLE_MS;
   return null;
 }
+
+/**
+ * What the « Mettre à jour » button needs from `useUpdateReady` (a plain
+ * shape: the component and the dev preview never import the hook).
+ */
+export interface UpdateReadyView {
+  ready: boolean;
+  status: UpdateStatus;
+  busySessions: BusySession[];
+  /** A restart asked for and not done yet. */
+  pending: ApplyMode | null;
+  error: string | null;
+  apply: (now: boolean) => void;
+  cancel: () => void;
+}
+
+/** What a click on the button does: restart at once (nothing to cut off), or
+ *  open the choices (sessions work, or a restart already waits for them). */
+export type UpdateClick = "restart" | "choose";
+
+export function updateClick(
+  pending: ApplyMode | null,
+  busyCount: number,
+): UpdateClick {
+  return pending === "whenIdle" || busyCount > 0 ? "choose" : "restart";
+}
+
+/** The button's text: its name, the restart under way, or the sessions the
+ *  deferred restart still waits for. */
+export function updateLabel(pending: ApplyMode | null, busyCount: number) {
+  if (pending === "whenIdle" && busyCount > 0) {
+    return `Redémarre après ${busyCount} session${busyCount > 1 ? "s" : ""}`;
+  }
+  return pending ? "Redémarrage…" : "Mettre à jour";
+}
+
+/** The choices' title: « 2 sessions travaillent encore ». */
+export function busyTitle(busyCount: number): string {
+  if (busyCount === 0) return "Plus aucune session ne travaille";
+  return busyCount === 1
+    ? "1 session travaille encore"
+    : `${busyCount} sessions travaillent encore`;
+}
+
+/** `builtAt` (UTC, `YYYY-MM-DDTHH:MM:SSZ`) in local time: « 16/12 à 01 h 05 ».
+ *  Null when absent or unreadable. */
+export function formatBuiltAt(builtAt: string | null): string | null {
+  if (!builtAt) return null;
+  const date = new Date(builtAt);
+  if (Number.isNaN(date.getTime())) return null;
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(date.getDate())}/${two(date.getMonth() + 1)} à ${two(date.getHours())} h ${two(date.getMinutes())}`;
+}
+
+/** The button's tooltip. */
+export function updateTooltip(builtAt: string | null): string {
+  const built = formatBuiltAt(builtAt);
+  return `Nouvelle version prête${built ? `, compilée le ${built}` : ""}\nLe clic ferme et rouvre Arkadia.`;
+}
+
+/** The refusal of `update_apply` (Rust's text, in English) under a French
+ *  sentence. */
+export function updateErrorText(error: string): string {
+  return `La mise à jour n'a pas pu démarrer : ${error}`;
+}

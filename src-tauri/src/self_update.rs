@@ -139,15 +139,15 @@ pub async fn update_status() -> UpdateStatus {
 #[tauri::command]
 pub async fn update_apply(app: AppHandle) -> Result<(), String> {
     if !enabled() {
-        return Err("updates only apply to the installed release build".into());
+        return Err("la mise à jour ne vaut que pour l'appli installée".into());
     }
     let found = FOUND
         .lock()
         .as_ref()
         .map(|(_, f)| f.clone())
-        .ok_or("no new version is ready")?;
+        .ok_or("aucune nouvelle version n'est prête")?;
     if APPLYING.swap(true, Ordering::SeqCst) {
-        return Err("already restarting".into());
+        return Err("redémarrage déjà en cours".into());
     }
     if let Err(e) = start_helper(&found) {
         APPLYING.store(false, Ordering::SeqCst);
@@ -162,14 +162,14 @@ pub async fn update_apply(app: AppHandle) -> Result<(), String> {
 #[cfg(windows)]
 fn start_helper(found: &Found) -> Result<(), String> {
     let Found::Exe(ready) = found else {
-        return Err("not a Windows update".into());
+        return Err("cette version n'est pas pour Windows".into());
     };
-    let exe = LAUNCH_EXE.get().ok_or("launch path unknown")?;
+    let exe = LAUNCH_EXE.get().ok_or("chemin de lancement inconnu")?;
     // A new build may have started since: its exe is set aside or half done.
     if Stamp::of(exe).as_ref() != Some(ready) {
-        return Err("the new version changed, it will be offered again once built".into());
+        return Err("la nouvelle version a changé : elle reviendra une fois compilée".into());
     }
-    let dir = exe.parent().ok_or("exe without a folder")?;
+    let dir = exe.parent().ok_or("l'exécutable n'a pas de dossier")?;
     let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let powershell =
         PathBuf::from(system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
@@ -185,13 +185,13 @@ fn start_helper(found: &Found) -> Result<(), String> {
 fn start_helper(found: &Found) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let Found::Bundle(commit) = found else {
-        return Err("not a macOS update".into());
+        return Err("cette version n'est pas pour macOS".into());
     };
-    let exe = LAUNCH_EXE.get().ok_or("launch path unknown")?;
-    let app = bundle_of(exe).ok_or("not run from an app bundle")?;
-    let updates = updates_dir().ok_or("no Application Support folder")?;
+    let exe = LAUNCH_EXE.get().ok_or("chemin de lancement inconnu")?;
+    let app = bundle_of(exe).ok_or("Arkadia ne tourne pas depuis une appli installée")?;
+    let updates = updates_dir().ok_or("dossier Application Support introuvable")?;
     if app.starts_with(&updates) {
-        return Err("Arkadia runs from its own update folder".into());
+        return Err("Arkadia tourne depuis son dossier de mise à jour".into());
     }
     let claimed = updates.join(format!(".applying-{}", std::process::id()));
     claim(&updates, &claimed, commit)?;
@@ -217,14 +217,14 @@ fn start_helper(found: &Found) -> Result<(), String> {
         Ok(_) => Ok(()),
         Err(e) => {
             give_back(&updates, &claimed);
-            Err(format!("helper: {e}"))
+            Err(format!("l'outil de remplacement n'a pas démarré : {e}"))
         }
     }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn start_helper(_found: &Found) -> Result<(), String> {
-    Err("no update on this system".into())
+    Err("pas de mise à jour sur ce système".into())
 }
 
 // ---------------------------------------------------------------- Windows
@@ -450,11 +450,11 @@ fn read_ready(updates: &Path, identifier: &str) -> Option<(UpdateStatus, Found)>
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn claim(updates: &Path, claimed: &Path, commit: &str) -> Result<(), String> {
     std::fs::rename(updates.join("ready"), claimed)
-        .map_err(|e| format!("the new version is gone: {e}"))?;
+        .map_err(|e| format!("la nouvelle version a disparu : {e}"))?;
     let taken = read_json(&claimed.join("ready.json")).map(|j| j.commit);
     if taken.as_deref() != Some(commit) {
         give_back(updates, claimed);
-        return Err("another version was staged meanwhile".into());
+        return Err("une autre version est arrivée entre-temps".into());
     }
     Ok(())
 }
