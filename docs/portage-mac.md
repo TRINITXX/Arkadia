@@ -106,6 +106,14 @@ But d'Alexis : travailler en local depuis le Mac grâce à Arkadia, vite même e
 - Le Mac n'a aucun certificat de signature (vérifié le 15/12) : créer un certificat auto-signé stable, sinon chaque version fait perdre les permissions (micro, Accessibilité, Enregistrement d'écran).
 - Place du bouton : maquettes à montrer.
 
+## Installation finale sur le Mac (à faire avec Alexis, une seule fois)
+
+- Prévenir Alexis : l'installation quitte l'appli Mac actuelle (`com.trinitx.arkadia.mac`). La nouvelle (`com.trinitx.arkadia`) prend `/Applications/Arkadia.app`, compilée et signée par `scripts/mac-release.sh` (identité stable « Arkadia Local Signing »).
+- Permissions à redonner une fois (nouvel identifiant) : micro, notifications, Accessibilité, Enregistrement d'écran. Puis essayer : Touch ID au lancement, dictée réelle (onglet du Mac, onglet de pc1, chat de pc1 : le micro ne s'essaie qu'avec l'appli installée), popups de pc1 sur le Mac.
+- Copier `chime.wav`. Mettre sur le Mac la nouvelle version du crochet `~/.claude/hooks/simulator-panel.mjs` (mode macOS, testé le 15/12) et son entrée `PreToolUse` Bash dans `~/.claude/settings.json` du Mac : sans elle, l'onglet iPhone ne s'ouvre pas tout seul.
+- Créer `~/Library/Application Support/Arkadia/peer-link.json` (nom ts.net de pc1) une fois pc1 redémarré sur une version avec la liaison.
+- Suivi : `chat-server/visualHtml.ts` utilise les types Node, absents des dépendances de la page (`@types/node` à ajouter à la racine ; la compilation du Mac passe par un lien symbolique en attendant).
+
 ## pc1 avant le départ
 
 - Alexis : régler le BIOS pour redémarrer après une coupure de courant (carte Gigabyte Z790 D AX, réglage de retour du courant à passer sur « toujours allumé »), taper son mot de passe pour l'ouverture de session automatique.
