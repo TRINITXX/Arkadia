@@ -36,7 +36,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 
 But d'Alexis : travailler en local depuis le Mac grâce à Arkadia, vite même en voyage. Une session « Mac » d'aujourd'hui (réglage par projet, `ssh mac` lancé par pc1) ferait deux allers-retours par touche depuis la Thaïlande.
 
-- Un interrupteur pc1 / Mac, dans l'appli du Mac seulement. Sur « Mac », les nouvelles sessions qu'Alexis ouvre depuis le Mac tournent sur le Mac : terminaux et conversations de la vue chat (serveur des conversations sur le Mac). Celles ouvertes depuis l'écran de pc1 ou l'iPhone restent sur pc1.
+- Un interrupteur pc1 / Mac, dans l'appli du Mac seulement, en bas de la barre latérale au-dessus de « + Project » (« Nouvelles sessions sur », pc1 | Mac ; maquette A choisie le 15/12 : `.screenshots/interrupteur-pc1-mac-a-bas-de-barre_v1.png`). Sur « Mac », les nouvelles sessions qu'Alexis ouvre depuis le Mac tournent sur le Mac : terminaux et conversations de la vue chat (serveur des conversations sur le Mac). Celles ouvertes depuis l'écran de pc1 ou l'iPhone restent sur pc1.
 - Les sessions déjà ouvertes restent où elles tournent : seules les nouvelles suivent l'interrupteur.
 - pc1 garde la liste unique des onglets, comme aujourd'hui. Les onglets du Mac y figurent, mais leur calcul et le clavier restent sur le Mac : l'appli du Mac les joint en direct. Elle a toujours besoin de pc1 pour s'ouvrir.
 - Les sessions du Mac se voient partout (écran de pc1, appli iPhone), relayées par pc1, avec un logo Apple à droite.
