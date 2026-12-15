@@ -18,7 +18,15 @@ Essai du 15/12 (copie `~/builds/arkadia-port-check` sur le Mac, build debug) : l
 - Lancement : la surveillance des gels recharge la page quand l'écran est verrouillé (WKWebView ralentit une fenêtre cachée), PATH du Finder sans Homebrew, serveur téléphone et `gate` à couper sur Mac. S.
 - Perdus sur Mac sauf portage lourd : capture d'une zone d'artefact, coupure du son de Chrome pendant la dictée, `mic_wake` (inutile, micro du Mac mesuré rapide), suivi de l'image Twitch. Le volet Chrome se reprend de `mac/src-tauri` (lot 9).
 
-Estimation : 8 à 12 lots d'une demi-journée à une journée pour un Arkadia du Mac utilisable au quotidien. Ordre des lots : proposé à Alexis le 15/12, en attente de ses choix.
+Estimation : 8 à 12 lots d'une demi-journée à une journée pour un Arkadia du Mac utilisable au quotidien.
+
+Choix d'Alexis (15/12, après l'essai) :
+- Ordre des lots libre : Alexis n'utilise l'appli qu'une fois tout fini. Ordre retenu : 1 terminaux, 2 vue chat complète (chemins, serveur du chat), 3 comptes (trousseau), 4 notifications, 5 allure Mac, 6 reprise de l'appli actuelle (Touch ID, dictée, volet Chrome, onglet iPhone) et installation, 7 ouvrir les sessions de pc1 depuis le Mac.
+- L'appli actuelle du Mac reste installée jusqu'au lot 6, puis la nouvelle la remplace sous le même nom.
+- Projets : au premier lancement, le Mac copie la liste de pc1 avec les dossiers du Mac (`~/Projets/…`). Ensuite chaque machine garde sa liste.
+- Rappels : une seule liste, commune et visible sur les deux machines. Le Mac en crée et en gère aussi (lancer, demain, supprimer).
+- Hellos de quota et bascule automatique des comptes : pc1 seul.
+- Chaque lot garde pc1 identique : le code propre au Mac passe par `cfg(target_os = "macos")` ou un test de plateforme côté page.
 
 ## Le principe
 
