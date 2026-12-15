@@ -28,6 +28,17 @@ Choix d'Alexis (15/12, après l'essai) :
 - Hellos de quota et bascule automatique des comptes : pc1 seul.
 - Chaque lot garde pc1 identique : le code propre au Mac passe par `cfg(target_os = "macos")` ou un test de plateforme côté page.
 
+Outil : `scripts/mac-check.sh` (copie l'arbre sur le Mac, `check`, `test`, `build`, `run`, `log`, `eval`, `shot`). `eval` passe par un pont de test des seules versions debug (`debug_bridge.rs`, 127.0.0.1:47690 sur le Mac) : il pilote la page Mac verrouillé, `shot` capture la fenêtre seule.
+
+Avancement (15/12 au soir) : faits et vérifiés sur le Mac : lot 1 (terminal zsh, `ccd` lance Claude Code ; clavier Cmd et Option), lot 2 (chemins du Mac dans la page, serveur du chat, images, vidéos et visuels du chat, CSP, PATH du shell de connexion, surveillance des gels muette fenêtre cachée), lot 3 (comptes lus dans le trousseau par `/usr/bin/security`, sans fenêtre ; pas de hello ni de bascule automatique sur le Mac). Reste, dans l'ordre :
+- 4a crochet de signaux en node pour le Mac (popups, badges, lien volet-session) ; 4b popup, son, pastille du Dock (repris de `mac/src-tauri`).
+- 5 allure : feux tricolores, menus en français, polices du Mac, Cmd+clic sur un chemin, case « bascule automatique » cachée sur le Mac, fenêtre à la taille de l'écran.
+- Premier lancement : projets (et registre des comptes) copiés de pc1 avec les dossiers du Mac.
+- Rappels communs : dossier des rappels synchronisé par Syncthing entre les deux machines, veilleur des rappels actif sur le Mac, `rappel.mjs` qui écrit dans le dossier du Mac.
+- 6 reprise : Touch ID, dictée, volet Chrome, onglet iPhone, présence du Mac pour les notifications ; installation à la place de l'appli actuelle (permissions micro et notifications à redonner par Alexis).
+- 7 ouvrir les sessions de pc1 depuis le Mac.
+- Suivis : vérifier sur le Mac que le cadre des visuels n'atteint pas l'IPC (`frame_ipc_probe`, vérifié sous WebView2 seulement) ; `acpClient.ts close()` ne tue que l'enfant sur Mac ; test `linked_worktrees_share_the_main_repo_memory` en échec sur Mac (`/var` contre `/private/var`) ; touches mortes du clavier français à essayer ; `shot` échoue parfois juste après un lancement.
+
 ## Le principe
 
 Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les commandes, les automatismes de `~/.claude` et Playwright tournent sur pc1, comme aujourd'hui. Le Mac parle au serveur distant d'Arkadia (`src-tauri/src/remote/`, WebSocket par Tailscale), celui de l'appli iPhone. Le protocole sait déjà lancer un bouton de la barre (`runButton`, `src/lib/remoteActions.ts`), servir conversations, images et vidéos.
