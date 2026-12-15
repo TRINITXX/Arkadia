@@ -127,7 +127,9 @@ fn unlock(app: &AppHandle) {
                     app,
                     &format!("La fenêtre d'Arkadia n'a pas pu s'ouvrir : {e}"),
                 );
+                return;
             }
+            notify::ask_permission();
         }
         Outcome::Cancelled(code) => {
             eprintln!("[arkadia-mac] Touch ID cancelled (LAError {code}): quitting");

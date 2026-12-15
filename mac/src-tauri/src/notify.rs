@@ -38,8 +38,8 @@ fn guard(webview: &Webview) -> Result<(), String> {
     }
 }
 
-/// Posts a native notification (default sound). The first one makes macOS
-/// ask the user for permission.
+/// Posts a native notification (default sound), if the user allowed them
+/// (asked when the app opens, see `ask_permission`).
 #[tauri::command]
 pub fn mac_notify(
     webview: Webview,
@@ -138,6 +138,13 @@ pub fn click_script(pane_id: &str) -> String {
 pub fn init(app: &AppHandle) {
     let _ = APP.set(app.clone());
     platform::init();
+}
+
+/// Asks for the right to notify, so that macOS shows its prompt when the app
+/// opens rather than at the first notification. Answers at once, without a
+/// prompt, once the user has chosen. Call after Touch ID.
+pub fn ask_permission() {
+    platform::ask();
 }
 
 /// A notification was clicked: window to front, then the page is told.
@@ -262,27 +269,48 @@ mod platform {
         format!("arkadia-{ms}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// What the app asks for. No badge: the Dock's goes through NSDockTile,
+    /// outside this.
+    fn options() -> UNAuthorizationOptions {
+        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound
+    }
+
+    /// Why the right to notify was refused, for the log.
+    fn refusal(error: *mut NSError) -> String {
+        // SAFETY: UserNotifications passes null or a valid NSError.
+        unsafe { error.as_ref() }
+            .map(|e| e.localizedDescription().to_string())
+            .unwrap_or_else(|| "not allowed in System Settings".into())
+    }
+
+    pub fn ask() {
+        if !bundled() {
+            return;
+        }
+        let reply = RcBlock::new(|granted: Bool, error: *mut NSError| {
+            if !granted.as_bool() {
+                eprintln!("[arkadia-mac] notifications refused: {}", refusal(error));
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .requestAuthorizationWithOptions_completionHandler(options(), &reply);
+    }
+
     pub fn post(note: Note) {
         if !bundled() {
             return;
         }
-        let center = UNUserNotificationCenter::currentNotificationCenter();
-        // Asked once: macOS shows its prompt the first time, then answers
-        // at once with the user's choice.
-        // No badge: the Dock's goes through NSDockTile, outside this.
-        let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
+        // Asked again on each post: macOS answers at once with the user's
+        // choice (the prompt came when the app opened).
         let reply = RcBlock::new(move |granted: Bool, error: *mut NSError| {
             if !granted.as_bool() {
-                // SAFETY: UserNotifications passes null or a valid NSError.
-                let why = unsafe { error.as_ref() }
-                    .map(|e| e.localizedDescription().to_string())
-                    .unwrap_or_else(|| "not allowed in System Settings".into());
-                eprintln!("[arkadia-mac] notification refused: {why}");
+                eprintln!("[arkadia-mac] notification refused: {}", refusal(error));
                 return;
             }
             add(&note);
         });
-        center.requestAuthorizationWithOptions_completionHandler(options, &reply);
+        UNUserNotificationCenter::currentNotificationCenter()
+            .requestAuthorizationWithOptions_completionHandler(options(), &reply);
     }
 
     fn add(note: &Note) {
@@ -319,6 +347,8 @@ mod platform {
     use super::Note;
 
     pub fn init() {}
+
+    pub fn ask() {}
 
     pub fn post(_note: Note) {}
 }

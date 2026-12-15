@@ -11,7 +11,7 @@ Petite appli Tauri 2 pour macOS, à part de l'appli Windows (`src-tauri/`, `src/
 ## Notifications, pastille du Dock et présence
 
 - Avant ses scripts, la page de pc1 (et elle seule) reçoit `window.__ARKADIA_MAC_SHELL__ = { version: 1 }`.
-- `mac_notify { title, body, paneId }` : notification macOS, son par défaut, affichée aussi quand l'appli est au premier plan. Titre coupé à 120 caractères, texte à 500, `paneId` de 1 à 200 caractères sans caractère de contrôle. La première demande fait poser la question par macOS (Réglages Système > Notifications > Arkadia ensuite).
+- `mac_notify { title, body, paneId }` : notification macOS, son par défaut, affichée aussi quand l'appli est au premier plan. Titre coupé à 120 caractères, texte à 500, `paneId` de 1 à 200 caractères sans caractère de contrôle. macOS demande l'autorisation à l'ouverture de la fenêtre, après Touch ID (Réglages Système > Notifications > Arkadia ensuite).
 - `mac_set_badge { count }` : pastille du Dock, entier de 0 (effacée) à 9999.
 - Hors d'un paquet `.app` (`cargo run`), pas de notification : UserNotifications y ferait planter l'appli.
 - Clic sur une notification : la fenêtre passe devant, la page reçoit `arkadia-mac-notification-click` (`detail.paneId`). Si l'appli était fermée, le clic l'ouvre (Touch ID) mais le volet n'est pas transmis.
