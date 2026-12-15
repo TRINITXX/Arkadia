@@ -25,6 +25,12 @@ fn main() {
     if let Some(store) = arkadia_lib::chrome_pairing::read_arg() {
         return arkadia_lib::chrome_pairing::run_child(&store);
     }
+    // macOS: the ids of a profile of Claude's own Chrome, read the same way
+    // (see `mac_chrome`).
+    #[cfg(target_os = "macos")]
+    if let Some(store) = arkadia_lib::mac_chrome::read_arg() {
+        return arkadia_lib::mac_chrome::run_child(&store);
+    }
     // The phone companion's always-on gate: same exe, no window (see `gate`).
     if arkadia_lib::gate::is_gate_mode() {
         return arkadia_lib::gate::run();

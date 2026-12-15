@@ -30,6 +30,9 @@ pub mod lab;
 mod local_model;
 pub mod login_path;
 mod mac_auth;
+// Claude's own Chrome on the Mac, and its live view in the panel.
+#[cfg(target_os = "macos")]
+pub mod mac_chrome;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 mod media;
@@ -192,6 +195,12 @@ pub fn run() {
                 }
             }
         }));
+    }
+    // macOS: a reload of the page ends its views of Claude's Chrome
+    // (`mac_chrome`).
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.on_page_load(mac_chrome::on_page_load);
     }
 
     builder
@@ -478,6 +487,32 @@ pub fn run() {
             remote::peer_link::peer_act,
             remote::peer_link::peer_result,
             remote::peer_link::peer_state,
+            // macOS only: Claude's own Chrome (`mac_chrome`). Absent
+            // elsewhere, so a call there fails as an unknown command.
+            #[cfg(target_os = "macos")]
+            mac_chrome::profiles::mac_chrome_profiles,
+            #[cfg(target_os = "macos")]
+            mac_chrome::profiles::mac_chrome_start,
+            #[cfg(target_os = "macos")]
+            mac_chrome::profiles::mac_chrome_setup,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_open,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_resize,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_select,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_close_tab,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_navigate,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_history,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_input,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_show_window,
+            #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_close,
         ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -499,6 +534,10 @@ pub fn run() {
                 messages_only::forget_all();
                 // The panes' Chrome windows close with their sessions.
                 chrome_view::on_exit(app);
+                // macOS: the views of Claude's Chrome stop (Chrome itself
+                // outlives Arkadia).
+                #[cfg(target_os = "macos")]
+                mac_chrome::close_all();
                 // The Twitch PiP goes back where it was before Arkadia came in front.
                 if pip_follow::ENABLED {
                     pip_follow::restore_on_exit();
@@ -1127,6 +1166,7 @@ mod tests {
             "get_text_range",
             "list_live_panes",
             "list_message_markers",
+            "mac_chrome_view_close",
             "navigate_message",
             "open_path",
             "pane_resume_cwd",
