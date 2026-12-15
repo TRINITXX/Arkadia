@@ -5,12 +5,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State as AxState};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::Router;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,7 @@ use super::access::{self, decide, wake_relay, Access, RequestInfo, Role};
 use super::client::{self, Cut, Relay};
 use super::peer::is_tailscale_daemon;
 use super::phone::{save_push_token, FOLLOW};
+use super::upload;
 use super::{RemoteHub, PORT};
 use crate::conversation::{
     evict_phone_cache, image_bytes, read_conversation_delta_for_phone, ConvCacheMap,
@@ -108,6 +110,7 @@ pub async fn serve(app: AppHandle, hub: Arc<RemoteHub>, access: Arc<Access>) {
         .route("/image", get(image_route))
         .route("/thumb", get(thumb_route))
         .route("/video", get(video_route))
+        .route("/upload", post(upload_route))
         .fallback(get(static_route))
         .with_state(Ctx { app, hub, access });
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -350,6 +353,83 @@ async fn video_route(
             .into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// A file dropped or pasted on the Mac page, saved in `upload::upload_dir`
+/// under a cleaned name (`upload::file_name`): its path on this PC, as JSON
+/// (`{"path": …}`). Client devices only, and only the page's own fetches: a
+/// page elsewhere could otherwise fill the disk.
+async fn upload_route(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
+    AxState(ctx): AxState<Ctx>,
+    body: Body,
+) -> Response {
+    let Ok(device) = ctx.check(peer, &headers, false) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let role = device.and_then(|ip| access::role(&ctx.access.tailnet(), ip));
+    let same_origin =
+        headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("same-origin");
+    if !may_upload(role) || !same_origin {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Announced too big: refused before a file is made.
+    let announced = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if announced.is_some_and(|n| n > upload::MAX_UPLOAD as u64) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let Some(name) = upload::file_name(&query.name) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        let dir = upload::upload_dir();
+        let now = std::time::SystemTime::now();
+        upload::prune(&dir, now);
+        upload::create(&dir, &name, now)
+    })
+    .await;
+    let (file, path) = match created {
+        Ok(Ok(created)) => created,
+        Ok(Err(e)) => {
+            log_line(&format!("[remote] client file not saved: {e}"));
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    // Never half a file: a chat would read it as the whole.
+    let partial = upload::Partial::new(path);
+    let mut file = tokio::fs::File::from_std(file);
+    let written = upload::write_body(&mut file, body.into_data_stream(), upload::MAX_UPLOAD).await;
+    drop(file);
+    let (status, why) = match written {
+        Ok(_) => {
+            let path = partial.keep();
+            log_line(&format!("[remote] client file saved: {}", path.display()));
+            return Json(serde_json::json!({ "path": path.to_string_lossy() })).into_response();
+        }
+        Err(upload::WriteError::TooBig) => (StatusCode::PAYLOAD_TOO_LARGE, "too big".to_string()),
+        Err(upload::WriteError::Body) => (StatusCode::BAD_REQUEST, "body cut".to_string()),
+        Err(upload::WriteError::Disk(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    drop(partial);
+    log_line(&format!("[remote] client file not saved: {why}"));
+    status.into_response()
+}
+
+/// Only a client device sends a file: never a phone, nor the dev server's
+/// direct connection (no device, `None`).
+fn may_upload(role: Option<Role>) -> bool {
+    role == Some(Role::Client)
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
 }
 
 /// `/ws?page=`: the client page's load id, which tells its own abandoned
@@ -958,6 +1038,13 @@ mod tests {
         let phone_msg = msg(r#"{"t":"input","pane":"a","data":"x"}"#);
         assert!(may_send(Role::Phone, &phone_msg));
         assert!(may_send(Role::Client, &phone_msg));
+    }
+
+    #[test]
+    fn only_a_client_device_may_send_a_file() {
+        assert!(may_upload(Some(Role::Client)));
+        assert!(!may_upload(Some(Role::Phone)));
+        assert!(!may_upload(None));
     }
 
     #[test]

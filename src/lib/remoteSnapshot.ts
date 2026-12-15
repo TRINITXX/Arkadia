@@ -61,6 +61,11 @@ export interface RemotePane {
    *  before 02/11/2026 (paths then read from the home folder). Not the SDK
    *  init's `cwd`: that one follows Claude's `cd`. */
   cwd?: string;
+  /** A terminal's folder, as its shell last reported it (OSC 7): the Mac
+   *  page reads a relative path clicked in it from there. Kept apart from
+   *  `cwd`, which the phone reads as Claude's. Absent on a chat, before the
+   *  shell's first prompt and from a desktop built before 15/12/2026. */
+  shellCwd?: string;
   /** A chat's input lock: on, it keeps its account at the usage limit.
    *  Absent: no lock (a terminal, a chat on the API credits not kept, a
    *  desktop built before 26/11/2026). */
@@ -252,6 +257,9 @@ function remoteTab(
       claude: claudePaneIds.has(id),
       chat: !!tab.panes[id].chat,
       cwd: tab.panes[id].chat?.cwd,
+      shellCwd: tab.panes[id].chat
+        ? undefined
+        : (tab.panes[id].cwd ?? undefined),
       keep: keepLock(tab.panes[id]),
       ...(tab.panes[id].chat && pseudoAccountKind(tab.panes[id].accountId)
         ? { pseudo: pseudoAccountKind(tab.panes[id].accountId)! }

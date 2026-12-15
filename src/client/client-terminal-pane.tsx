@@ -1,6 +1,15 @@
 import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@/components/Terminal";
+import { Lightbox } from "@/components/modern/Lightbox";
+import {
+  failuresNotice,
+  filesOf,
+  messageOf,
+  quotedPaths,
+  uploadFiles,
+} from "@/client/clientFiles";
 import { paneStateOf } from "@/client/clientSidebar";
 import {
   CLIENT_FONT,
@@ -10,6 +19,10 @@ import {
 import { getFrame } from "@/lib/frameStore";
 import type { RemotePane } from "@/lib/remoteSnapshot";
 import type { TerminalPalette } from "@/types";
+import { useClientTerminalMedia } from "@/client/useClientTerminalMedia";
+
+/** The lightbox's gallery: pc1's conversation is not read for arrows. */
+const NO_GALLERY: never[] = [];
 
 // The pane menu is pc1's: the terminal's right click calls this and nothing opens.
 function noop() {}
@@ -22,7 +35,11 @@ function noop() {}
  *
  * What a browser needs on top: Cmd+letter is the Mac's shortcut, never typed
  * into the shell, and the paste event (the browser's clipboard, no plugin)
- * is written to the PTY as the desktop's Ctrl+V is.
+ * is written to the PTY as the desktop's Ctrl+V is. A pasted file (a
+ * screenshot) is sent to pc1 and its path typed in quotes, as a dropped one
+ * (`useClientDrop`): Claude on pc1 would read pc1's clipboard, not the Mac's.
+ * A click on an image or video path opens it as on the desktop
+ * (`useClientTerminalMedia`).
  *
  * The terminal's own scrollbar takes no room: it would shrink the content area
  * when pc1 resizes the PTY past this pane, and the terminal's size observer
@@ -34,11 +51,14 @@ export function ClientTerminalPane({
   palette,
   isActive,
   onActivate,
+  say,
 }: {
   pane: RemotePane;
   palette: TerminalPalette;
   isActive: boolean;
   onActivate: () => void;
+  /** The page's notice: why a pasted file did not reach pc1. */
+  say: (message: string) => void;
 }) {
   // WebKit (Safari, WKWebView) fires `paste` on a focusable non-editable
   // element only when `beforepaste` is cancelled.
@@ -51,7 +71,29 @@ export function ClientTerminalPane({
     return () => el.removeEventListener("beforepaste", allow);
   }, []);
 
+  const media = useClientTerminalMedia(pane.id, pane.shellCwd ?? null);
+
   const paste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    // Text copied from Excel, Word or a web page may come with an image of
+    // itself: its HTML marks it as text, typed as such.
+    const files = [...e.clipboardData.types].includes("text/html")
+      ? []
+      : filesOf(e.clipboardData);
+    if (files.length > 0) {
+      e.preventDefault();
+      void uploadFiles(files)
+        .then(({ paths, failures }) => {
+          const notice = failuresNotice(failures);
+          if (notice) say(notice);
+          if (paths.length === 0) return;
+          return invoke("send_input", {
+            sessionId: pane.id,
+            bytes: Array.from(new TextEncoder().encode(quotedPaths(paths))),
+          });
+        })
+        .catch((err: unknown) => say(messageOf(err)));
+      return;
+    }
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
@@ -67,6 +109,7 @@ export function ClientTerminalPane({
       ref={ref}
       className="h-full w-full [&>[data-pane-id]::-webkit-scrollbar]:hidden [&>[data-pane-id]]:[scrollbar-width:none]"
       onPaste={paste}
+      onClick={media.onClick}
       // Capture: before the terminal turns the letter into bytes. Not
       // prevented, so the browser still copies a selection or pastes.
       onKeyDownCapture={(e) => {
@@ -81,6 +124,24 @@ export function ClientTerminalPane({
         onActivate={onActivate}
         onContextMenu={noop}
       />
+      {/* Portaled to the body, as the desktop terminal's, to sit above
+          every pane. React still bubbles its clicks to this pane's
+          `onClick`: `rowHitAt` finds no row of the terminal under them
+          (`host.contains`), so they open nothing. */}
+      {media.lightbox &&
+        createPortal(
+          <Lightbox
+            content={media.lightbox}
+            gallery={NO_GALLERY}
+            onClose={() => {
+              media.close();
+              ref.current
+                ?.querySelector<HTMLElement>("[data-pane-id]")
+                ?.focus();
+            }}
+          />,
+          document.body,
+        )}
     </div>
   );
 }

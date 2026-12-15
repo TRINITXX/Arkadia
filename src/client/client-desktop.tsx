@@ -12,6 +12,7 @@ import { toolbarButtonsOf } from "@/client/clientActions";
 import type { ClientLink, ClientStatus } from "@/client/clientLink";
 import { sidebarFromSnapshot } from "@/client/clientSidebar";
 import { useClientAccounts } from "@/client/useClientAccounts";
+import { useClientDrop } from "@/client/useClientDrop";
 import { useClientActions } from "@/client/useClientActions";
 import { useClientReminders } from "@/client/useClientReminders";
 import { useClientSelection } from "@/client/useClientSelection";
@@ -48,6 +49,7 @@ export function ClientDesktop({
   const sessions = useClientSessions(link, snapshot, selection, actions.say);
   const reminders = useClientReminders(link, selection, sessions, actions.say);
   const accounts = useClientAccounts(link, actions.say);
+  useClientDrop(selection.activePaneId, actions.say);
   const toolbar = useMemo(
     () => toolbarButtonsOf(snapshot.toolbar),
     [snapshot.toolbar],
@@ -175,6 +177,7 @@ export function ClientDesktop({
               palette={snapshot.palette}
               activePaneId={activePaneId}
               onActivate={(paneId) => selection.selectPane(tab.id, paneId)}
+              say={actions.say}
             />
           ) : (
             <div className="m-auto px-6 text-center text-sm text-zinc-500">

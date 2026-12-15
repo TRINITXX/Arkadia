@@ -27,8 +27,9 @@ export interface ClientTerminals {
  * (`subscribeStable`) and reading the snapshot through a ref, as `App` does:
  * a listener per snapshot would leak with every one.
  *
- * `terminal-cwd` is left unheard: nothing on this page reads a terminal's
- * folder. The pane itself is closed by pc1, the snapshot then drops it.
+ * `terminal-cwd` is left unheard: a terminal's folder comes with the
+ * snapshot (`shellCwd`). The pane itself is closed by pc1, the snapshot then
+ * drops it.
  */
 export function useClientTerminals(snapshot: RemoteSnapshot): ClientTerminals {
   const index = useMemo(() => terminalIndex(snapshot), [snapshot]);

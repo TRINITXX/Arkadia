@@ -219,6 +219,11 @@ describe("buildRemoteSnapshot", () => {
       "C:/arkadia",
       undefined,
     ]);
+    // The shell's own, for the Mac page's clicks on its relative paths.
+    expect(snap.active[0].tabs[0].panes.map((p) => p.shellCwd)).toEqual([
+      undefined,
+      "C:/arkadia/src",
+    ]);
   });
 
   it("sends a chat's account for a client device's relay, none for a terminal", () => {

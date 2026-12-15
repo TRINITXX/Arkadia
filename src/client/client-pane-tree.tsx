@@ -16,6 +16,7 @@ export function ClientPaneTree({
   palette,
   activePaneId,
   onActivate,
+  say,
 }: {
   link: ClientLink;
   tree: PaneTree;
@@ -23,6 +24,8 @@ export function ClientPaneTree({
   palette: TerminalPalette;
   activePaneId: string | null;
   onActivate: (paneId: string) => void;
+  /** The page's notice: why a file did not reach pc1. */
+  say: (message: string) => void;
 }) {
   if (tree.kind === "leaf") {
     const pane = panes.get(tree.paneId);
@@ -37,6 +40,7 @@ export function ClientPaneTree({
             pane={pane}
             isActive={pane.id === activePaneId}
             onActivate={() => onActivate(pane.id)}
+            say={say}
           />
         ) : (
           <ClientTerminalPane
@@ -45,6 +49,7 @@ export function ClientPaneTree({
             palette={palette}
             isActive={pane.id === activePaneId}
             onActivate={() => onActivate(pane.id)}
+            say={say}
           />
         )}
       </div>
@@ -67,6 +72,7 @@ export function ClientPaneTree({
         palette={palette}
         activePaneId={activePaneId}
         onActivate={onActivate}
+        say={say}
       />
     </div>
   ));
