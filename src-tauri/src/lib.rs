@@ -47,6 +47,7 @@ mod reminders;
 mod remote;
 mod render_payload;
 mod screenshots;
+mod self_update;
 mod session_preview;
 mod session_search;
 mod sessions;
@@ -308,6 +309,9 @@ pub fn run() {
                 // Nothing inside a wedged webview can repair it, so the
                 // watchdog lives out here (see `uiwatch`).
                 uiwatch::spawn_watchdog(app.handle().clone());
+                // The next version, once this machine has built it (the
+                // installed release build only, see `self_update`).
+                self_update::spawn(app_handle.clone());
                 // Usage of the accounts no running session reports, and the
                 // quota hellos (see `accounts`). Arkadia Lab sends them only
                 // while the daily Arkadia is closed: never twice, and still
@@ -487,6 +491,8 @@ pub fn run() {
             remote::peer_link::peer_act,
             remote::peer_link::peer_result,
             remote::peer_link::peer_state,
+            self_update::update_status,
+            self_update::update_apply,
             // macOS only: Claude's own Chrome (`mac_chrome`). Absent
             // elsewhere, so a call there fails as an unknown command.
             #[cfg(target_os = "macos")]

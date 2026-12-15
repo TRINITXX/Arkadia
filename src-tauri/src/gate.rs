@@ -197,7 +197,7 @@ fn try_install() -> Result<(), String> {
 /// detached and without inheriting any handle: a child started the usual way
 /// gets our inheritable handles, sockets included, and keeps them open.
 #[cfg(windows)]
-fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), String> {
+pub(crate) fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::CloseHandle;
@@ -237,7 +237,7 @@ fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), String> {
+pub(crate) fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), String> {
     std::process::Command::new(exe)
         .args(args.split_whitespace())
         .current_dir(cwd)
