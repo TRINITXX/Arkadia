@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::agent_registry::AgentRegistry;
+
+mod macos;
 
 /// Mirror-popup window logical size. Width matches the user's requested ~600px
 /// panel; height is a fixed band — the mirrored pane is scaled to fit the width
@@ -546,7 +548,14 @@ fn other_app_in_front() -> bool {
     }
 }
 
-#[cfg(not(windows))]
+/// Another app is the active one (NSWorkspace): Alexis works there.
+#[cfg(target_os = "macos")]
+fn other_app_in_front() -> bool {
+    let front = macos::platform::frontmost().map(|(pid, _)| pid);
+    macos::other_app_frontmost(front, std::process::id() as i32)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn other_app_in_front() -> bool {
     false
 }
@@ -577,7 +586,15 @@ fn foreground_label() -> String {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn foreground_label() -> String {
+    match macos::platform::frontmost() {
+        Some((pid, name)) => format!("'{name}' (pid {pid})"),
+        None => "none".into(),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn foreground_label() -> String {
     String::new()
 }
@@ -797,7 +814,17 @@ fn play_notification_sound() {
     }
 }
 
-#[cfg(not(windows))]
+/// The Windows chime copied into Arkadia's data folder, else the Mac hook's
+/// (`macos::chime_file`). `afplay` blocks this throwaway thread like `SND_SYNC`.
+#[cfg(target_os = "macos")]
+fn play_notification_sound() {
+    let data = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Arkadia");
+    macos::platform::play(&macos::chime_file(&data, Path::is_file));
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn play_notification_sound() {}
 
 /// True when Arkadia's main window is the front-most *real* application window —
@@ -874,7 +901,23 @@ fn main_is_effective_foreground(app: &AppHandle) -> bool {
     false
 }
 
-#[cfg(not(windows))]
+/// Arkadia's window is the front-most app window, its popups or a PiP above
+/// it or not (CoreGraphics' window list, front to back).
+#[cfg(target_os = "macos")]
+fn main_is_effective_foreground(app: &AppHandle) -> bool {
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    if main.is_minimized().unwrap_or(false) {
+        return false;
+    }
+    macos::own_window_in_front(
+        &macos::platform::screen_windows(),
+        std::process::id() as i32,
+    )
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main_is_effective_foreground(_app: &AppHandle) -> bool {
     false
 }
@@ -890,7 +933,8 @@ enum FullscreenKind {
     Soft,
     /// Exclusive D3D fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`): a real game
     /// owns the swap chain; showing any topmost window kicks it back to the
-    /// desktop.
+    /// desktop. Windows only: macOS tells no such mode apart.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Exclusive,
 }
 
@@ -926,7 +970,27 @@ fn fullscreen_kind() -> FullscreenKind {
     }
 }
 
-#[cfg(not(windows))]
+/// Another app's window fills a display (a fullscreen Space, a borderless
+/// game): soft, the opt-in lifts it. No exclusive mode is told apart. The
+/// opt-in only reaches a borderless window: a popup never shows on another
+/// app's fullscreen Space (no `FullScreenAuxiliary`, `build_pane_window`).
+/// Known limit: a zoomed window on a display without menu bar nor Dock
+/// ("Displays have separate Spaces" off) fills it too and passes for one.
+#[cfg(target_os = "macos")]
+fn fullscreen_kind() -> FullscreenKind {
+    let full = macos::fullscreen_in_front(
+        &macos::platform::screen_windows(),
+        std::process::id() as i32,
+        &macos::platform::displays(),
+    );
+    if full {
+        FullscreenKind::Soft
+    } else {
+        FullscreenKind::None
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn fullscreen_kind() -> FullscreenKind {
     FullscreenKind::None
 }
@@ -1013,30 +1077,23 @@ fn build_pane_window(
     compact: bool,
     notif_w: f64,
 ) -> tauri::Result<WebviewWindow> {
-    let (w, h) = popup_dims(compact, notif_w);
-    let url = if compact {
-        "index.html?window=notif".to_string()
-    } else {
-        format!("index.html?window=popup&pane={pane_id}")
+    // macOS: on every Space Alexis moves to (never over another app's
+    // fullscreen one), and the first click on the inactive popup reaches
+    // its page (✕, open, reply) instead of only activating Arkadia. Built
+    // without activating Arkadia, which wry does for every new window
+    // (`macos::platform::without_activation`).
+    #[cfg(target_os = "macos")]
+    let win = {
+        let (app2, label, pane_id) = (app.clone(), label.to_string(), pane_id.to_string());
+        macos::platform::without_activation(app, move || {
+            pane_window_builder(&app2, &label, &pane_id, compact, notif_w)
+                .visible_on_all_workspaces(true)
+                .accept_first_mouse(true)
+                .build()
+        })?
     };
-    let (min_w, min_h) = if compact {
-        (240.0, 52.0)
-    } else {
-        (320.0, 160.0)
-    };
-    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        .title("Arkadia")
-        .inner_size(w, h)
-        .min_inner_size(min_w, min_h)
-        .decorations(false)
-        // Mirror popup is resizable (draws its own drag handles); the compact
-        // toast is a fixed one-liner.
-        .resizable(!compact)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .build()?;
+    #[cfg(not(target_os = "macos"))]
+    let win = pane_window_builder(app, label, pane_id, compact, notif_w).build()?;
     // A notification must NEVER take activation when it appears: stealing the
     // foreground from an exclusive-fullscreen game minimizes it back to the
     // desktop. `focused(false)` only covers the first show; WS_EX_NOACTIVATE
@@ -1070,12 +1127,46 @@ fn build_pane_window(
     Ok(win)
 }
 
+/// A notification window's builder, hidden and unfocused (`build_pane_window`).
+fn pane_window_builder<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    pane_id: &str,
+    compact: bool,
+    notif_w: f64,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let (w, h) = popup_dims(compact, notif_w);
+    let url = if compact {
+        "index.html?window=notif".to_string()
+    } else {
+        format!("index.html?window=popup&pane={pane_id}")
+    };
+    let (min_w, min_h) = if compact {
+        (240.0, 52.0)
+    } else {
+        (320.0, 160.0)
+    };
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title("Arkadia")
+        .inner_size(w, h)
+        .min_inner_size(min_w, min_h)
+        .decorations(false)
+        // Mirror popup is resizable (draws its own drag handles); the compact
+        // toast is a fixed one-liner.
+        .resizable(!compact)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+}
+
 /// Shows or hides `win` as the queue stands when the main thread gets to it.
 /// `dismiss_all` and the dismiss commands run there: a sync started on an
 /// older queue can no longer show a window they just hid (the toast is only
 /// hidden now, so a late show brought it back empty), nor hide one a newer
 /// notification needs. Only the first show is no-activate (tao clears its
-/// `focused(false)` mark after it): see `build_pane_window`.
+/// `focused(false)` mark after it): see `build_pane_window`. On macOS every
+/// show is (`show_quietly`).
 fn show_if_queued(app: &AppHandle, win: WebviewWindow) {
     let app2 = app.clone();
     let label = win.label().to_string();
@@ -1087,8 +1178,24 @@ fn show_if_queued(app: &AppHandle, win: WebviewWindow) {
             .lock()
             .iter()
             .any(|i| item_label(i, style) == label);
-        let _ = if queued { win.show() } else { win.hide() };
+        if queued {
+            show_quietly(&win);
+        } else {
+            let _ = win.hide();
+        }
     });
+}
+
+/// Shows a notification window. On macOS without making it the key window
+/// nor activating Arkadia (`macos::platform::order_front`): `show()` would,
+/// and `main` would then no longer get the focus that dismisses the popups.
+/// On the main thread.
+fn show_quietly(win: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    if macos::platform::order_front(win) {
+        return;
+    }
+    let _ = win.show();
 }
 
 /// Builds the compact toast ahead of its first notification, hidden, so no
@@ -1170,7 +1277,7 @@ fn cascade_xy(
 /// raises it above the toast (`mirror_lift`). Clamped to the monitor.
 /// Best-effort — keeps the default placement if the monitor is unknown.
 fn cascade_position(win: &WebviewWindow, index: usize, lift: f64) {
-    if let Ok(Some(monitor)) = win.primary_monitor() {
+    if let Some(monitor) = notification_monitor(win) {
         let scale = monitor.scale_factor();
         // The work area already excludes the taskbar (and adapts to its size,
         // side, and auto-hide), so no hard-coded taskbar height to guess.
@@ -1190,6 +1297,15 @@ fn cascade_position(win: &WebviewWindow, index: usize, lift: f64) {
             wa.size.width as i32,
             wa.size.height as i32,
         );
+        // macOS: the work area is in the target display's pixels, the window
+        // size and `set_position` in those of the window's current display,
+        // and two displays may differ (Retina and 1x): placed in points.
+        // Known limit: tauri's macOS work area starts at the display's top,
+        // not under the menu bar (`visibleFrame`'s height only): the popup
+        // sits a menu bar higher than its 8 pt gap.
+        #[cfg(target_os = "macos")]
+        let (area, scale, (ww, wh)) =
+            macos::in_points(area, scale, (ww, wh), win.scale_factor().unwrap_or(scale));
         let (x, y) = cascade_xy(area, scale, (ww, wh), index, lift);
         log_line(&format!(
             "cascade[{index}] lift={lift}: work_area=({},{})+{}x{} scale={scale} win={ww}x{wh} -> ({x},{y}) right_edge={}",
@@ -1199,8 +1315,29 @@ fn cascade_position(win: &WebviewWindow, index: usize, lift: f64) {
             wa.size.height,
             x + ww,
         ));
+        #[cfg(target_os = "macos")]
+        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+        #[cfg(not(target_os = "macos"))]
         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
     }
+}
+
+/// The screen a notification goes to: the primary one on Windows; on macOS
+/// the one under the cursor, where Alexis is looking, else the main one.
+fn notification_monitor(win: &WebviewWindow) -> Option<tauri::Monitor> {
+    #[cfg(target_os = "macos")]
+    if let Some(monitor) = cursor_monitor(win) {
+        return Some(monitor);
+    }
+    win.primary_monitor().ok().flatten()
+}
+
+#[cfg(target_os = "macos")]
+fn cursor_monitor(win: &WebviewWindow) -> Option<tauri::Monitor> {
+    let main_scale = win.primary_monitor().ok().flatten()?.scale_factor();
+    let cursor = win.cursor_position().ok()?;
+    let (x, y) = macos::cursor_points((cursor.x, cursor.y), main_scale);
+    win.monitor_from_point(x, y).ok().flatten()
 }
 
 /// Reconciles popup windows with the queue: one window per item, cascaded by
@@ -1368,11 +1505,30 @@ static BADGE: LazyLock<parking_lot::Mutex<BadgeState>> = LazyLock::new(Default::
 /// Set when the signal watcher starts (daily app and Lab alike). Unset in
 /// tests: the dot is then never drawn.
 static BADGE_APP: OnceLock<AppHandle> = OnceLock::new();
-/// Whether the dot is on the taskbar now. Read and written on the main
-/// thread only (`apply_badge`). A restart of explorer.exe or a rebuilt
-/// `main` drops the overlay while this stays true: the dot comes back at
-/// the next off and on.
-static BADGE_LIT: AtomicBool = AtomicBool::new(false);
+/// The badge shown now (`badge_level`, 0 = none). Read and written on the
+/// main thread only (`apply_badge`). On Windows, a restart of explorer.exe or a rebuilt
+/// `main` drops the overlay while this stays set: the dot comes back at the
+/// next off and on.
+static BADGE_SHOWN: AtomicUsize = AtomicUsize::new(0);
+
+/// The Dock badge counts the waiting panes (as the Mac app's did); the
+/// taskbar dot only says there are some.
+const BADGE_COUNTS: bool = cfg!(target_os = "macos");
+/// The badge's name in the log.
+const BADGE_NAME: &str = if BADGE_COUNTS {
+    "Dock badge"
+} else {
+    "taskbar badge"
+};
+
+/// What the badge shows for `waiting` panes: their count, or 1 for the dot.
+fn badge_level(waiting: usize, counts: bool) -> usize {
+    if counts {
+        waiting
+    } else {
+        waiting.min(1)
+    }
+}
 
 /// Alexis wrote to `pane` (the phone, a mirror popup, a key in Arkadia) or
 /// opened it from its popup: its news is read, the dot goes out unless
@@ -1428,30 +1584,30 @@ fn apply_badge(app: &AppHandle) {
         .map(|i| i.pane_id.clone())
         .collect();
     let waiting = BADGE.lock().waiting(&shown);
-    let lit = waiting > 0;
-    if BADGE_LIT.load(Ordering::Acquire) == lit {
+    let level = badge_level(waiting, BADGE_COUNTS);
+    if BADGE_SHOWN.load(Ordering::Acquire) == level {
         return;
     }
     let Some(main) = app.get_webview_window("main") else {
         return;
     };
-    if let Err(e) = set_badge_icon(&main, lit) {
-        log_line(&format!("taskbar badge not set: {e}"));
+    if let Err(e) = set_badge_icon(&main, level) {
+        log_line(&format!("{BADGE_NAME} not set: {e}"));
         return;
     }
-    BADGE_LIT.store(lit, Ordering::Release);
-    if lit {
-        log_line(&format!("taskbar badge on ({waiting} pane(s) waiting)"));
+    BADGE_SHOWN.store(level, Ordering::Release);
+    if level > 0 {
+        log_line(&format!("{BADGE_NAME} on ({waiting} pane(s) waiting)"));
     } else {
-        log_line("taskbar badge off");
+        log_line(&format!("{BADGE_NAME} off"));
     }
 }
 
 /// The dot as `main`'s overlay icon, sized for its screen (16 px at 100 %).
 #[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
-fn set_badge_icon(main: &WebviewWindow, lit: bool) -> tauri::Result<()> {
-    if !lit {
+fn set_badge_icon(main: &WebviewWindow, level: usize) -> tauri::Result<()> {
+    if level == 0 {
         return main.set_overlay_icon(None);
     }
     let scale = main.scale_factor().unwrap_or(1.0);
@@ -1460,9 +1616,16 @@ fn set_badge_icon(main: &WebviewWindow, lit: bool) -> tauri::Result<()> {
     main.set_overlay_icon(Some(dot))
 }
 
-#[cfg(not(windows))]
+/// The waiting panes' count on the Dock icon; none at 0.
+#[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
-fn set_badge_icon(_main: &WebviewWindow, _lit: bool) -> tauri::Result<()> {
+fn set_badge_icon(main: &WebviewWindow, level: usize) -> tauri::Result<()> {
+    main.set_badge_count((level > 0).then_some(level as i64))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg_attr(test, allow(dead_code))]
+fn set_badge_icon(_main: &WebviewWindow, _level: usize) -> tauri::Result<()> {
     Ok(())
 }
 
@@ -1709,7 +1872,7 @@ pub fn popup_open_in_main(pane_id: String, app: AppHandle, queue: State<'_, Popu
 
 #[cfg(test)]
 mod tests {
-    use super::{badge_dot_rgba, BadgeState};
+    use super::{badge_dot_rgba, badge_level, BadgeState};
     use super::{cascade_xy, chat_self_woken, mirror_lift, told_kind, NOTIF_W, POPUP_H, POPUP_W};
     use super::{
         chime_allowed, compact_for, mute_self_woken, note_told, signal_folder,
@@ -1776,6 +1939,15 @@ mod tests {
         badge.mark("b", true, badge.epoch());
         badge.clear();
         assert!(!badge.lit(&panes(&[])));
+    }
+
+    /// The taskbar dot only says some pane waits; the Dock badge counts them.
+    #[test]
+    fn the_dock_badge_counts_where_the_taskbar_dot_only_lights() {
+        assert_eq!(badge_level(0, false), 0);
+        assert_eq!(badge_level(3, false), 1);
+        assert_eq!(badge_level(0, true), 0);
+        assert_eq!(badge_level(3, true), 3);
     }
 
     /// Green inside, the dark ring at the edge, transparent past the disc.
