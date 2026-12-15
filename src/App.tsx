@@ -12,6 +12,7 @@ import { ChatModeToggle } from "@/components/chat/chat-mode-toggle";
 import { AccountsPanel } from "@/components/AccountsPanel";
 import { RemindersButton } from "@/components/RemindersButton";
 import { RemindersDot } from "@/components/RemindersDot";
+import { isMacOS } from "@/lib/platform";
 import { startReminderPolling } from "@/lib/reminderStore";
 import { AccountChip } from "@/components/AccountChip";
 import { useAccounts } from "@/lib/useAccounts";
@@ -1908,7 +1909,10 @@ export function App() {
       }
       const spawned = await spawnTabFor(
         activeProject,
-        "claude auth login; if ($?) { ccd }",
+        // pwsh on Windows, zsh on the Mac.
+        isMacOS
+          ? "claude auth login && ccd"
+          : "claude auth login; if ($?) { ccd }",
         undefined,
         accountId,
       );
@@ -3296,10 +3300,13 @@ export function App() {
     };
   }, [pushToast]);
 
-  // Ctrl+T new tab
+  // Ctrl+T new tab (Cmd+T on macOS, where Ctrl+T stays readline's transpose)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "t") {
+      const newTab = isMacOS
+        ? e.metaKey && !e.ctrlKey && !e.altKey
+        : e.ctrlKey && !e.altKey && !e.metaKey;
+      if (newTab && e.key.toLowerCase() === "t") {
         if (activeProject) {
           e.preventDefault();
           void spawnTabFor(activeProject);

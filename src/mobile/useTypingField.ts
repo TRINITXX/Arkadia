@@ -52,7 +52,8 @@ export function useTypingField(send: (data: string) => boolean) {
       // Ctrl+V on the old PC: let the browser paste into the field.
       const isPaste = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v";
       if (isText || isPaste) return;
-      const bytes = keyEventToBytes(e);
+      // The phone page keeps the common mapping, whatever browser it runs in.
+      const bytes = keyEventToBytes(e, false);
       if (!bytes) return;
       e.preventDefault();
       send(decoder.decode(bytes));

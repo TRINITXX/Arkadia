@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { measureCellSize } from "@/lib/cellSize";
-import { keyEventToBytes } from "@/lib/keymap";
+import { readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager";
+import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
+import { isMacOS } from "@/lib/platform";
 import { railTakesKey } from "@/lib/railEnter";
 import { getFrame, rememberDesktopSize, usePaneFrame } from "@/lib/frameStore";
 import { useElementVisible } from "@/lib/useElementVisible";
@@ -128,6 +130,29 @@ export function Terminal({
   }, [pane.id]);
 
   const onKeyDown = async (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Cmd+V on macOS pastes the clipboard (bracketed when the app asked for it).
+    // Windows keeps sending ^V for Ctrl+V here; Cmd+C is left to the browser,
+    // which copies the selected text.
+    if (isMacOS && clipboardChord(e) === "paste") {
+      e.preventDefault();
+      try {
+        const text = await readClipboard();
+        if (text && text.length > 0) {
+          const normalized = text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+          const payload = screen?.bracketed_paste
+            ? `\x1b[200~${normalized}\x1b[201~`
+            : normalized;
+          onUserInput?.();
+          await invoke("send_input", {
+            sessionId: pane.id,
+            bytes: Array.from(new TextEncoder().encode(payload)),
+          });
+        }
+      } catch (err) {
+        console.error("[arkadia] paste failed:", err);
+      }
+      return;
+    }
     const bytes = keyEventToBytes(e);
     // Enter while the input rail dictates is the rail's: it sends once the
     // transcript is in.

@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager";
 import { resolveColor } from "@/lib/palettes";
-import { keyEventToBytes } from "@/lib/keymap";
+import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
 import { holdPaneShown } from "@/lib/shownPanes";
 import { isChromeRow, isJumpPill } from "@/lib/terminalChrome";
 import type {
@@ -423,11 +423,12 @@ export function PopupTerminal({
     // would fall through to keyEventToBytes and send 0x03 (SIGINT) to the PTY,
     // which clears Claude Code's input line — wiping what the user just typed.
     // With no selection, ^C still forwards (interrupt), as in the main terminal.
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "c") {
+    const chord = clipboardChord(e);
+    if (chord === "copy") {
       const sel = window.getSelection()?.toString() ?? "";
       if (sel.length > 0) return;
     }
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "v") {
+    if (chord === "paste") {
       e.preventDefault();
       initialScrollRef.current = false;
       userScrolledRef.current = false; // typing → bring the input back into view

@@ -14,7 +14,8 @@ import {
   unregisterPresenter,
 } from "@/lib/gpuPresenter";
 import { measureCellSize } from "@/lib/cellSize";
-import { keyEventToBytes } from "@/lib/keymap";
+import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
+import { isMacOS } from "@/lib/platform";
 import { railTakesKey } from "@/lib/railEnter";
 import { getFrame, rememberDesktopSize, usePaneFrame } from "@/lib/frameStore";
 import { useElementVisible } from "@/lib/useElementVisible";
@@ -1048,18 +1049,24 @@ export function TerminalWebGPU({
     openTokenRef.current++;
     const r = rendererRef.current;
 
-    // Ctrl+F: open search overlay.
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "f") {
+    // Ctrl+F (Cmd+F on macOS, where Ctrl+F stays readline's forward-char):
+    // open search overlay.
+    const searchChord = isMacOS
+      ? e.metaKey && !e.ctrlKey && !e.altKey
+      : e.ctrlKey && !e.altKey && !e.metaKey;
+    if (searchChord && e.key.toLowerCase() === "f") {
       e.preventDefault();
       setSearchOpen(true);
       return;
     }
 
-    // Ctrl+V: read clipboard and inject into the PTY as input bytes.
+    // Ctrl+V (Cmd+V on macOS): read clipboard and inject into the PTY as input
+    // bytes.
     // Wraps the payload with bracketed-paste markers (DEC mode 2004) when the
     // running app has activated them — without this, multi-line pastes get
     // executed line by line because each \n is treated as Enter.
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "v") {
+    const chord = clipboardChord(e);
+    if (chord === "paste") {
       e.preventDefault();
       try {
         const text = await readClipboard();
@@ -1079,18 +1086,11 @@ export function TerminalWebGPU({
       return;
     }
 
-    // Ctrl+C: copy if a selection is active, otherwise fall through to SIGINT.
+    // Ctrl+C (Cmd+C on macOS): copy if a selection is active, otherwise fall
+    // through to SIGINT (on macOS Ctrl+C is always ^C and Cmd+C sends nothing).
     // The selected text lives in the backend (scrollback + screen) — the
     // renderer only knows the visible payload.
-    if (
-      r &&
-      e.ctrlKey &&
-      !e.altKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === "c" &&
-      r.has_selection() &&
-      selectionRef.current
-    ) {
+    if (r && chord === "copy" && r.has_selection() && selectionRef.current) {
       e.preventDefault();
       const sel = selectionRef.current;
       try {

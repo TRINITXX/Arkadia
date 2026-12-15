@@ -8,7 +8,7 @@ import {
 } from "@tauri-apps/api/window";
 import { readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager";
 import { resolveColor } from "@/lib/palettes";
-import { keyEventToBytes } from "@/lib/keymap";
+import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
 import { holdPaneShown } from "@/lib/shownPanes";
 import {
   askQuestionTabBar,
@@ -478,12 +478,13 @@ export function PopupReading({
   // ─── Reply: forward keystrokes to the PTY, like the main terminal ──
   const onFooterKeyDown = async (e: React.KeyboardEvent<HTMLDivElement>) => {
     // Ctrl+C with a selection → let the browser copy it (don't send SIGINT).
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "c") {
+    const chord = clipboardChord(e);
+    if (chord === "copy") {
       const sel = window.getSelection()?.toString() ?? "";
       if (sel.length > 0) return;
     }
     // Ctrl+V → paste clipboard text into the PTY (bracketed when enabled).
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "v") {
+    if (chord === "paste") {
       e.preventDefault();
       try {
         const text = await readClipboard();

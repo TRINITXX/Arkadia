@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import type React from "react";
-import { describeKeyEvent, keyEventToBytes } from "@/lib/keymap";
+import {
+  clipboardChord,
+  describeKeyEvent,
+  keyEventToBytes,
+} from "@/lib/keymap";
 
 const ev = (o: Partial<React.KeyboardEvent>) => o as React.KeyboardEvent;
 
@@ -45,5 +49,87 @@ describe("keyEventToBytes", () => {
         keyEventToBytes(ev({ ctrlKey: true, shiftKey: true, key: "Enter" })),
       ),
     ).toBe("\x1b\r");
+  });
+});
+
+describe("keyEventToBytes on macOS", () => {
+  const text = (o: Partial<React.KeyboardEvent>) => {
+    const b = keyEventToBytes(ev(o), true);
+    return b && new TextDecoder().decode(b);
+  };
+
+  it("never types a Cmd chord into the shell", () => {
+    expect(keyEventToBytes(ev({ metaKey: true, key: "a" }), true)).toBeNull();
+    expect(keyEventToBytes(ev({ metaKey: true, key: "c" }), true)).toBeNull();
+    expect(keyEventToBytes(ev({ metaKey: true, key: "v" }), true)).toBeNull();
+    expect(
+      keyEventToBytes(ev({ metaKey: true, key: "Enter" }), true),
+    ).toBeNull();
+  });
+
+  it("maps Cmd+Left, Cmd+Right and Cmd+Backspace to Ctrl+A, Ctrl+E, Ctrl+U", () => {
+    expect(text({ metaKey: true, key: "ArrowLeft" })).toBe("\x01");
+    expect(text({ metaKey: true, key: "ArrowRight" })).toBe("\x05");
+    expect(text({ metaKey: true, key: "Backspace" })).toBe("\x15");
+  });
+
+  it("keeps Ctrl+letter as a control character, Ctrl+C as ^C", () => {
+    expect(text({ ctrlKey: true, key: "c" })).toBe("\x03");
+    expect(text({ ctrlKey: true, key: "f" })).toBe("\x06");
+  });
+
+  it("types the character Option composes, for the French keyboard", () => {
+    for (const key of ["|", "~", "{", "}", "[", "]", "\\"]) {
+      expect(text({ altKey: true, key })).toBe(key);
+    }
+  });
+
+  it("keeps the Mac word and line habits on Option", () => {
+    expect(text({ altKey: true, key: "ArrowLeft" })).toBe("\x1bb");
+    expect(text({ altKey: true, key: "ArrowRight" })).toBe("\x1bf");
+    expect(text({ altKey: true, key: "Backspace" })).toBe("\x1b\x7f");
+  });
+
+  it("leaves Windows unchanged: Alt+letter is ESC + letter, Meta is not special", () => {
+    const win = (o: Partial<React.KeyboardEvent>) => {
+      const b = keyEventToBytes(ev(o), false);
+      return b && new TextDecoder().decode(b);
+    };
+    expect(win({ altKey: true, key: "v" })).toBe("\x1bv");
+    expect(win({ metaKey: true, key: "ArrowLeft" })).toBe("\x1b[D");
+  });
+});
+
+describe("clipboardChord", () => {
+  const press = (o: Partial<React.KeyboardEvent>) =>
+    ({ ctrlKey: false, altKey: false, metaKey: false, key: "", ...o }) as Pick<
+      React.KeyboardEvent,
+      "ctrlKey" | "altKey" | "metaKey" | "key"
+    >;
+
+  it("is Cmd+C and Cmd+V on macOS, never Ctrl", () => {
+    expect(clipboardChord(press({ metaKey: true, key: "c" }), true)).toBe(
+      "copy",
+    );
+    expect(clipboardChord(press({ metaKey: true, key: "v" }), true)).toBe(
+      "paste",
+    );
+    expect(clipboardChord(press({ ctrlKey: true, key: "c" }), true)).toBeNull();
+    expect(clipboardChord(press({ ctrlKey: true, key: "v" }), true)).toBeNull();
+  });
+
+  it("is Ctrl+C and Ctrl+V elsewhere, never Meta", () => {
+    expect(clipboardChord(press({ ctrlKey: true, key: "C" }), false)).toBe(
+      "copy",
+    );
+    expect(clipboardChord(press({ ctrlKey: true, key: "v" }), false)).toBe(
+      "paste",
+    );
+    expect(
+      clipboardChord(press({ metaKey: true, key: "v" }), false),
+    ).toBeNull();
+    expect(
+      clipboardChord(press({ ctrlKey: true, altKey: true, key: "v" }), false),
+    ).toBeNull();
   });
 });

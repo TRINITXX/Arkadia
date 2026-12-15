@@ -1,3 +1,5 @@
+import { isMacOS } from "@/lib/platform";
+
 /**
  * Translates a React keyboard event into the raw bytes to write to a PTY.
  *
@@ -43,7 +45,66 @@ export function describeKeyEvent(e: React.KeyboardEvent): string {
   return [...mods, key].join("+");
 }
 
-export function keyEventToBytes(e: React.KeyboardEvent): Uint8Array | null {
+/**
+ * The clipboard shortcut a key event is, for the given platform: Cmd+C / Cmd+V
+ * on macOS, Ctrl+C / Ctrl+V (Shift allowed) elsewhere. Alt, and the other
+ * platform's modifier, make it no chord. Ctrl+C is still ^C on macOS.
+ */
+export function clipboardChord(
+  e: Pick<React.KeyboardEvent, "ctrlKey" | "altKey" | "metaKey" | "key">,
+  mac: boolean = isMacOS,
+): "copy" | "paste" | null {
+  const primary = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!primary || e.altKey) return null;
+  const key = e.key.toLowerCase();
+  if (key === "c") return "copy";
+  if (key === "v") return "paste";
+  return null;
+}
+
+/**
+ * Mac terminal habits. `undefined` means the key has no Mac-specific meaning
+ * and goes through the common mapping; `null` means it sends nothing.
+ */
+function macKeyBytes(e: React.KeyboardEvent): Uint8Array | null | undefined {
+  const encode = (s: string) => new TextEncoder().encode(s);
+  if (e.metaKey) {
+    // Cmd chords belong to the app and the system, bar the line-editing ones.
+    if (e.ctrlKey || e.altKey || e.shiftKey) return null;
+    switch (e.key) {
+      case "ArrowLeft":
+        return new Uint8Array([0x01]); // Ctrl+A, start of line
+      case "ArrowRight":
+        return new Uint8Array([0x05]); // Ctrl+E, end of line
+      case "Backspace":
+        return new Uint8Array([0x15]); // Ctrl+U, kill to start of line
+    }
+    return null;
+  }
+  if (e.altKey && !e.ctrlKey) {
+    switch (e.key) {
+      case "ArrowLeft":
+        return encode("\x1bb");
+      case "ArrowRight":
+        return encode("\x1bf");
+      case "Backspace":
+        return encode("\x1b\x7f");
+    }
+    // Option composes the character (| ~ { } [ ] \ on a French layout): e.key
+    // already is that character, typed as is rather than as Alt+key.
+    if (e.key.length === 1) return encode(e.key);
+  }
+  return undefined;
+}
+
+export function keyEventToBytes(
+  e: React.KeyboardEvent,
+  mac: boolean = isMacOS,
+): Uint8Array | null {
+  if (mac) {
+    const bytes = macKeyBytes(e);
+    if (bytes !== undefined) return bytes;
+  }
   if (e.ctrlKey && !e.altKey && !e.metaKey) {
     switch (e.key) {
       case "ArrowLeft":
