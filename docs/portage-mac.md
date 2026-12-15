@@ -1,6 +1,24 @@
-# Arkadia sur Mac : mode client (plan validé le 13/12/2026)
+# Arkadia sur Mac
 
-Chantier lancé le 13/12/2026 au soir, sans attendre le MacBook (acheté le 14/12). Départ en Thaïlande le 4 février 2027 (reporté le 14/12, prévu d'abord début janvier), pour quelques semaines. Mac reçu et joignable par `ssh mac` le 14/12. Le Bureau à distance vers pc1 est écarté (environ 200 ms depuis la Thaïlande), le portage complet aussi (annexe plus bas).
+Chantier lancé le 13/12/2026 au soir, sans attendre le MacBook (acheté le 14/12). Départ en Thaïlande le 4 février 2027 (reporté le 14/12, prévu d'abord début janvier), pour quelques semaines. Mac reçu et joignable par `ssh mac` le 14/12. Le Bureau à distance vers pc1 est écarté (environ 200 ms depuis la Thaïlande).
+
+## Une seule appli Windows et Mac (choix d'Alexis du 15/12/2026, fin d'après-midi)
+
+Remplace le mode client (sections suivantes, gardées pour l'historique) et le chantier « sessions locales du Mac » (arrêté après son lot 1). Arkadia devient une appli multi-plateforme : la même sur pc1 et sur le Mac, avec les mêmes fonctions, chaque nouvelle fonction rendue compatible Mac au fil de l'eau. Le Mac peut faire appel à pc1 (ouvrir ses sessions, comme l'iPhone). Raison d'Alexis : arrêter les rustines du mode client.
+
+Essai du 15/12 (copie `~/builds/arkadia-port-check` sur le Mac, build debug) : le moteur de pc1 compile sur macOS sans erreur, l'appli s'ouvre, la vue chat marche (après `npm ci` dans `chat-server`), Réglages, Comptes et Sessions récentes s'ouvrent. Ce qui casse, par fonction (inventaire du code, tailles S < 1 h, M une demi-journée, L 1 à 2 jours) :
+
+- Terminaux : `pwsh.exe` codé en dur (`terminal.rs:934`, `lib.rs:617`), commandes pwsh tapées par la page (`ccd --resume`, `; if ($?)`), cwd OSC 7 converti en `\` (`terminal.rs:640,763`), Cmd+C / Cmd+V non gérés (`keymap.ts`). M.
+- Chemins : `media.rs:117` exige une lettre de lecteur (images, vidéos, aperçus de sessions refusés), regex TS `[A-Za-z]:` (`imagePaths.ts`, `chatImages.ts`, `chatAttachments.ts`, `visualHtml.ts`, `taskOutput.ts`), affichage en `\`. M, un module de chemins commun.
+- Serveur du chat : cherche `claude.exe` (`server.ts:893`), donc le SDK lance son propre `claude`, qui réécrit l'hôte Chrome du Mac (`~/.claude/chrome/chrome-native-host`, remis à la main le 15/12). `!` exige Git Bash, nettoyage par `taskkill`, `explorer.exe`, `LOCALAPPDATA` absent. M.
+- CSP : schémas `arkmedia://localhost` et `arkvisual://localhost` sur macOS (à vérifier). S.
+- Comptes : `curl.exe` (quota, crédits, push iPhone), identifiants lus dans `.credentials.json` alors que le Mac les range dans le trousseau : comptes affichés « Non connecté ». M à L (nom du trousseau d'un compte secondaire inconnu).
+- Notifications : le crochet `arkadia-notify.ps1` (signaux des popups, badges, lien volet vers session) n'existe pas sur le Mac. À porter en node, plus son, badge du Dock et notifications natives (déjà dans `mac/src-tauri`). M.
+- Allure Mac : pas de feux tricolores (`decorations:false`, boutons Windows dessinés par `TabBar.tsx`), menus en anglais, polices Segoe et Cascadia. S à M.
+- Lancement : la surveillance des gels recharge la page quand l'écran est verrouillé (WKWebView ralentit une fenêtre cachée), PATH du Finder sans Homebrew, serveur téléphone et `gate` à couper sur Mac. S.
+- Perdus sur Mac sauf portage lourd : capture d'une zone d'artefact, coupure du son de Chrome pendant la dictée, `mic_wake` (inutile, micro du Mac mesuré rapide), suivi de l'image Twitch. Le volet Chrome se reprend de `mac/src-tauri` (lot 9).
+
+Estimation : 8 à 12 lots d'une demi-journée à une journée pour un Arkadia du Mac utilisable au quotidien. Ordre des lots : proposé à Alexis le 15/12, en attente de ses choix.
 
 ## Le principe
 
