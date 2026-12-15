@@ -8,7 +8,7 @@ import { SESSIONS_HIGHLIGHT } from "@/lib/sessions/usePreviewOccurrences";
  * (`CHAT_CSS`); only its frame and the layer around it are drawn here.
  */
 export const SESSIONS_CSS = `
-.sessions-root { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(6,7,8,.72); font-family: "Segoe UI", system-ui, sans-serif; color: ${T.ink}; }
+.sessions-root { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(6,7,8,.72); font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: ${T.ink}; }
 .sessions-root *, .sessions-root *::before, .sessions-root *::after { box-sizing: border-box; }
 .sessions-root button { font-family: inherit; }
 .sessions-root .sx-modal { width: min(1320px, 100% - 48px); height: min(840px, 100% - 48px); display: flex; background: ${T.bg}; border: 1px solid ${T.lineStrong}; border-radius: 16px; box-shadow: 0 24px 80px rgba(0,0,0,.6); overflow: hidden; }

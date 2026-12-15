@@ -21,7 +21,7 @@ export const CHAT_TOKENS = {
 } as const;
 
 export const CHAT_FONTS = {
-  sans: '"Segoe UI", system-ui, sans-serif',
+  sans: '"Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
   serif: '"Instrument Serif", Georgia, serif',
-  mono: '"Cascadia Code", "JetBrains Mono", ui-monospace, monospace',
+  mono: '"Cascadia Code", "JetBrains Mono", "SF Mono", Menlo, ui-monospace, monospace',
 } as const;

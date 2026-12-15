@@ -69,6 +69,8 @@ interface SidepanelProps {
   onRestoreSession: (() => void) | null;
   /** Open the cross-project browser of past Claude sessions. */
   onOpenSessions: () => void;
+  /** A strip on top for the macOS traffic lights (the window has no title bar). */
+  trafficLightRoom?: boolean;
   /** Jump to a tab of any project from the "Active" list (activates both). */
   onActivateTab: (projectId: string, tabId: string) => void;
   tabs: Tab[];
@@ -250,6 +252,7 @@ export function Sidepanel({
   onReorderActive,
   onRestoreSession,
   onOpenSessions,
+  trafficLightRoom = false,
   onActivateTab,
   tabs,
   paneAgentStates,
@@ -478,6 +481,12 @@ export function Sidepanel({
 
   return (
     <aside className="chrome-surface flex h-full w-56 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
+      {trafficLightRoom && (
+        <div
+          className="h-9 shrink-0 border-b border-zinc-800"
+          data-tauri-drag-region
+        />
+      )}
       <div className="flex shrink-0 border-b border-zinc-800">
         <button
           type="button"

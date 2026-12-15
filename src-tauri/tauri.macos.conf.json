@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Arkadia",
+        "width": 1280,
+        "height": 760,
+        "minWidth": 800,
+        "minHeight": 500,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 20 },
+        "resizable": true,
+        "fullscreen": false,
+        "transparent": false
+      }
+    ]
+  }
+}

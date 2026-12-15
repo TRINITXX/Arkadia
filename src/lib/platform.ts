@@ -18,3 +18,14 @@ export function detectMacOS(nav: {
 /** Read once at load: the platform never changes while the page lives. */
 export const isMacOS: boolean =
   typeof navigator !== "undefined" && detectMacOS(navigator);
+
+/**
+ * Whether a click carries the "open another way" modifier: Cmd on macOS (where
+ * Ctrl+click is a right click), Ctrl elsewhere.
+ */
+export function altClick(
+  e: { ctrlKey: boolean; metaKey: boolean },
+  mac: boolean = isMacOS,
+): boolean {
+  return mac ? e.metaKey : e.ctrlKey;
+}

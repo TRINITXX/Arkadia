@@ -4231,6 +4231,7 @@ export function App() {
               : null
           }
           onOpenSessions={() => setSessionsOpen(true)}
+          trafficLightRoom={isMacOS}
           onActivateTab={(projectId, tabId) => {
             setSessionPreview(null);
             onActivateProjectTab(projectId, tabId);
@@ -4276,6 +4277,7 @@ export function App() {
           never pushing the window buttons into the middle (05/11/2026). */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TabBar
+          leadingGap={isMacOS && !sidepanelOpen}
           tabs={visibleTabs}
           activeTabId={activeTabId}
           bellTabs={bellTabs}

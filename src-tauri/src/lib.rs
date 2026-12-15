@@ -29,6 +29,8 @@ pub mod gate;
 pub mod lab;
 mod local_model;
 pub mod login_path;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod media;
 mod messages_only;
 mod mic_wake;
@@ -209,6 +211,8 @@ pub fn run() {
                 if let Some(window) = app_handle.get_webview_window("main") {
                     wire_main_window(&app_handle, &window);
                 }
+                #[cfg(target_os = "macos")]
+                mac_menu::install(&app_handle);
                 #[cfg(debug_assertions)]
                 debug_bridge::spawn(app_handle.clone());
                 // Phone companion server (loopback, behind `tailscale serve`),

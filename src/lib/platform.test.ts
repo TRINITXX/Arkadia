@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { detectMacOS } from "@/lib/platform";
+import { altClick, detectMacOS } from "@/lib/platform";
 
 describe("detectMacOS", () => {
   it("is true for WKWebView on a Mac", () => {
@@ -38,5 +38,17 @@ describe("detectMacOS", () => {
         maxTouchPoints: 5,
       }),
     ).toBe(false);
+  });
+});
+
+describe("altClick", () => {
+  it("is Ctrl+click on Windows, ignoring Cmd", () => {
+    expect(altClick({ ctrlKey: true, metaKey: false }, false)).toBe(true);
+    expect(altClick({ ctrlKey: false, metaKey: true }, false)).toBe(false);
+  });
+
+  it("is Cmd+click on macOS, where Ctrl+click is a right click", () => {
+    expect(altClick({ ctrlKey: false, metaKey: true }, true)).toBe(true);
+    expect(altClick({ ctrlKey: true, metaKey: false }, true)).toBe(false);
   });
 });

@@ -15,7 +15,7 @@ import {
 } from "@/lib/gpuPresenter";
 import { measureCellSize } from "@/lib/cellSize";
 import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
-import { isMacOS } from "@/lib/platform";
+import { altClick, isMacOS } from "@/lib/platform";
 import { railTakesKey } from "@/lib/railEnter";
 import { getFrame, rememberDesktopSize, usePaneFrame } from "@/lib/frameStore";
 import { useElementVisible } from "@/lib/useElementVisible";
@@ -1253,9 +1253,10 @@ export function TerminalWebGPU({
           if (
             match.kind === "path" &&
             (isImagePath(match.absPath) || isVideoPath(match.absPath)) &&
-            !e.ctrlKey
+            !altClick(e)
           ) {
-            // Images and videos open in-app (Ctrl+click keeps the OS viewer).
+            // Images and videos open in-app (Ctrl+click, Cmd+click on macOS,
+            // keeps the OS viewer).
             await openImage(match.absPath);
           } else if (match.kind === "path") {
             // Open with the OS default app; absPath was already resolved +

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Plus, Users } from "lucide-react";
 import { AccountDot } from "./AccountDot";
+import { isMacOS } from "@/lib/platform";
 import {
   ACCOUNT_COLORS,
   MAIN_ACCOUNT_ID,
@@ -514,8 +515,9 @@ function AccountMenu({
           />
         ))}
       </div>
-      {/* Stays open on a click: the switch shows the new state. */}
-      {onRotation && (
+      {/* Stays open on a click: the switch shows the new state. The Mac does
+          not rotate accounts (pc1 does): no toggle there. */}
+      {onRotation && !isMacOS && (
         <button
           type="button"
           role="switch"

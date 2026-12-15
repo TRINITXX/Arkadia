@@ -17,6 +17,7 @@ import {
   withAttachedPaths,
 } from "@/lib/chat/chatAttachments";
 import { usePastedPaths } from "@/lib/chat/usePastedPaths";
+import { altClick } from "@/lib/platform";
 import type { ActionButton } from "@/types";
 import { ChatCommandsMenu } from "@/components/chat/chat-commands-menu";
 import { ChatRailActions } from "@/components/chat/chat-rail-actions";
@@ -775,7 +776,7 @@ export function ChatComposer({
                     : "Envoyer (Entrée)"
               }
               disabled={empty && voice.status === "idle"}
-              onClick={(e) => void submit(e.ctrlKey)}
+              onClick={(e) => void submit(altClick(e))}
             >
               <ArrowUp />
             </button>

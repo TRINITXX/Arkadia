@@ -19,6 +19,7 @@ import type { Tab } from "@/types";
 import type { AccountMark } from "@/lib/accounts";
 import { paneTabTitle } from "@/lib/paneTitle";
 import { AccountDot } from "./AccountDot";
+import { isMacOS } from "@/lib/platform";
 
 interface TabBarProps {
   tabs: Tab[];
@@ -37,6 +38,8 @@ interface TabBarProps {
   /** The window's minimize, maximize and close buttons (on by default); the
    *  client page has no window of its own to drive. */
   windowControls?: boolean;
+  /** Room on the left for the macOS traffic lights. */
+  leadingGap?: boolean;
 }
 
 export function TabBar({
@@ -52,6 +55,7 @@ export function TabBar({
   onReorder,
   disabled = false,
   windowControls = true,
+  leadingGap = false,
 }: TabBarProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -81,6 +85,11 @@ export function TabBar({
       className="chrome-surface flex h-9 items-stretch border-b border-zinc-800 bg-zinc-950 select-none"
       data-tauri-drag-region
     >
+      {/* macOS, side panel closed: the native traffic lights float over the
+          bar's left end. */}
+      {leadingGap && (
+        <div className="w-[76px] shrink-0" data-tauri-drag-region />
+      )}
       <div
         ref={stripRef}
         className="flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
@@ -122,7 +131,7 @@ export function TabBar({
         )}
         <div className="flex-1" data-tauri-drag-region />
       </div>
-      {windowControls && <WindowControls />}
+      {windowControls && !isMacOS && <WindowControls />}
     </div>
   );
 }
