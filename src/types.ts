@@ -104,6 +104,9 @@ export interface MessageMarker {
   kind: number;
 }
 
+/** The two machines Arkadia runs on: pc1 (Windows) and the Mac. */
+export type Host = "pc1" | "mac";
+
 export interface Project {
   id: string;
   name: string;
@@ -131,6 +134,9 @@ export interface Project {
   /** Its folder on the Mac, `~` allowed. Empty = the guess from `path`
    *  (`macFolderFor`). */
   macPath?: string;
+  /** Set on a project that only the other machine has (its folder is absent
+   *  here): the host it lives on. Absent = a project of this machine. */
+  host?: Host;
 }
 
 export interface Workspace {
@@ -198,6 +204,9 @@ export interface Tab {
   tree: PaneTree;
   activePaneId: PaneId;
   panes: Record<PaneId, PaneState>;
+  /** The machine the tab's panes run on. Absent = this machine; a tab of the
+   *  other machine carries its host (`lib/remoteTabs.ts`). */
+  host?: Host;
 }
 
 export interface ActionButton {

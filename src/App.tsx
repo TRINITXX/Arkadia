@@ -13,6 +13,7 @@ import { AccountsPanel } from "@/components/AccountsPanel";
 import { RemindersButton } from "@/components/RemindersButton";
 import { RemindersDot } from "@/components/RemindersDot";
 import { isMacOS } from "@/lib/platform";
+import { newTabId } from "@/lib/tabId";
 import { pathRoot } from "@/lib/paths";
 import { startReminderPolling } from "@/lib/reminderStore";
 import { AccountChip } from "@/components/AccountChip";
@@ -152,6 +153,12 @@ import {
 } from "@/lib/externalAction";
 import { resolveProjectTarget, type ClaudeSession } from "@/lib/sessionsIndex";
 import { subscribeStable } from "@/lib/tauriEvents";
+import {
+  isRemote,
+  paneInvoke,
+  quietWhenRemote,
+  subscribePeerEvent,
+} from "@/lib/paneTransport";
 import { useReclaimSize } from "@/lib/useReclaimSize";
 import {
   setChromePane,
@@ -278,12 +285,6 @@ import {
 const COLS = 120;
 const ROWS = 30;
 const TOOLBAR_RUN_DELAY_MS = 600;
-
-let tabCounter = 0;
-function newTabId() {
-  tabCounter += 1;
-  return `tab-${tabCounter}-${Math.random().toString(36).slice(2, 8)}`;
-}
 
 /**
  * Claude session id → the pane of `tabs` already running it (the sessions
@@ -805,9 +806,10 @@ export function App() {
       return;
     }
     focusPaneElement(paneId);
-    void invoke("send_input", { sessionId: paneId, bytes: [0x1b, 0x76] }).catch(
-      () => {},
-    );
+    void paneInvoke(paneId, "send_input", {
+      sessionId: paneId,
+      bytes: [0x1b, 0x76],
+    }).catch(() => {});
   }, [claudePaneIds, pushToast]);
   const onSnipFailed = useCallback(
     (message: string) => pushToast("error", `Capture impossible : ${message}`),
@@ -1264,9 +1266,10 @@ export function App() {
     const paneId = activePaneIdOfActiveTab;
     const size = paneId ? sizeToReclaim(paneId) : null;
     if (paneId && size)
-      void invoke("resize_terminal", { sessionId: paneId, ...size }).catch(
-        () => {},
-      );
+      void paneInvoke(paneId, "resize_terminal", {
+        sessionId: paneId,
+        ...size,
+      }).catch(() => {});
   }, [activePaneIdOfActiveTab]);
 
   // Focus the active pane when tabs/panes switch so the user can type
@@ -2885,6 +2888,20 @@ export function App() {
   const shellOnlyAliasRef = useRef(new Map<string, number>());
 
   useEffect(() => {
+    // A per-pane event of this machine, and the same of a remote pane (the
+    // other machine's, through the peer link) handled alike. Never a pane
+    // not marked remote: its events come from `listen` only.
+    const subscribeAlso = <T extends { session_id: string }>(
+      name: "terminal-closed" | "terminal-cwd" | "terminal-bell",
+      handler: (payload: T) => void,
+    ) => [
+      subscribeStable<T>(listen, name, handler),
+      subscribePeerEvent(name, (payload) => {
+        const p = payload as T | null;
+        if (typeof p?.session_id === "string" && isRemote(p.session_id))
+          handler(p);
+      }),
+    ];
     const disposers = [
       subscribeStable<RenderPayload>(listen, "terminal-render", (payload) => {
         const paneId = payload.session_id;
@@ -2916,7 +2933,7 @@ export function App() {
           );
         });
       }),
-      subscribeStable<ClosedPayload>(listen, "terminal-closed", (payload) => {
+      ...subscribeAlso<ClosedPayload>("terminal-closed", (payload) => {
         const paneId = payload.session_id;
         // The chat's hidden dictation pane has no tab: its Claude Code
         // quitting mid-dictation gives Chrome's sound back all the same.
@@ -2925,7 +2942,7 @@ export function App() {
         if (!tabId) return;
         void closePaneRef.current(tabId, paneId);
       }),
-      subscribeStable<CwdPayload>(listen, "terminal-cwd", (payload) => {
+      ...subscribeAlso<CwdPayload>("terminal-cwd", (payload) => {
         const paneId = payload.session_id;
         const tabId = paneToTab.current.get(paneId);
         if (!tabId) return;
@@ -2944,7 +2961,7 @@ export function App() {
           }),
         );
       }),
-      subscribeStable<BellPayload>(listen, "terminal-bell", (payload) => {
+      ...subscribeAlso<BellPayload>("terminal-bell", (payload) => {
         const paneId = payload.session_id;
         const tabId = paneToTab.current.get(paneId);
         if (!tabId) return;
@@ -3289,7 +3306,10 @@ export function App() {
         if (notice) pushToast("error", notice);
         if (!text) return;
         const bytes = Array.from(new TextEncoder().encode(text));
-        void invoke("send_input", { sessionId: targetPaneId, bytes });
+        void paneInvoke(targetPaneId, "send_input", {
+          sessionId: targetPaneId,
+          bytes,
+        }).catch(quietWhenRemote(targetPaneId));
       })
       .then((fn) => {
         // StrictMode mounts the effect twice in dev: if cleanup ran before the
@@ -3780,7 +3800,7 @@ export function App() {
         try {
           const text = button.command + "\r";
           const bytes = Array.from(new TextEncoder().encode(text));
-          await invoke("send_input", { sessionId: paneId, bytes });
+          await paneInvoke(paneId, "send_input", { sessionId: paneId, bytes });
         } catch (e) {
           setError(String(e));
         }
@@ -3849,7 +3869,10 @@ export function App() {
       if (button.mode === "keys") {
         if (!button.keys || button.keys.length === 0) return;
         try {
-          await invoke("send_input", { sessionId: paneId, bytes: button.keys });
+          await paneInvoke(paneId, "send_input", {
+            sessionId: paneId,
+            bytes: button.keys,
+          });
           if (!remotePaneId) focusActivePane();
         } catch (e) {
           setError(String(e));
@@ -3865,7 +3888,7 @@ export function App() {
       const payload = button.submit ? `${body}\r` : body;
       try {
         const bytes = Array.from(new TextEncoder().encode(payload));
-        await invoke("send_input", { sessionId: paneId, bytes });
+        await paneInvoke(paneId, "send_input", { sessionId: paneId, bytes });
         if (!remotePaneId) focusActivePane();
       } catch (e) {
         setError(String(e));
