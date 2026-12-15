@@ -588,7 +588,8 @@ fn foreground_label() -> String {
 /// unless `mute_self_woken` silences the PC's chime and popup. The POPUP appears only
 /// while the user is away and notifications are on/allowed. Every gate reads
 /// the state now. `chat`: a chat pane's signal, from its page: always the
-/// compact toast. The phone decides first, with its own once-per-tab rule.
+/// compact toast. The Mac decides first (`remote::mac`), then the phone with
+/// its own once-per-tab rule.
 #[allow(clippy::too_many_arguments)]
 fn show_signal(
     app: &AppHandle,
@@ -603,12 +604,16 @@ fn show_signal(
     let round = chat.as_ref().is_some_and(|c| c.round);
     let chat_tab = chat.map(|c| c.tab);
 
-    // The iPhone rings whatever the PC shows: away from home for every pane,
-    // else for the panes Alexis drives from it (`remote::phone`). Before the
-    // PC's own silence: coming back to a tab on the phone re-arms it there,
-    // not on the PC. A chat names its tab itself: its shell's title is the
-    // idle shell's.
-    if crate::remote::phone::FOLLOW.should_notify(&pane_id, crate::remote::presence::current()) {
+    // In front of the Mac, its page notifies and the iPhone stays quiet
+    // (`remote::mac`). Otherwise the iPhone rings whatever the PC shows: away
+    // from home for every pane, else for the panes Alexis drives from it
+    // (`remote::phone`). Before the PC's own silence: coming back to a tab on
+    // the phone re-arms it there, not on the PC. A chat names its tab itself:
+    // its shell's title is the idle shell's.
+    let ring = crate::remote::mac::route(crate::remote::mac::is_present(), || {
+        crate::remote::phone::FOLLOW.should_notify(&pane_id, crate::remote::presence::current())
+    });
+    if ring != crate::remote::mac::Ring::Nowhere {
         let project = uuid::Uuid::parse_str(&pane_id)
             .ok()
             .and_then(|u| registry.project_name_for_pane(u))
@@ -620,7 +625,11 @@ fn show_signal(
                 crate::terminal::session_title(sessions.inner(), &pane_id).unwrap_or_default()
             }
         };
-        crate::remote::phone::notify(&pane_id, &kind, self_woken, &project, &tab);
+        if ring == crate::remote::mac::Ring::Mac {
+            crate::remote::mac::notify(app, &pane_id, &kind, self_woken, &project, &tab);
+        } else {
+            crate::remote::phone::notify(&pane_id, &kind, self_woken, &project, &tab);
+        }
     }
 
     // News for the taskbar dot whatever the PC shows next (muted, toast busy,

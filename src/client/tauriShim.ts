@@ -14,17 +14,23 @@
  * does, instead of the `arkvisual` protocol only a Tauri webview serves).
  *
  * When a real `__TAURI_INTERNALS__` exists (the macOS shell loading this
- * page), it is wrapped: commands starting with `NATIVE_PREFIXES` stay local.
+ * page), it is wrapped: commands starting with `NATIVE_PREFIXES` stay local,
+ * once the shell has announced itself (`__ARKADIA_MAC_SHELL__`). Anywhere
+ * else (Safari) they are dropped.
  * Tauri locks that global and its methods, so the wrapper inherits from it
  * and goes in a global of its own (`installInternals`).
  */
 
 /**
- * Command prefixes that stay with a real Tauri runtime when the page runs in
- * one (the Mac shell's notifications, Touch ID: `plugin:<name>|`). Empty for
- * now; with no real runtime it changes nothing.
+ * Command prefixes the Mac shell runs itself (`mac_notify`, `mac_set_badge`),
+ * in the shell only (`nativePrefixesFor`).
  */
-export const NATIVE_PREFIXES: readonly string[] = [];
+export const NATIVE_PREFIXES: readonly string[] = ["mac_"];
+
+/** What the page runs natively in `target`: nothing outside the Mac shell. */
+export function nativePrefixesFor(target: ShimTarget): readonly string[] {
+  return target.__ARKADIA_MAC_SHELL__ ? NATIVE_PREFIXES : [];
+}
 
 /** Commands that only mean something in pc1's own window: answered here. */
 const LOCAL_NOOP_COMMANDS: ReadonlySet<string> = new Set([
@@ -38,8 +44,11 @@ const LOCAL_NOOP_COMMANDS: ReadonlySet<string> = new Set([
   // Chrome of pc1 muted for a dictation there.
   "dictation_mute_set",
 ]);
-/** Same, by prefix: pc1's popups and notifications. */
-const LOCAL_NOOP_PREFIXES: readonly string[] = ["popup_"];
+/**
+ * Same, by prefix: pc1's popups and notifications, and the Mac shell's
+ * commands when the page runs elsewhere (Safari): never sent to pc1.
+ */
+const LOCAL_NOOP_PREFIXES: readonly string[] = ["popup_", ...NATIVE_PREFIXES];
 
 /** A search reads the whole history: it can take longer than a command. */
 const SLOW_COMMANDS: ReadonlySet<string> = new Set([
@@ -95,6 +104,8 @@ export interface ShimTarget {
    * `__TAURI_INTERNALS__` in a build (`tauriShimIndirection`, vite.config.ts).
    */
   __ARKADIA_TAURI_INTERNALS__?: TauriInternals;
+  /** Set by the Mac shell before the page's scripts run. */
+  __ARKADIA_MAC_SHELL__?: { version: number };
 }
 
 /** The label pc1 gives the client's calls (`remote::client::CLIENT_LABEL`). */
@@ -103,7 +114,7 @@ const LABEL = "client";
 export function installTauriShim(
   target: ShimTarget,
   link: ShimLink,
-  nativePrefixes: readonly string[] = NATIVE_PREFIXES,
+  nativePrefixes: readonly string[] = nativePrefixesFor(target),
 ): void {
   // The runtime this wraps, if any. Tauri defines its methods with
   // `Object.defineProperty` (neither writable nor configurable, `core.js`):

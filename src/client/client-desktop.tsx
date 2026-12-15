@@ -18,6 +18,7 @@ import { useClientReminders } from "@/client/useClientReminders";
 import { useClientSelection } from "@/client/useClientSelection";
 import { useClientSessions } from "@/client/useClientSessions";
 import { useClientTerminals } from "@/client/useClientTerminals";
+import { useMacNotifications } from "@/client/useMacNotifications";
 import type { RemotePane, RemoteSnapshot } from "@/lib/remoteSnapshot";
 import { useReclaimSize } from "@/lib/useReclaimSize";
 
@@ -50,6 +51,7 @@ export function ClientDesktop({
   const reminders = useClientReminders(link, selection, sessions, actions.say);
   const accounts = useClientAccounts(link, actions.say);
   useClientDrop(selection.activePaneId, actions.say);
+  useMacNotifications(link, selection.showPane);
   const toolbar = useMemo(
     () => toolbarButtonsOf(snapshot.toolbar),
     [snapshot.toolbar],

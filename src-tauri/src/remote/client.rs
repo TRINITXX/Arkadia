@@ -124,6 +124,8 @@ pub const EVENTS: &[&str] = &[
     "local-model-state",
     "pane-background",
     "artifact-open-request",
+    // Claude's finish or question while Alexis is in front of the Mac.
+    super::mac::NOTIFICATION_EVENT,
 ];
 
 const FRAME_EVENT: &str = "terminal-render";
@@ -1085,6 +1087,7 @@ mod tests {
     fn hears_only_the_listed_events() {
         assert!(event_allowed("terminal-render"));
         assert!(event_allowed("chat-event"));
+        assert!(event_allowed("mac-notification"));
         assert!(!event_allowed("remote-action"));
         assert!(!event_allowed("popup-state"));
     }

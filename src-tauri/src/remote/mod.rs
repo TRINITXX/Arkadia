@@ -10,6 +10,7 @@
 
 pub(crate) mod access;
 pub(crate) mod client;
+pub(crate) mod mac;
 pub(crate) mod peer;
 pub(crate) mod phone;
 pub(crate) mod presence;

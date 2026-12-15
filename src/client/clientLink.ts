@@ -56,6 +56,11 @@ export interface ClientLink extends ShimLink {
    * the desktop's own message, or a `TransientError` when the link is down.
    */
   act(action: RemoteAction): Promise<RemoteActionResult>;
+  /**
+   * Whether Alexis is in front of the Mac (`macShell.ts`): sent now, and
+   * again with every new socket, which pc1 starts as « Mac away ».
+   */
+  setPresence(present: boolean): void;
 }
 
 /**
@@ -83,6 +88,8 @@ export function createClientLink(url?: () => string): ClientLink {
   // replay to this page, which rebuilds its column (`chatLive`, `attached`).
   let shownPanes: Record<string, unknown> | null = null;
   const chatStarts = new Map<string, Record<string, unknown>>();
+  // The Mac's last word on Alexis, null outside the Mac shell.
+  let presence: boolean | null = null;
 
   function setView(next: Partial<ClientView>) {
     view = { ...view, ...next };
@@ -151,6 +158,7 @@ export function createClientLink(url?: () => string): ClientLink {
         if (!BROADCAST_EVENTS.has(event)) socket.send({ t: "listen", event });
       // After the listens: a chat's replay comes as `chat-event`s.
       resync();
+      if (presence !== null) socket.send({ t: "presence", present: presence });
       // Back after a drop: what changed meanwhile announced itself while we
       // were away. A bare event makes every open modern view read again.
       if (again) dispatch("agent-state-changed", {});
@@ -201,6 +209,10 @@ export function createClientLink(url?: () => string): ClientLink {
       }));
       if (result.error) throw new Error(result.error);
       return result;
+    },
+    setPresence(present) {
+      presence = present;
+      socket.send({ t: "presence", present });
     },
     async invoke(cmd, args) {
       // Before `remember`, which replaces what the last call showed.

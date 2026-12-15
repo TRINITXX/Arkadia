@@ -134,6 +134,13 @@ describe("invoke", () => {
     expect(socket.sent).toEqual([]);
   });
 
+  it("drops the Mac shell's commands outside the shell, with nothing sent", async () => {
+    const socket = connected();
+    expect(await invoke("mac_notify", { title: "t" })).toBeUndefined();
+    expect(await invoke("mac_set_badge", { count: 1 })).toBeUndefined();
+    expect(socket.sent).toEqual([]);
+  });
+
   it("fails with a TransientError when the connection drops meanwhile", async () => {
     const socket = connected();
     const answer = invoke("chat_command", {});
@@ -273,6 +280,23 @@ describe("the session", () => {
     );
   });
 
+  it("tells pc1 where Alexis is on every open, the last word only", async () => {
+    link.setPresence(true);
+    link.setPresence(false);
+    const first = connected();
+    expect(first.sentOf("presence")).toEqual([
+      { t: "presence", present: false },
+    ]);
+    link.setPresence(true);
+    first.close();
+    await vi.advanceTimersByTimeAsync(500);
+    const second = FakeSocket.all[1];
+    second.open();
+    expect(second.sentOf("presence")).toEqual([
+      { t: "presence", present: true },
+    ]);
+  });
+
   it("wakes only the panes a call newly shows", () => {
     const socket = connected();
     invoke("set_shown_panes", { panes: ["a"] }).catch(() => {});
@@ -308,6 +332,34 @@ describe("over a real Tauri runtime", () => {
     expect(native).toHaveBeenCalledOnce();
     // Other protocols stay the runtime's own.
     expect(internals.convertFileSrc?.("x", "arkvisual")).toBe("native");
+  });
+
+  it("runs the mac_ commands natively once the shell announced itself", async () => {
+    const native = vi.fn(() => Promise.resolve("shown"));
+    const shell: ShimTarget = {
+      __TAURI_INTERNALS__: { invoke: native },
+      __ARKADIA_MAC_SHELL__: { version: 1 },
+    };
+    installTauriShim(shell, link);
+    const socket = connected();
+    const args = { title: "Arkadia", body: "Claude a fini", paneId: "p1" };
+    expect(await shell.__TAURI_INTERNALS__?.invoke?.("mac_notify", args)).toBe(
+      "shown",
+    );
+    expect(native).toHaveBeenCalledWith("mac_notify", args, undefined);
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("drops the mac_ commands over a runtime that is not the shell", async () => {
+    const native = vi.fn(() => Promise.resolve("shown"));
+    const other: ShimTarget = { __TAURI_INTERNALS__: { invoke: native } };
+    installTauriShim(other, link);
+    const socket = connected();
+    expect(
+      await other.__TAURI_INTERNALS__?.invoke?.("mac_set_badge", { count: 2 }),
+    ).toBeUndefined();
+    expect(native).not.toHaveBeenCalled();
+    expect(socket.sent).toEqual([]);
   });
 
   it("goes in its own global when Tauri locked the real one", async () => {

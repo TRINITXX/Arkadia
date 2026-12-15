@@ -42,7 +42,11 @@ export type ClientMsg =
   /** Client devices only: forward this desktop event as `event`
    *  (`remote::client::EVENTS`), until `unlisten` or the socket closes. */
   | { t: "listen"; event: string }
-  | { t: "unlisten"; event: string };
+  | { t: "unlisten"; event: string }
+  /** Client devices only: whether Alexis is in front of the Mac (its
+   *  shell's `arkadia-mac-state`). While he is, pc1 notifies the Mac and
+   *  never the iPhone (src-tauri `remote::mac`). */
+  | { t: "presence"; present: boolean };
 
 export type FileSource = "photos" | "downloads";
 

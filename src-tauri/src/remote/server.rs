@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 
 use super::access::{self, decide, wake_relay, Access, RequestInfo, Role};
 use super::client::{self, Cut, Relay};
+use super::mac;
 use super::peer::is_tailscale_daemon;
 use super::phone::{save_push_token, FOLLOW};
 use super::upload;
@@ -575,6 +576,11 @@ enum ClientMsg {
     Unlisten {
         event: String,
     },
+    /// Client devices only: whether Alexis is in front of the Mac, from its
+    /// shell, on every change and every 60 s (`mac`).
+    Presence {
+        present: bool,
+    },
 }
 
 /// Whether a device of `role` may send `msg`: the client messages need a
@@ -582,9 +588,22 @@ enum ClientMsg {
 fn may_send(role: Role, msg: &ClientMsg) -> bool {
     let client_only = matches!(
         msg,
-        ClientMsg::Invoke { .. } | ClientMsg::Listen { .. } | ClientMsg::Unlisten { .. }
+        ClientMsg::Invoke { .. }
+            | ClientMsg::Listen { .. }
+            | ClientMsg::Unlisten { .. }
+            | ClientMsg::Presence { .. }
     );
     role == Role::Client || !client_only
+}
+
+/// The pane an `action` makes driven from the phone (`FOLLOW.phone_action`):
+/// a button the phone pressed for it. Never the Mac's: Alexis at the Mac
+/// is at a screen of the PC, and the iPhone stays quiet for that pane.
+fn phone_driven_pane(role: Role, action: &serde_json::Value) -> Option<&str> {
+    if role != Role::Phone {
+        return None;
+    }
+    action.get("paneId").and_then(|v| v.as_str())
 }
 
 /// `remote-action` payload: which phone asked, its request id, the action.
@@ -719,8 +738,7 @@ async fn session(
                         }
                     }
                     ClientMsg::Action { id, action } => {
-                        // A button the phone pressed for a pane: the phone drives it.
-                        if let Some(pane) = action.get("paneId").and_then(|v| v.as_str()) {
+                        if let Some(pane) = phone_driven_pane(role, &action) {
                             FOLLOW.phone_action(pane, std::time::Instant::now());
                         }
                         let relayed = RelayedAction { client, id, action };
@@ -776,15 +794,31 @@ async fn session(
                         })
                         .await;
                     }
+                    ClientMsg::Presence { present } => {
+                        // A replaced session's page no longer speaks for the Mac.
+                        if relay.as_ref().is_some_and(Relay::is_current) {
+                            mac::report(client, present);
+                        }
+                    }
                     ClientMsg::Listen { event } => {
                         let listened = relay.as_mut().map(|r| r.listen(&event));
-                        if let Some(Err(e)) = listened {
-                            let _ = out.send(error(&e)).await;
+                        match listened {
+                            Some(Err(e)) => {
+                                let _ = out.send(error(&e)).await;
+                            }
+                            // Only a page that hears it may silence the iPhone.
+                            Some(Ok(())) if event == mac::NOTIFICATION_EVENT => {
+                                mac::listening(client, true);
+                            }
+                            _ => {}
                         }
                     }
                     ClientMsg::Unlisten { event } => {
                         if let Some(r) = relay.as_mut() {
                             r.unlisten(&event);
+                            if event == mac::NOTIFICATION_EVENT {
+                                mac::listening(client, false);
+                            }
                         }
                     }
                     ClientMsg::Sessions { .. } | ClientMsg::Search { .. } => {
@@ -831,6 +865,9 @@ async fn session(
     }
     // Every relayed listener goes with the socket.
     drop(relay);
+    if role == Role::Client {
+        mac::left(client);
+    }
     FOLLOW.set_watching(client, None);
     ctx.hub.remove_client(client);
     evict_phone_cache(&ctx.app.state::<ConvCacheMap>(), client, None);
@@ -927,7 +964,8 @@ fn run(app: &AppHandle, msg: ClientMsg) -> Result<(), String> {
         | ClientMsg::Push { .. }
         | ClientMsg::Invoke { .. }
         | ClientMsg::Listen { .. }
-        | ClientMsg::Unlisten { .. } => Ok(()),
+        | ClientMsg::Unlisten { .. }
+        | ClientMsg::Presence { .. } => Ok(()),
         ClientMsg::Input { pane, data } => {
             FOLLOW.phone_input(&pane);
             terminal::write_input(pane, data.into_bytes(), sessions)
@@ -1028,6 +1066,9 @@ mod tests {
             msg(r#"{"t":"invoke","id":8,"cmd":"local_model_state"}"#),
             msg(r#"{"t":"invoke","id":9,"cmd":"local_model_stop"}"#),
             msg(r#"{"t":"listen","event":"local-model-state"}"#),
+            // Only the Mac's page says whether Alexis is in front of it.
+            msg(r#"{"t":"presence","present":true}"#),
+            msg(r#"{"t":"listen","event":"mac-notification"}"#),
             msg(r#"{"t":"listen","event":"terminal-render"}"#),
             msg(r#"{"t":"unlisten","event":"terminal-render"}"#),
         ];
@@ -1038,6 +1079,17 @@ mod tests {
         let phone_msg = msg(r#"{"t":"input","pane":"a","data":"x"}"#);
         assert!(may_send(Role::Phone, &phone_msg));
         assert!(may_send(Role::Client, &phone_msg));
+    }
+
+    /// Lot 4's leftover: a button run from the Mac must not hand its pane to
+    /// the iPhone.
+    #[test]
+    fn only_the_phone_s_actions_make_a_pane_phone_driven() {
+        let action = serde_json::json!({ "kind": "runButton", "paneId": "p" });
+        assert_eq!(phone_driven_pane(Role::Phone, &action), Some("p"));
+        assert_eq!(phone_driven_pane(Role::Client, &action), None);
+        let no_pane = serde_json::json!({ "kind": "newTab" });
+        assert_eq!(phone_driven_pane(Role::Phone, &no_pane), None);
     }
 
     #[test]
