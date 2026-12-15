@@ -59,7 +59,7 @@ Arkadia sur le Mac sert d'écran. Les sessions Claude, node, les boutons, les co
 8. Coquille macOS (Touch ID, notifications, Dock, Cmd), compilée sur le Mac par SSH. Fait en partie (15/12) : coquille, Touch ID, notifications, badge du Dock (droit `Badge` demandé), présence, onglet « iPhone » par un relais https du Mac (`mac/sim-https/`). Pas encore : dictée et Chrome.
 9. Chrome du Mac : interrupteur, profils. Mesuré le 15/12 : un Chrome du Mac connecté à Claude in Chrome sous un compte apparaît dans `list_connected_browsers` des sessions de pc1 de ce compte, et `select_browser` le pilote (profil « Profile 1 », compte Minifashion). Deux Chrome connectés sous un compte : la session doit en choisir un.
 10. Atelier iPhone : SSH, Xcode, compilations locales.
-11. Secours : Claude Code et projets sur le Mac.
+11. Secours : Claude Code et projets sur le Mac. Choix d'Alexis du 15/12 : leurs sessions se pilotent aussi depuis l'appli Arkadia de l'iPhone, comme celles de pc1. L'écran du Mac se pilote depuis l'iPhone par une appli de partage d'écran (partage d'écran du Mac allumé, joignable par Tailscale).
 
 Les lots 1 à 7 se construisent et se testent sur pc1 (page ouverte dans un navigateur), avant l'arrivée du Mac.
 
