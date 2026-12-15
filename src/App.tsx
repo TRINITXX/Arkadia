@@ -13,7 +13,26 @@ import { AccountsPanel } from "@/components/AccountsPanel";
 import { RemindersButton } from "@/components/RemindersButton";
 import { RemindersDot } from "@/components/RemindersDot";
 import { isMacOS } from "@/lib/platform";
-import { localHost } from "@/lib/remoteTabs";
+import { hostName } from "@/lib/hostUi";
+import { localHost, otherHost } from "@/lib/remoteTabs";
+import {
+  awayMessage,
+  effectiveNewTabHost,
+  isRemoteHost,
+  isTabAway,
+  localSelection,
+  mergeProjects,
+  mergeTabs,
+  newTabPlace,
+  peerProjectIds,
+  shownTabId,
+  splitByRoute,
+  withFocusedPanes,
+  withRemoteActive,
+} from "@/lib/hostTabs";
+import { closeRemoteTabs } from "@/lib/peerActions";
+import { useRemoteHost } from "@/lib/useRemoteHost";
+import { useRemoteNewTab } from "@/lib/useRemoteNewTab";
 import { newTabId } from "@/lib/tabId";
 import { pathRoot } from "@/lib/paths";
 import { startReminderPolling } from "@/lib/reminderStore";
@@ -157,6 +176,7 @@ import {
   paneInvoke,
   quietWhenRemote,
   subscribePeerEvent,
+  usePeerState,
 } from "@/lib/paneTransport";
 import { useReclaimSize } from "@/lib/useReclaimSize";
 import {
@@ -282,6 +302,9 @@ import {
   type Workspace,
 } from "@/types";
 
+/** The machine this page runs on; the other one's tabs are merged in. */
+const LOCAL_HOST = localHost();
+
 const COLS = 120;
 const ROWS = 30;
 const TOOLBAR_RUN_DELAY_MS = 600;
@@ -389,7 +412,10 @@ export function App() {
   const [autoRestoreSession, setAutoRestoreSession] = useState(false);
   const [autoSwitchOnLimit, setAutoSwitchOnLimit] = useState(true);
   // Which machine new tabs open on (the sidebar's two-logo switch).
-  const [newTabHost, setNewTabHost] = useState<Host>(localHost());
+  const [newTabHost, setNewTabHost] = useState<Host>(LOCAL_HOST);
+  // The pane the user focused inside each of the other machine's tabs (its
+  // snapshot names its own): tab id → pane id.
+  const [remoteFocus, setRemoteFocus] = useState<Record<string, string>>({});
   // Set at load when this launch should auto-restore; consumed once.
   const autoRestorePending = useRef(false);
   // Projects the launch-time restore is rebuilding: the empty-project
@@ -641,20 +667,66 @@ export function App() {
     [activeProjectIds, tabs, hiddenSidebarTabIds],
   );
 
+  // The other machine's tabs and projects, merged in for what is drawn
+  // (sidebar, tab bar, panes). `tabs` stays this machine's own: the phone's
+  // snapshot, the session save, the chats and the artifacts read it.
+  const remote = useRemoteHost(projects);
+  const peerState = usePeerState().state;
+  const displayTabs = useMemo(
+    () =>
+      withFocusedPanes(mergeTabs(tabs, remote.tabs), remoteFocus, LOCAL_HOST),
+    [tabs, remote.tabs, remoteFocus],
+  );
+  const allProjects = useMemo(
+    () => mergeProjects(projects, remote.projects),
+    [projects, remote.projects],
+  );
+  const remoteProjectIds = useMemo(
+    () => peerProjectIds(peerState),
+    [peerState],
+  );
+  // The project on screen, one of the other machine's included.
+  const shownProject = useMemo(
+    () => allProjects.find((p) => p.id === activeProjectId) ?? null,
+    [allProjects, activeProjectId],
+  );
+  const displayActiveProjectIds = useMemo(
+    () =>
+      remote.tabs.length === 0
+        ? sidebarActiveProjectIds
+        : visibleActiveProjectIds(
+            withRemoteActive(activeProjectIds, remote.tabs),
+            displayTabs,
+            hiddenSidebarTabIds,
+          ),
+    [
+      remote.tabs,
+      sidebarActiveProjectIds,
+      activeProjectIds,
+      displayTabs,
+      hiddenSidebarTabIds,
+    ],
+  );
   const visibleTabs = useMemo(
     () =>
       activeProjectId
-        ? tabs.filter((t) => t.projectId === activeProjectId)
+        ? displayTabs.filter((t) => t.projectId === activeProjectId)
         : [],
-    [tabs, activeProjectId],
+    [displayTabs, activeProjectId],
   );
+  // A greyed tab of the other machine is never the one shown.
   const activeTabId = activeProjectId
-    ? (activeTabIdByProject[activeProjectId] ?? null)
+    ? shownTabId(
+        visibleTabs,
+        activeTabIdByProject[activeProjectId],
+        remote.connected,
+        LOCAL_HOST,
+      )
     : null;
   const activePaneIdOfActiveTab = useMemo(() => {
     if (!activeTabId) return null;
-    return tabs.find((t) => t.id === activeTabId)?.activePaneId ?? null;
-  }, [tabs, activeTabId]);
+    return displayTabs.find((t) => t.id === activeTabId)?.activePaneId ?? null;
+  }, [displayTabs, activeTabId]);
   // The pane the toolbar's Chat / Terminal switches.
   const activeModePane = useMemo(() => {
     if (!activePaneIdOfActiveTab) return null;
@@ -700,9 +772,24 @@ export function App() {
     return merged ?? effectivePaneStates;
   }, [tabs, artifacts, effectivePaneStates]);
 
+  // What the sidebar rings: this machine's panes and the other's.
+  const displayPaneStates = useMemo(
+    () =>
+      Object.keys(remote.paneAgentStates).length === 0
+        ? badgePaneStates
+        : { ...remote.paneAgentStates, ...badgePaneStates },
+    [remote.paneAgentStates, badgePaneStates],
+  );
+
   // The « Rappels » tab's badge and stamp: a new object only when the menu
   // would show something else, not every minute.
   const remindersSignal = useRemindersSignal(projects);
+
+  // What the phone and the saved state know of the selection: this machine's.
+  const selection = useMemo(
+    () => localSelection(activeProjectId, activeTabIdByProject, projects, tabs),
+    [activeProjectId, activeTabIdByProject, projects, tabs],
+  );
 
   // Phone companion: the Rust server relays this picture of the desktop.
   const remoteSnapshotInput = useMemo(
@@ -721,8 +808,8 @@ export function App() {
       accounts: accounts.state,
       autoSwitch: autoSwitchOnLimit,
       toolDensity,
-      activeProjectId,
-      activeTabIdByProject,
+      activeProjectId: selection.activeProjectId,
+      activeTabIdByProject: selection.activeTabIdByProject,
       reminders: remindersSignal,
       artifacts,
     }),
@@ -741,8 +828,7 @@ export function App() {
       accounts.state,
       autoSwitchOnLimit,
       toolDensity,
-      activeProjectId,
-      activeTabIdByProject,
+      selection,
       remindersSignal,
       artifacts,
     ],
@@ -1443,7 +1529,7 @@ export function App() {
       void saveState({
         projects,
         workspaces,
-        activeProjectId,
+        activeProjectId: selection.activeProjectId,
         toolbarButtons,
         promptButtons,
         promptBarEnabled,
@@ -1473,7 +1559,7 @@ export function App() {
     loaded,
     projects,
     workspaces,
-    activeProjectId,
+    selection.activeProjectId,
     toolbarButtons,
     promptButtons,
     promptBarEnabled,
@@ -2092,7 +2178,7 @@ export function App() {
 
   const confirmClose = useCallback(
     async (targets: Tab[], title: string) => {
-      const message = closeConfirmMessage(targets, effectivePaneStates);
+      const message = closeConfirmMessage(targets, displayPaneStates);
       if (!message) return true;
       return ask(message, {
         title,
@@ -2101,31 +2187,64 @@ export function App() {
         cancelLabel: "Annuler",
       });
     },
-    [effectivePaneStates],
+    [displayPaneStates],
+  );
+
+  // The other machine's tabs close through the link, never by `closeTab`:
+  // they leave the page with its next snapshot. The link down: nothing closes.
+  const closeRemote = useCallback(
+    async (targets: Tab[]) => {
+      const missed = remote.connected
+        ? await closeRemoteTabs(targets.map((t) => t.id))
+        : targets.length;
+      if (missed > 0)
+        pushToast(
+          "error",
+          awayMessage(
+            missed > 1
+              ? "Impossible de fermer les onglets"
+              : "Impossible de fermer l'onglet",
+            otherHost(LOCAL_HOST),
+          ),
+        );
+    },
+    [remote.connected, pushToast],
   );
 
   const requestCloseTab = useCallback(
     async (tabId: string) => {
-      const target = tabs.find((t) => t.id === tabId);
+      const target = displayTabs.find((t) => t.id === tabId);
       if (!target) return;
+      if (splitByRoute([target], LOCAL_HOST).there.length > 0) {
+        // Nothing to confirm when the link is down: it only says so.
+        if (
+          remote.connected &&
+          !(await confirmClose([target], "Fermer l'onglet"))
+        )
+          return;
+        await closeRemote([target]);
+        return;
+      }
       if (!(await confirmClose([target], "Fermer l'onglet"))) return;
       await closeTabRef.current(tabId);
     },
-    [tabs, confirmClose],
+    [displayTabs, confirmClose, closeRemote, remote.connected],
   );
 
   const requestCloseProjectTabs = useCallback(
     async (projectId: string) => {
-      const projTabs = tabs.filter((t) => t.projectId === projectId);
+      const projTabs = displayTabs.filter((t) => t.projectId === projectId);
       if (projTabs.length === 0) return;
       const title =
         projTabs.length > 1
           ? "Fermer les onglets du projet"
           : "Fermer l'onglet";
       if (!(await confirmClose(projTabs, title))) return;
-      await closeProjectTabsRef.current(projectId);
+      const { here, there } = splitByRoute(projTabs, LOCAL_HOST);
+      if (here.length > 0) await closeProjectTabsRef.current(projectId);
+      if (there.length > 0) await closeRemote(there);
     },
-    [tabs, confirmClose],
+    [displayTabs, confirmClose, closeRemote],
   );
 
   // ─── Switching a tab's account ─────────────────────────────────
@@ -2781,11 +2900,22 @@ export function App() {
 
   // ─── Pane operations ───────────────────────────────────────────
 
-  const focusPane = useCallback((tabId: string, paneId: string) => {
-    setTabs((prev) =>
-      prev.map((t) => (t.id === tabId ? { ...t, activePaneId: paneId } : t)),
-    );
-  }, []);
+  const focusPane = useCallback(
+    (tabId: string, paneId: string) => {
+      // The other machine's tab: its snapshot owns the tab, the page only
+      // remembers which pane it focused there.
+      if (remote.tabs.some((t) => t.id === tabId)) {
+        setRemoteFocus((prev) =>
+          prev[tabId] === paneId ? prev : { ...prev, [tabId]: paneId },
+        );
+        return;
+      }
+      setTabs((prev) =>
+        prev.map((t) => (t.id === tabId ? { ...t, activePaneId: paneId } : t)),
+      );
+    },
+    [remote.tabs],
+  );
 
   const splitPane = useCallback(
     async (tabId: string, paneId: string, direction: SplitDirection) => {
@@ -3179,6 +3309,69 @@ export function App() {
     };
   }, [openPane]);
 
+  // ─── New tab: here or on the other machine ────────────────────
+
+  const { request: requestRemoteTab } = useRemoteNewTab(
+    remote.tabs,
+    useCallback((projectId: string, tabId: string) => {
+      setActiveTabIdByProject((prev) => ({ ...prev, [projectId]: tabId }));
+    }, []),
+  );
+  // Where the tab opens: `newTabPlace` (the switch, the project's machine,
+  // the link). `chat`: a chat asleep, its sessions to resume in the middle;
+  // Claude Code starts at the first letter typed (the user's ask of
+  // 01/11/2026), the pane's shell staying under it, idle. `quiet`: no toast
+  // when the other machine cannot be reached (a project opened, not asked).
+  const openNewTab = useCallback(
+    async (
+      project: Project,
+      opts: { chat?: boolean; quiet?: boolean } = {},
+    ) => {
+      const place = newTabPlace(project, {
+        chosen: newTabHost,
+        connected: remote.connected,
+        remoteProjectIds,
+        local: LOCAL_HOST,
+      });
+      const away = (action: string) =>
+        opts.quiet
+          ? undefined
+          : pushToast("error", awayMessage(action, otherHost(LOCAL_HOST)));
+      if (place === "unavailable") {
+        away("Impossible d'ouvrir un onglet");
+        return;
+      }
+      if (place === "remote") {
+        // The link is up here: the other machine refused or did not answer.
+        await requestRemoteTab(project.id, opts.chat ?? false).catch(() =>
+          opts.quiet
+            ? undefined
+            : pushToast(
+                "error",
+                `Impossible d'ouvrir un onglet sur ${hostName(otherHost(LOCAL_HOST))}.`,
+              ),
+        );
+        return;
+      }
+      const spawned = await spawnTabFor(project);
+      const chats = chatResumeRef.current;
+      if (opts.chat && spawned && chats)
+        chats.start(
+          spawned.paneId,
+          { cwd: project.path, asleep: true },
+          spawned.chatAccount,
+        );
+    },
+    [
+      newTabHost,
+      remote.connected,
+      remoteProjectIds,
+      requestRemoteTab,
+      spawnTabFor,
+      pushToast,
+    ],
+  );
+
   // ─── Auto-spawn first tab when activating an empty project ────
 
   // Tracks the previously-active project so we only auto-spawn on a project
@@ -3187,44 +3380,41 @@ export function App() {
   const prevActiveProjectIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!loaded) return;
-    if (!activeProject) {
+    if (!shownProject) {
       prevActiveProjectIdRef.current = null;
       return;
     }
-    const projectChanged = prevActiveProjectIdRef.current !== activeProject.id;
-    prevActiveProjectIdRef.current = activeProject.id;
-    const hasTab = tabs.some((t) => t.projectId === activeProject.id);
-    if (!hasTab) {
+    const projectChanged = prevActiveProjectIdRef.current !== shownProject.id;
+    prevActiveProjectIdRef.current = shownProject.id;
+    // Tabs of the other machine count while its link is up: greyed, they
+    // cannot be shown.
+    const reachable = displayTabs.filter(
+      (t) =>
+        t.projectId === shownProject.id &&
+        !isTabAway(t, remote.connected, LOCAL_HOST),
+    );
+    if (reachable.length === 0) {
       // Only when we just switched to (or launched into) this project — not
       // when the user has just closed its last tab (same project → no spawn).
       if (
         projectChanged &&
-        !autoRestoringProjectIds.current.has(activeProject.id)
-      ) {
-        // A chat asleep, its sessions to resume in the middle; Claude Code
-        // starts at the first letter typed (the user's ask of 01/11/2026).
-        // The pane's shell stays under it, idle.
-        const project = activeProject;
-        void spawnTabFor(project).then((spawned) => {
-          const chats = chatResumeRef.current;
-          if (spawned && chats)
-            chats.start(
-              spawned.paneId,
-              { cwd: project.path, asleep: true },
-              spawned.chatAccount,
-            );
-        });
-      }
-    } else if (!activeTabIdByProject[activeProject.id]) {
-      const first = tabs.find((t) => t.projectId === activeProject.id);
-      if (first) {
-        setActiveTabIdByProject((prev) => ({
-          ...prev,
-          [activeProject.id]: first.id,
-        }));
-      }
+        !autoRestoringProjectIds.current.has(shownProject.id)
+      )
+        void openNewTab(shownProject, { chat: true, quiet: true });
+    } else if (!activeTabIdByProject[shownProject.id]) {
+      setActiveTabIdByProject((prev) => ({
+        ...prev,
+        [shownProject.id]: reachable[0].id,
+      }));
     }
-  }, [loaded, activeProject, tabs, activeTabIdByProject, spawnTabFor]);
+  }, [
+    loaded,
+    shownProject,
+    displayTabs,
+    remote.connected,
+    activeTabIdByProject,
+    openNewTab,
+  ]);
 
   // Cleanup all sessions on unmount (HMR / app close)
   useEffect(() => {
@@ -3307,15 +3497,15 @@ export function App() {
         ? e.metaKey && !e.ctrlKey && !e.altKey
         : e.ctrlKey && !e.altKey && !e.metaKey;
       if (newTab && e.key.toLowerCase() === "t") {
-        if (activeProject) {
+        if (shownProject) {
           e.preventDefault();
-          void spawnTabFor(activeProject);
+          void openNewTab(shownProject);
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeProject, spawnTabFor]);
+  }, [shownProject, openNewTab]);
 
   // ─── Project + tab handlers ────────────────────────────────────
 
@@ -3704,6 +3894,9 @@ export function App() {
 
   const onReorderTabs = (oldIndex: number, newIndex: number) => {
     if (!activeProjectId) return;
+    // The bar lists this machine's tabs first: the other's keep their place.
+    const here = tabs.filter((t) => t.projectId === activeProjectId).length;
+    if (oldIndex >= here || newIndex >= here) return;
     setTabs((prev) => {
       const inProject = prev.filter((t) => t.projectId === activeProjectId);
       const reordered = arrayMove(inProject, oldIndex, newIndex);
@@ -4190,7 +4383,7 @@ export function App() {
     >
       {sidepanelOpen && (
         <Sidepanel
-          projects={projects}
+          projects={allProjects}
           workspaces={workspaces}
           activeProjectId={activeProjectId}
           onActivate={(projectId) => {
@@ -4200,7 +4393,10 @@ export function App() {
           onAdd={() => setAddOpen(true)}
           onAddWorkspace={() => setWorkspaceDialog({ mode: "create" })}
           onProjectContextMenu={(project, x, y, hideTabId) =>
-            setProjectMenu({ project, x, y, hideTabId })
+            // Rename, colour, delete and move only touch this machine's list.
+            isRemoteHost(project.host, LOCAL_HOST)
+              ? undefined
+              : setProjectMenu({ project, x, y, hideTabId })
           }
           onTabContextMenu={(tabId, x, y) => setSidebarTabMenu({ tabId, x, y })}
           onCloseProjectTabs={requestCloseProjectTabs}
@@ -4225,10 +4421,16 @@ export function App() {
             setSessionPreview(null);
             onActivateProjectTab(projectId, tabId);
           }}
-          tabs={tabs}
-          paneAgentStates={badgePaneStates}
+          tabs={displayTabs}
+          paneAgentStates={displayPaneStates}
           activeTabIdByProject={activeTabIdByProject}
-          activeProjectIds={sidebarActiveProjectIds}
+          activeProjectIds={displayActiveProjectIds}
+          newTabHost={effectiveNewTabHost(
+            newTabHost,
+            remote.connected,
+            LOCAL_HOST,
+          )}
+          onNewTabHostChange={setNewTabHost}
           hiddenTabIds={hiddenSidebarTabIds}
           accountMarks={accountMarks}
           remindersPanel={
@@ -4282,9 +4484,9 @@ export function App() {
               setTabMenu({ tabId, x, y });
             }
           }}
-          onSpawn={() => activeProject && spawnTabFor(activeProject)}
+          onSpawn={() => shownProject && openNewTab(shownProject)}
           onReorder={onReorderTabs}
-          disabled={!activeProject}
+          disabled={!shownProject}
         />
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -4393,14 +4595,14 @@ export function App() {
                     />
                   </div>
                 </div>
-              ) : !activeProject ? (
+              ) : !shownProject ? (
                 <div className="flex flex-1 items-center justify-center text-sm text-zinc-500">
                   {projects.length === 0
                     ? "no project yet — add one in the sidepanel"
                     : "select a project in the sidepanel"}
                 </div>
               ) : null}
-              {!sessionPreview && activeProject && visibleTabs.length === 0 && (
+              {!sessionPreview && shownProject && visibleTabs.length === 0 && (
                 <div className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-zinc-500">
                   <span>no tab open</span>
                   <span className="text-xs text-zinc-600">
@@ -4409,7 +4611,7 @@ export function App() {
                 </div>
               )}
               {!sessionPreview &&
-                activeProject &&
+                shownProject &&
                 visibleTabs.map((tab) => (
                   <div
                     key={tab.id}
@@ -4434,11 +4636,17 @@ export function App() {
                           markProjectInput(tab.projectId);
                           revealSidebarTab(tab.id);
                         }}
+                        // The other machine's tabs have no split, close or
+                        // ratio action over the link.
                         onContextMenu={(paneId, x, y) =>
-                          setPaneMenu({ tabId: tab.id, paneId, x, y })
+                          isRemoteHost(tab.host, LOCAL_HOST)
+                            ? undefined
+                            : setPaneMenu({ tabId: tab.id, paneId, x, y })
                         }
                         onSetRatio={(path, ratio) =>
-                          setPaneRatio(tab.id, path, ratio)
+                          isRemoteHost(tab.host, LOCAL_HOST)
+                            ? undefined
+                            : setPaneRatio(tab.id, path, ratio)
                         }
                         chat={chatHandlers}
                         shown={tab.id === activeTabId}

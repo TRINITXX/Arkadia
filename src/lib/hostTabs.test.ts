@@ -1,0 +1,336 @@
+import { describe, expect, it } from "vitest";
+import {
+  answeredTabId,
+  awayMessage,
+  closeRoute,
+  effectiveNewTabHost,
+  isTabAway,
+  localSelection,
+  mergeProjects,
+  mergeTabs,
+  newTabPlace,
+  peerProjectIds,
+  pendingTab,
+  PENDING_TAB_MS,
+  settlePending,
+  shownTabId,
+  splitByRoute,
+  withFocusedPanes,
+  withRemoteActive,
+  type NewTabContext,
+} from "@/lib/hostTabs";
+import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
+import type { Host, Project, Tab } from "@/types";
+
+function tab(id: string, projectId: string, host?: Host, panes = [id]): Tab {
+  return {
+    id,
+    projectId,
+    tree:
+      panes.length === 1
+        ? { kind: "leaf", paneId: panes[0] }
+        : {
+            kind: "split",
+            direction: "horizontal",
+            ratio: 0.5,
+            first: { kind: "leaf", paneId: panes[0] },
+            second: { kind: "leaf", paneId: panes[1] },
+          },
+    activePaneId: panes[0],
+    panes: Object.fromEntries(
+      panes.map((p) => [p, { id: p, title: p, cwd: null }]),
+    ),
+    ...(host ? { host } : {}),
+  };
+}
+
+function project(id: string, order: number, host?: Host): Project {
+  return {
+    id,
+    name: id,
+    path: "",
+    color: "#fff",
+    order,
+    ...(host ? { host } : {}),
+  };
+}
+
+const ctx = (over: Partial<NewTabContext> = {}): NewTabContext => ({
+  chosen: "pc1",
+  connected: true,
+  remoteProjectIds: new Set(["both"]),
+  local: "pc1",
+  ...over,
+});
+
+describe("effectiveNewTabHost", () => {
+  it("is the switch while the other machine is reachable", () => {
+    expect(effectiveNewTabHost("mac", true, "pc1")).toBe("mac");
+    expect(effectiveNewTabHost("pc1", true, "pc1")).toBe("pc1");
+  });
+
+  it("falls back to this machine when the link is down", () => {
+    expect(effectiveNewTabHost("mac", false, "pc1")).toBe("pc1");
+    expect(effectiveNewTabHost("pc1", false, "mac")).toBe("mac");
+  });
+});
+
+describe("newTabPlace", () => {
+  it("opens here when the switch says this machine", () => {
+    expect(newTabPlace(project("both", 0), ctx())).toBe("local");
+  });
+
+  it("opens on the other machine when the switch says so and it has the project", () => {
+    expect(newTabPlace(project("both", 0), ctx({ chosen: "mac" }))).toBe(
+      "remote",
+    );
+  });
+
+  it("opens here a project the other machine does not have", () => {
+    expect(newTabPlace(project("mine", 0), ctx({ chosen: "mac" }))).toBe(
+      "local",
+    );
+  });
+
+  it("opens here when the link dropped under a switch on the other machine", () => {
+    expect(
+      newTabPlace(project("both", 0), ctx({ chosen: "mac", connected: false })),
+    ).toBe("local");
+  });
+
+  it("always opens a remote-only project on the other machine", () => {
+    expect(newTabPlace(project("far", 0, "mac"), ctx())).toBe("remote");
+    expect(newTabPlace(project("far", 0, "mac"), ctx({ chosen: "mac" }))).toBe(
+      "remote",
+    );
+  });
+
+  it("opens a remote-only project nowhere while the link is down", () => {
+    expect(
+      newTabPlace(project("far", 0, "mac"), ctx({ connected: false })),
+    ).toBe("unavailable");
+  });
+
+  it("works the same from the Mac", () => {
+    const mac = ctx({ local: "mac", chosen: "pc1" });
+    expect(newTabPlace(project("both", 0), mac)).toBe("remote");
+    expect(newTabPlace(project("far", 0, "pc1"), mac)).toBe("remote");
+    expect(newTabPlace(project("both", 0), { ...mac, chosen: "mac" })).toBe(
+      "local",
+    );
+  });
+});
+
+describe("closeRoute", () => {
+  it("sends the other machine's tabs through the link, never here", () => {
+    expect(closeRoute(tab("t1", "p"), "pc1")).toBe("local");
+    expect(closeRoute(tab("t1", "p", "pc1"), "pc1")).toBe("local");
+    expect(closeRoute(tab("mac-t1", "p", "mac"), "pc1")).toBe("remote");
+    expect(closeRoute(tab("t1", "p", "pc1"), "mac")).toBe("remote");
+  });
+});
+
+describe("isTabAway", () => {
+  it("greys only the other machine's tabs while its link is down", () => {
+    expect(isTabAway(tab("a", "p", "mac"), false, "pc1")).toBe(true);
+    expect(isTabAway(tab("a", "p", "mac"), true, "pc1")).toBe(false);
+    expect(isTabAway(tab("a", "p"), false, "pc1")).toBe(false);
+  });
+});
+
+describe("shownTabId", () => {
+  const tabs = [
+    tab("mac-1", "p", "mac"),
+    tab("t2", "p"),
+    tab("mac-3", "p", "mac"),
+  ];
+
+  it("keeps the page's choice while it is reachable", () => {
+    expect(shownTabId(tabs, "mac-3", true, "pc1")).toBe("mac-3");
+    expect(shownTabId(tabs, "t2", false, "pc1")).toBe("t2");
+  });
+
+  it("falls back to a local tab when the chosen one is greyed", () => {
+    expect(shownTabId(tabs, "mac-1", false, "pc1")).toBe("t2");
+  });
+
+  it("shows nothing when only greyed tabs are left", () => {
+    expect(shownTabId([tabs[0], tabs[2]], "mac-1", false, "pc1")).toBeNull();
+  });
+
+  it("takes the first tab when the choice is gone or unset", () => {
+    expect(shownTabId(tabs, "closed", true, "pc1")).toBe("mac-1");
+    expect(shownTabId(tabs, undefined, true, "pc1")).toBe("mac-1");
+    expect(shownTabId([], null, true, "pc1")).toBeNull();
+  });
+});
+
+describe("mergeProjects and mergeTabs", () => {
+  it("lists this machine's first, the other's own after them", () => {
+    const merged = mergeProjects(
+      [project("a", 0), project("b", 3)],
+      [project("far", 0, "mac"), project("far2", 1, "mac")],
+    );
+    expect(merged.map((p) => [p.id, p.order])).toEqual([
+      ["a", 0],
+      ["b", 3],
+      ["far", 4],
+      ["far2", 5],
+    ]);
+  });
+
+  it("returns the local list itself when there is nothing remote", () => {
+    const local = [project("a", 0)];
+    expect(mergeProjects(local, [])).toBe(local);
+    expect(mergeTabs([tab("t", "a")], [])).toHaveLength(1);
+  });
+
+  it("never lets a remote tab take a local tab's id", () => {
+    const merged = mergeTabs(
+      [tab("t1", "a")],
+      [tab("t1", "a", "mac"), tab("mac-t2", "a", "mac")],
+    );
+    expect(merged.map((t) => [t.id, t.host])).toEqual([
+      ["t1", undefined],
+      ["mac-t2", "mac"],
+    ]);
+  });
+});
+
+describe("withFocusedPanes", () => {
+  const remote = tab("mac-1", "p", "mac", ["x", "y"]);
+
+  it("moves the active pane of a remote tab to the one clicked here", () => {
+    const [shown] = withFocusedPanes([remote], { "mac-1": "y" }, "pc1");
+    expect(shown.activePaneId).toBe("y");
+  });
+
+  it("ignores a pane the tab no longer has, and a local tab", () => {
+    expect(withFocusedPanes([remote], { "mac-1": "gone" }, "pc1")[0]).toBe(
+      remote,
+    );
+    const mine = tab("t1", "p", undefined, ["x", "y"]);
+    expect(withFocusedPanes([mine], { t1: "y" }, "pc1")[0]).toBe(mine);
+  });
+});
+
+describe("a tab asked of the other machine", () => {
+  const there = [tab("mac-1", "p", "mac"), tab("mac-9", "q", "mac")];
+
+  it("is the project's first tab that was not there at the request", () => {
+    const pending = pendingTab("p", there, 1000);
+    expect(settlePending(pending, there, 1500)).toEqual({ status: "waiting" });
+    const after = [...there, tab("mac-2", "p", "mac")];
+    expect(settlePending(pending, after, 1500)).toEqual({
+      status: "arrived",
+      tabId: "mac-2",
+    });
+  });
+
+  it("ignores a new tab of another project", () => {
+    const pending = pendingTab("p", there, 1000);
+    const after = [...there, tab("mac-3", "q", "mac")];
+    expect(settlePending(pending, after, 1500).status).toBe("waiting");
+  });
+
+  it("is the tab its answer named, when it named one", () => {
+    const pending = { ...pendingTab("p", there, 1000), tabId: "mac-7" };
+    const after = [...there, tab("mac-2", "p", "mac")];
+    expect(settlePending(pending, after, 1500).status).toBe("waiting");
+    expect(
+      settlePending(pending, [...after, tab("mac-7", "p", "mac")], 1500),
+    ).toEqual({ status: "arrived", tabId: "mac-7" });
+  });
+
+  it("lapses after the wait, but a tab arriving in time still counts", () => {
+    const pending = pendingTab("p", there, 1000);
+    const late = 1000 + PENDING_TAB_MS;
+    expect(settlePending(pending, there, late)).toEqual({ status: "lapsed" });
+    expect(
+      settlePending(pending, [...there, tab("mac-2", "p", "mac")], late).status,
+    ).toBe("arrived");
+  });
+
+  it("reads the tab id out of the answer", () => {
+    expect(answeredTabId({ tabId: "mac-2" })).toBe("mac-2");
+    expect(answeredTabId({})).toBeUndefined();
+    expect(answeredTabId(undefined)).toBeUndefined();
+    expect(answeredTabId({ tabId: 3 })).toBeUndefined();
+  });
+});
+
+describe("splitByRoute", () => {
+  it("separates this machine's tabs from the other's, keeping their order", () => {
+    const tabs = [
+      tab("a", "p"),
+      tab("mac-b", "p", "mac"),
+      tab("c", "p", "pc1"),
+      tab("mac-d", "p", "mac"),
+    ];
+    const { here, there } = splitByRoute(tabs, "pc1");
+    expect(here.map((t) => t.id)).toEqual(["a", "c"]);
+    expect(there.map((t) => t.id)).toEqual(["mac-b", "mac-d"]);
+  });
+});
+
+describe("withRemoteActive", () => {
+  it("adds the projects the other machine has tabs in", () => {
+    const active = new Set(["a"]);
+    const got = withRemoteActive(active, [
+      tab("mac-1", "b", "mac"),
+      tab("mac-2", "a", "mac"),
+    ]);
+    expect([...got].sort()).toEqual(["a", "b"]);
+    expect([...active]).toEqual(["a"]);
+  });
+
+  it("returns the same set when the other machine adds nothing", () => {
+    const active = new Set(["a"]);
+    expect(withRemoteActive(active, [])).toBe(active);
+    expect(withRemoteActive(active, [tab("mac-1", "a", "mac")])).toBe(active);
+  });
+});
+
+describe("peerProjectIds", () => {
+  it("lists the active and grouped projects of the snapshot", () => {
+    const snapshot = {
+      active: [{ id: "a" }],
+      groups: [
+        { name: null, projects: [{ id: "b" }] },
+        { name: "w", projects: [{ id: "c" }] },
+      ],
+    } as unknown as RemoteSnapshot;
+    expect([...peerProjectIds(snapshot)].sort()).toEqual(["a", "b", "c"]);
+    expect(peerProjectIds(null).size).toBe(0);
+  });
+});
+
+describe("awayMessage", () => {
+  it("names the machine that cannot be reached", () => {
+    expect(awayMessage("Impossible d'ouvrir un onglet", "mac")).toBe(
+      "Impossible d'ouvrir un onglet : le Mac n'est pas joignable.",
+    );
+    expect(awayMessage("Impossible de fermer l'onglet", "pc1")).toBe(
+      "Impossible de fermer l'onglet : pc1 n'est pas joignable.",
+    );
+  });
+});
+
+describe("localSelection", () => {
+  const projects = [project("p", 0)];
+  const tabs = [tab("t1", "p")];
+
+  it("keeps a selection that is this machine's", () => {
+    expect(localSelection("p", { p: "t1" }, projects, tabs)).toEqual({
+      activeProjectId: "p",
+      activeTabIdByProject: { p: "t1" },
+    });
+  });
+
+  it("leaves out the other machine's project and tabs", () => {
+    expect(
+      localSelection("far", { far: "mac-1", p: "mac-2" }, projects, tabs),
+    ).toEqual({ activeProjectId: null, activeTabIdByProject: {} });
+    expect(localSelection(null, {}, projects, tabs).activeProjectId).toBeNull();
+  });
+});
