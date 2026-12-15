@@ -52,7 +52,10 @@ const BLANK: &str = "about:blank";
 /// at most whoever asks (`credits::MIN_GAP_MS`), and `local_model_stop`
 /// stops only the local model's server Arkadia started. An account's login,
 /// add, removal and the Console's sign-in (`credits_console_login`) stay
-/// the desktop's: they open windows or run `claude` on pc1.
+/// the desktop's: they open windows or run `claude` on pc1. One more, the
+/// Mac's own word: `chrome_mac_report` writes the registry of the Mac's
+/// Chrome browsers and the accounts' pairing with them (`chrome_pairing`),
+/// from lowercase UUIDs only, and refuses any caller but this webview.
 ///
 /// A relayed `send_input` is a key at the PC (`FOLLOW.desktop_input`): the
 /// pane goes back to the PC and the iPhone stays quiet while the Mac is
@@ -108,6 +111,8 @@ pub const COMMANDS: &[&str] = &[
     "local_model_state",
     "local_model_stop",
     "list_recent_files",
+    // The Chrome of Claude's profiles on the Mac, signed in to which account.
+    "chrome_mac_report",
 ];
 
 /// Events a client may hear.
@@ -126,6 +131,8 @@ pub const EVENTS: &[&str] = &[
     "artifact-open-request",
     // Claude's finish or question while Alexis is in front of the Mac.
     super::mac::NOTIFICATION_EVENT,
+    // An account Alexis needs on the Mac's Chrome, without a profile there.
+    crate::chrome_pairing::MAC_SETUP_EVENT,
 ];
 
 const FRAME_EVENT: &str = "terminal-render";
@@ -844,6 +851,8 @@ mod tests {
         for cmd in ["credits_refresh", "local_model_state", "local_model_stop"] {
             assert!(check_invoke(cmd, &json!({}), None, 1).is_ok(), "{cmd}");
         }
+        // The Mac's Chrome profiles (`chrome_pairing`): its own word.
+        assert!(check_invoke("chrome_mac_report", &json!({"profiles": []}), None, 1).is_ok());
         for refused in [
             "spawn_terminal",
             "close_terminal",
@@ -1088,6 +1097,7 @@ mod tests {
         assert!(event_allowed("terminal-render"));
         assert!(event_allowed("chat-event"));
         assert!(event_allowed("mac-notification"));
+        assert!(event_allowed("chrome-mac-setup"));
         assert!(!event_allowed("remote-action"));
         assert!(!event_allowed("popup-state"));
     }

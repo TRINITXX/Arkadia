@@ -5,13 +5,15 @@
 //! `client.html` from pc1's remote server, or says pc1 is down and retries.
 //!
 //! pc1's page, and no other, reaches the app's commands: a native
-//! notification and the Dock badge (`notify`), and the Mac's dictation
-//! (`voice`), opened by `capabilities/pc1.json` alone.
+//! notification and the Dock badge (`notify`), the Mac's dictation
+//! (`voice`) and Claude's own Chrome (`claude_chrome`), opened by
+//! `capabilities/pc1.json` alone.
 //! The app tells it whether Alexis is at the Mac (`presence`). The start
 //! page and any other page reach nothing; the plugins' commands are refused
 //! without a capability that lists them, and none does.
 
 mod auth;
+mod claude_chrome;
 mod menu;
 mod notify;
 mod presence;
@@ -60,6 +62,11 @@ fn main() {
         voice::capture(&dir);
         return;
     }
+    // Started by `claude_chrome` to read an extension's storage apart.
+    if let Some(store) = claude_chrome::read_arg() {
+        claude_chrome::run_child(&store);
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -85,7 +92,10 @@ fn main() {
             voice::mac_voice_keys,
             voice::mac_voice_screen,
             voice::mac_voice_take,
-            voice::mac_voice_close
+            voice::mac_voice_close,
+            claude_chrome::mac_chrome_profiles,
+            claude_chrome::mac_chrome_start,
+            claude_chrome::mac_chrome_setup
         ])
         .on_window_event(|window, event| {
             // Closing the window quits, as the red button does in every app

@@ -20,6 +20,8 @@ export const MAC_NOTIFICATION_EVENT = "mac-notification";
 export interface MacShellTarget {
   __ARKADIA_MAC_SHELL__?: { version: number };
   addEventListener(type: string, listener: (e: Event) => void): void;
+  /** `window` has it; a stub may not. */
+  removeEventListener?(type: string, listener: (e: Event) => void): void;
 }
 
 export function inMacShell(target: { __ARKADIA_MAC_SHELL__?: unknown }) {

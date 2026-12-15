@@ -21,21 +21,26 @@
 //! panic in rusty-leveldb must not take Arkadia down (`panic = "abort"`).
 //!
 //! The Mac's browsers come from `chrome-mac.json` in Arkadia's data folder,
-//! written by `set_mac_device` (sub-lot 9c). Arkadia Lab writes no pairing:
-//! it shares these files with the daily app. Nor does it want another one
-//! than the file's (`Facts::as_held`): its chat server would switch to it.
+//! written from the Mac page's report (`chrome_mac_report`, sub-lot 9c): the
+//! profiles of the Chrome of Claude there whose extension is signed in, by
+//! account uuid and browser id. An account Alexis needs on the Mac without a
+//! ready browser there gets its profile asked for (`MAC_SETUP_EVENT`).
+//! Arkadia Lab writes no pairing: it shares these files with the daily app.
+//! Nor does it want another one than the file's (`Facts::as_held`): its chat
+//! server would switch to it.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_leveldb::{Options, DB};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter};
 
 /// Claude in Chrome, as Chrome names its folders.
 const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
@@ -56,6 +61,13 @@ const ID_TTL: Duration = Duration::from_secs(10 * 60);
 /// opens Chrome by itself after 12 s without an answer.
 const REQUEST_BUDGET: Duration = Duration::from_secs(4);
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
+/// pc1 -> the Mac page, `{ email, name }`: set up the Chrome of Claude's
+/// profile of this account (`remote::client::EVENTS`, the Mac's link only).
+pub const MAC_SETUP_EVENT: &str = "chrome-mac-setup";
+/// An account's Mac profile is asked for once per this, at most.
+const SETUP_GAP: Duration = Duration::from_secs(10 * 60);
+/// Entries of a Mac report read, at most: the rest is ignored.
+const MAX_REPORTED: usize = 16;
 
 /// One reconcile at a time: two must never race on the same file.
 static RECONCILE: Mutex<()> = Mutex::new(());
@@ -67,6 +79,10 @@ static REGISTRY: Mutex<()> = Mutex::new(());
 static PC1_IDS: Mutex<BTreeMap<String, Known>> = Mutex::new(BTreeMap::new());
 /// A pass over every account is queued and has not started yet.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+/// Email (lowercased) -> when its Mac profile was last asked for.
+static SETUP_ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+/// The app, for `MAC_SETUP_EVENT` (`spawn_at_startup`).
+static APP: OnceLock<AppHandle> = OnceLock::new();
 
 fn log(msg: &str) {
     crate::popup::log_line(&format!("[chrome] {msg}"));
@@ -228,12 +244,350 @@ fn set_mac_device_in(
     }
     let _one = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     let mut table = read_object(file);
-    table.insert(
-        email.trim().to_lowercase(),
-        json!({ "deviceId": device_id, "ready": ready, "at": at }),
-    );
+    table.insert(email.trim().to_lowercase(), mac_entry(device_id, ready, at));
+    write_registry(file, table)
+}
+
+fn mac_entry(device_id: &str, ready: bool, at: i64) -> Value {
+    json!({ "deviceId": device_id, "ready": ready, "at": at })
+}
+
+fn write_registry(file: &Path, table: Map<String, Value>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&Value::Object(table)).map_err(|e| e.to_string())?;
     crate::durable_file::write_whole(file, text).map_err(|e| e.to_string())
+}
+
+// ─── Mac report ─────────────────────────────────────────────────────
+
+/// A profile of the Chrome of Claude on the Mac whose extension is signed
+/// in: to the account `account_uuid` (`oauthAccount.accountUuid` of its
+/// `.claude.json`), as browser `device_id`.
+#[derive(Debug, Clone, PartialEq)]
+struct Reported {
+    account_uuid: String,
+    device_id: String,
+}
+
+/// The entries of a report kept: the first `MAX_REPORTED`, each value a
+/// lowercase UUID; any other entry is ignored.
+fn parse_report(profiles: &Value) -> Vec<Reported> {
+    profiles
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_REPORTED)
+        .filter_map(|entry| {
+            let account_uuid = entry.get("accountUuid")?.as_str()?;
+            let device_id = entry.get("deviceId")?.as_str()?;
+            // An account's uuid has a browser id's shape.
+            (is_device_id(account_uuid) && is_device_id(device_id)).then(|| Reported {
+                account_uuid: account_uuid.to_owned(),
+                device_id: device_id.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// pc1's accounts, as a report reads them.
+#[derive(Debug, Default, PartialEq)]
+struct Pc1Accounts {
+    /// accountUuid -> email (both lowercased) of each account signed in.
+    by_uuid: BTreeMap<String, String>,
+    /// Every account's `.claude.json` was read: a report may unready the
+    /// browsers it leaves out. One unread could be the account of one.
+    all_read: bool,
+}
+
+/// `Pc1Accounts` of each account's `.claude.json`, None when it could not
+/// be read. One read without `oauthAccount` is an account signed out.
+fn pc1_accounts(jsons: impl IntoIterator<Item = Option<Value>>) -> Pc1Accounts {
+    let mut accounts = Pc1Accounts {
+        all_read: true,
+        ..Pc1Accounts::default()
+    };
+    for json in jsons {
+        let Some(json) = json else {
+            accounts.all_read = false;
+            continue;
+        };
+        let Some(account) = json.get("oauthAccount") else {
+            continue;
+        };
+        let field = |key: &str| Some(account.get(key)?.as_str()?.trim().to_lowercase());
+        if let (Some(uuid), Some(email)) = (field("accountUuid"), field("emailAddress")) {
+            accounts.by_uuid.insert(uuid, email);
+        }
+    }
+    accounts
+}
+
+/// `Pc1Accounts` now. An id without a `.claude.json` path, or whose file
+/// does not exist, is no account: only a file there that does not read is
+/// unread.
+fn account_uuids() -> Pc1Accounts {
+    pc1_accounts(
+        crate::accounts::account_ids()
+            .into_iter()
+            .filter_map(|id| crate::accounts::claude_json_of(&id))
+            .map(|file| match crate::claude_config::read(&file) {
+                None if !file.exists() => Some(Value::Null),
+                read => read,
+            }),
+    )
+}
+
+/// Email -> Mac browser id of each reported profile signed in to an account
+/// of pc1. Two profiles on one account (decision 4 says it must not
+/// happen): the first reported stays.
+fn reported_devices(
+    reported: &[Reported],
+    accounts: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut devices = BTreeMap::new();
+    for entry in reported {
+        if let Some(email) = accounts.get(&entry.account_uuid) {
+            devices
+                .entry(email.clone())
+                .or_insert_with(|| entry.device_id.clone());
+        }
+    }
+    devices
+}
+
+/// What a report changed in the registry, by email.
+#[derive(Debug, Default, PartialEq)]
+struct Applied {
+    /// Recorded ready: new, or another id, or ready again.
+    ready: Vec<String>,
+    /// Ready before, not reported now: its id is kept.
+    gone: Vec<String>,
+    /// Ready already, under a key with other capitals: now lowercased.
+    renamed: Vec<String>,
+}
+
+impl Applied {
+    /// The browsers changed: the pairing follows.
+    fn changed(&self) -> bool {
+        !self.ready.is_empty() || !self.gone.is_empty()
+    }
+
+    /// The file changes.
+    fn written(&self) -> bool {
+        self.changed() || !self.renamed.is_empty()
+    }
+}
+
+/// The registry after a report: each reported account's browser recorded
+/// ready (as `set_mac_device(email, id, true)`), under its lowercase email
+/// (a key with other capitals gives way to it), and, when `unready_others`,
+/// each other ready one no longer ready, its id kept for when its profile is
+/// back. An entry that does not change keeps its `at`.
+fn apply_report(
+    table: &mut Map<String, Value>,
+    devices: &BTreeMap<String, String>,
+    unready_others: bool,
+    at: i64,
+) -> Applied {
+    let mut applied = Applied::default();
+    for (key, entry) in table.iter_mut() {
+        let email = key.trim().to_lowercase();
+        if !unready_others || devices.contains_key(&email) {
+            continue;
+        }
+        let Some(entry) = entry.as_object_mut() else {
+            continue;
+        };
+        if entry.get("ready").and_then(Value::as_bool) == Some(true) {
+            entry.insert("ready".into(), json!(false));
+            entry.insert("at".into(), json!(at));
+            applied.gone.push(email);
+        }
+    }
+    for (email, device_id) in devices {
+        // The key as written, the lowercase one first.
+        let mixed: Vec<String> = table
+            .keys()
+            .filter(|key| *key != email && key.trim().to_lowercase() == *email)
+            .cloned()
+            .collect();
+        let mut held = table.get(email).cloned();
+        for key in &mixed {
+            let entry = table.remove(key);
+            held = held.or(entry);
+        }
+        let same = held
+            .as_ref()
+            .and_then(|entry| serde_json::from_value::<MacDevice>(entry.clone()).ok())
+            .is_some_and(|d| d.ready && d.device_id == *device_id);
+        match held {
+            Some(entry) if same => {
+                if !mixed.is_empty() {
+                    table.insert(email.clone(), entry);
+                    applied.renamed.push(email.clone());
+                }
+            }
+            _ => {
+                table.insert(email.clone(), mac_entry(device_id, true, at));
+                applied.ready.push(email.clone());
+            }
+        }
+    }
+    applied
+}
+
+/// `apply_report` on `file`, written only when something changed. The Lab
+/// (`lab`) writes nothing and changes nothing.
+fn report_in(
+    lab: bool,
+    file: &Path,
+    devices: &BTreeMap<String, String>,
+    unready_others: bool,
+    at: i64,
+) -> Result<Applied, String> {
+    if lab {
+        return Ok(Applied::default());
+    }
+    let _one = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut table = read_object(file);
+    let applied = apply_report(&mut table, devices, unready_others, at);
+    if applied.written() {
+        write_registry(file, table)?;
+    }
+    Ok(applied)
+}
+
+/// The Mac page's report (`chrome_mac_report`) applied: the registry
+/// follows it, and every account's pairing when it changed. False when it
+/// was applied in part (an account unread, nothing unreadied): the page
+/// sends it again at its next read.
+fn mac_report(profiles: &Value) -> Result<bool, String> {
+    let reported = parse_report(profiles);
+    let accounts = account_uuids();
+    let devices = reported_devices(&reported, &accounts.by_uuid);
+    let file = registry_file().ok_or("no local data folder")?;
+    // An account's `.claude.json` unread: the report may leave out its
+    // browser for that alone, so nothing is unreadied this time.
+    let applied = report_in(
+        crate::lab::LAB,
+        &file,
+        &devices,
+        accounts.all_read,
+        now_ms(),
+    )?;
+    let mut line = format!(
+        "mac report: {} profile(s), {} of pc1's accounts",
+        reported.len(),
+        devices.len()
+    );
+    if !applied.ready.is_empty() {
+        line += &format!("; ready: {}", applied.ready.join(", "));
+    }
+    if !applied.gone.is_empty() {
+        line += &format!("; no longer ready: {}", applied.gone.join(", "));
+    }
+    if !accounts.all_read {
+        line += "; an account unread, none unreadied";
+    }
+    log(&line);
+    if applied.changed() {
+        queue_reconcile_all();
+    }
+    Ok(accounts.all_read)
+}
+
+/// The Mac page's report on the Chrome of Claude there: `profiles`, the
+/// profiles whose extension is signed in, `[{ accountUuid, deviceId }]`.
+/// From the Mac's link only: `remote::client::COMMANDS` lets a client device
+/// run it, and pc1's own windows (`main`, popups) are refused here, as they
+/// never speak for the Mac. Arkadia Lab writes nothing. Answers
+/// `{ complete }`: false asks the page to send the same report again.
+#[tauri::command]
+pub async fn chrome_mac_report(webview: tauri::Webview, profiles: Value) -> Result<Value, String> {
+    if webview.label() != crate::remote::client::CLIENT_LABEL {
+        return Err("only the Mac's page reports its Chrome".into());
+    }
+    if crate::lab::LAB {
+        return Ok(serde_json::json!({ "complete": true }));
+    }
+    let complete = tauri::async_runtime::spawn_blocking(move || mac_report(&profiles))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(serde_json::json!({ "complete": complete }))
+}
+
+// ─── Mac profile set up ─────────────────────────────────────────────
+
+/// What the Mac page gets with `MAC_SETUP_EVENT`.
+#[derive(Debug, Clone, Serialize)]
+struct MacSetup {
+    email: String,
+    /// The profile's name: the pc1 profile's in `chrome-profiles.json`,
+    /// else the email.
+    name: String,
+}
+
+/// Whether to ask the Mac for account `email`'s profile now: Alexis in
+/// front of it, no ready Mac browser for the account, not asked for it in
+/// the last `SETUP_GAP`. Never in the Lab. A yes is counted in `asked`.
+fn should_ask_setup(
+    lab: bool,
+    present: bool,
+    mac: Option<&MacDevice>,
+    asked: &mut BTreeMap<String, Instant>,
+    email: &str,
+    now: Instant,
+) -> bool {
+    if lab || !present || mac.is_some_and(|m| m.ready) {
+        return false;
+    }
+    if asked
+        .get(email)
+        .is_some_and(|at| now.duration_since(*at) < SETUP_GAP)
+    {
+        return false;
+    }
+    asked.insert(email.to_owned(), now);
+    true
+}
+
+/// A Chrome request of `account` while Alexis is in front of the Mac and the
+/// account has no ready browser there: the Mac page is asked to set its
+/// profile up (`MAC_SETUP_EVENT`). This session stays on pc1 (`decide`).
+fn ask_mac_setup(account: &str) {
+    if crate::lab::LAB || !crate::remote::mac::is_present() {
+        return;
+    }
+    let Some(email) = crate::accounts::account_email(account).map(|e| e.trim().to_lowercase())
+    else {
+        return;
+    };
+    let registry = registry_file()
+        .map(|f| parse_registry(read_object(&f)))
+        .unwrap_or_default();
+    let ask = should_ask_setup(
+        false,
+        true,
+        registry.get(&email),
+        &mut SETUP_ASKED.lock().unwrap_or_else(|e| e.into_inner()),
+        &email,
+        Instant::now(),
+    );
+    if !ask {
+        return;
+    }
+    let Some(app) = APP.get() else {
+        return;
+    };
+    let name =
+        crate::chrome_profile::paired_name_for_email(&email).unwrap_or_else(|| email.clone());
+    let setup = MacSetup {
+        email: email.clone(),
+        name,
+    };
+    match app.emit(MAC_SETUP_EVENT, setup) {
+        Ok(()) => log(&format!("mac profile of {email} asked for")),
+        Err(e) => log(&format!("mac profile of {email} not asked for: {e}")),
+    }
 }
 
 // ─── pc1 browser ids ────────────────────────────────────────────────
@@ -605,6 +959,8 @@ pub(crate) fn reconcile_for_request(account: &str) -> Routed {
     let (tx, rx) = std::sync::mpsc::channel();
     let id = account.to_owned();
     std::thread::spawn(move || {
+        // A few small reads, before the reconcile that may wait on a lock.
+        ask_mac_setup(&id);
         let _ = tx.send(reconcile(&id));
     });
     rx.recv_timeout(REQUEST_BUDGET).unwrap_or_else(|_| {
@@ -635,6 +991,12 @@ pub(crate) fn reconcile_all() {
 /// The Mac's presence verdict changed (`remote::mac`): every account follows,
 /// off the caller's thread. One pass queued at most.
 pub(crate) fn presence_changed() {
+    queue_reconcile_all();
+}
+
+/// `reconcile_all` off the caller's thread, one pass queued at most. Never
+/// in the Lab.
+fn queue_reconcile_all() {
     if crate::lab::LAB || QUEUED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -646,8 +1008,9 @@ pub(crate) fn presence_changed() {
 
 /// Once, a while after startup: every account is paired with its pc1
 /// browser (the Mac is not there yet), an account paired elsewhere or not
-/// at all included. Daily app only.
-pub(crate) fn spawn_at_startup() {
+/// at all included. Daily app only. `app` is kept for `MAC_SETUP_EVENT`.
+pub(crate) fn spawn_at_startup(app: AppHandle) {
+    let _ = APP.set(app);
     if crate::lab::LAB {
         return;
     }
@@ -1031,6 +1394,287 @@ mod tests {
         assert_eq!(parse_child("err panic: x"), Some(Err("panic: x".into())));
         assert_eq!(parse_child("ok NOPE"), None);
         assert_eq!(parse_child(""), None);
+    }
+
+    const UUID_A: &str = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    const UUID_B: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    fn reported(account_uuid: &str, device_id: &str) -> Reported {
+        Reported {
+            account_uuid: account_uuid.into(),
+            device_id: device_id.into(),
+        }
+    }
+
+    #[test]
+    fn a_report_keeps_lowercase_uuids_and_sixteen_entries_at_most() {
+        let profiles = json!([
+            { "accountUuid": UUID_A, "deviceId": MAC, "dir": "Profile 1" },
+            { "accountUuid": UUID_B.to_uppercase(), "deviceId": PC1 },
+            { "accountUuid": UUID_B, "deviceId": "nope" },
+            { "accountUuid": UUID_B },
+            { "accountUuid": null, "deviceId": PC1 },
+            "Profile 2",
+            { "accountUuid": UUID_B, "deviceId": PC1 },
+        ]);
+        assert_eq!(
+            parse_report(&profiles),
+            vec![reported(UUID_A, MAC), reported(UUID_B, PC1)]
+        );
+        assert!(parse_report(&json!({ "accountUuid": UUID_A })).is_empty());
+        assert!(parse_report(&Value::Null).is_empty());
+
+        // The 17th entry is not read.
+        let mut many = vec![json!({ "x": 1 }); MAX_REPORTED];
+        many.push(json!({ "accountUuid": UUID_A, "deviceId": MAC }));
+        assert!(parse_report(&Value::Array(many.clone())).is_empty());
+        many[0] = json!({ "accountUuid": UUID_A, "deviceId": MAC });
+        assert_eq!(parse_report(&Value::Array(many)).len(), 1);
+    }
+
+    #[test]
+    fn a_reported_profile_counts_for_its_pc1_account_only() {
+        let accounts: BTreeMap<String, String> = [
+            (UUID_A.to_owned(), "a@x.fr".to_owned()),
+            (UUID_B.to_owned(), "b@x.fr".to_owned()),
+        ]
+        .into();
+        let other = "b1602f70-c710-4c6a-93b3-c1f136d4d3f6";
+        let devices = reported_devices(
+            &[
+                reported(UUID_A, MAC),
+                // An account pc1 does not have.
+                reported(other, PC1),
+                // A second profile on account A: the first stays.
+                reported(UUID_A, other),
+            ],
+            &accounts,
+        );
+        assert_eq!(
+            devices,
+            [("a@x.fr".to_owned(), MAC.to_owned())]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[test]
+    fn a_report_readies_its_browsers_and_unreadies_the_others_keeping_their_id() {
+        let dir = temp_dir("report");
+        let file = dir.join("chrome-mac.json");
+        set_mac_device_in(&file, "gone@x.fr", PC1, true, 1).unwrap();
+        set_mac_device_in(&file, "idle@x.fr", PC1, false, 1).unwrap();
+        let devices: BTreeMap<String, String> = [("a@x.fr".to_owned(), MAC.to_owned())].into();
+        let applied = report_in(false, &file, &devices, true, 5).unwrap();
+        assert_eq!(
+            applied,
+            Applied {
+                ready: vec!["a@x.fr".into()],
+                gone: vec!["gone@x.fr".into()],
+                renamed: vec![],
+            }
+        );
+        let table = read_object(&file);
+        assert_eq!(
+            table["a@x.fr"],
+            json!({ "deviceId": MAC, "ready": true, "at": 5 })
+        );
+        assert_eq!(
+            table["gone@x.fr"],
+            json!({ "deviceId": PC1, "ready": false, "at": 5 })
+        );
+        // Not ready already: untouched, `at` included.
+        assert_eq!(table["idle@x.fr"]["at"], 1);
+
+        // The same report again: nothing changes, nothing is written.
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(!report_in(false, &file, &devices, true, 9)
+            .unwrap()
+            .changed());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        // Another id for the account, then the account back after a gap.
+        let other = "b1602f70-c710-4c6a-93b3-c1f136d4d3f6";
+        let moved: BTreeMap<String, String> = [("a@x.fr".to_owned(), other.to_owned())].into();
+        assert_eq!(
+            report_in(false, &file, &moved, true, 10).unwrap().ready,
+            vec!["a@x.fr".to_owned()]
+        );
+        assert_eq!(read_object(&file)["a@x.fr"]["deviceId"], other);
+        let back: BTreeMap<String, String> = [("gone@x.fr".to_owned(), PC1.to_owned())].into();
+        let applied = report_in(false, &file, &back, true, 11).unwrap();
+        assert_eq!(applied.ready, vec!["gone@x.fr".to_owned()]);
+        assert_eq!(applied.gone, vec!["a@x.fr".to_owned()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_report_leaves_an_entry_that_does_not_read_alone() {
+        let mut table: Map<String, Value> = serde_json::from_value(json!({
+            "odd@x.fr": 3,
+            "Mixed@X.fr": { "deviceId": MAC, "ready": true, "at": 1 },
+        }))
+        .unwrap();
+        let devices: BTreeMap<String, String> = [("mixed@x.fr".to_owned(), MAC.to_owned())].into();
+        let applied = apply_report(&mut table, &devices, true, 2);
+        // The key as written counts for its email: not unreadied, and it
+        // gives way to the lowercase one, its entry kept.
+        assert_eq!(
+            applied,
+            Applied {
+                renamed: vec!["mixed@x.fr".into()],
+                ..Applied::default()
+            }
+        );
+        assert!(!applied.changed());
+        assert_eq!(table["odd@x.fr"], 3);
+        assert_eq!(
+            table["mixed@x.fr"],
+            json!({ "deviceId": MAC, "ready": true, "at": 1 })
+        );
+        assert_eq!(table.len(), 2);
+    }
+
+    #[test]
+    fn a_reported_email_written_with_capitals_is_recorded_once_lowercased() {
+        let dir = temp_dir("report-case");
+        let file = dir.join("chrome-mac.json");
+        std::fs::write(
+            &file,
+            json!({
+                "Mixed@X.fr": { "deviceId": PC1, "ready": false, "at": 1 },
+                "MIXED@x.fr": { "deviceId": PC1, "ready": true, "at": 1 },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let devices: BTreeMap<String, String> = [("mixed@x.fr".to_owned(), MAC.to_owned())].into();
+        let applied = report_in(false, &file, &devices, true, 4).unwrap();
+        assert_eq!(applied.ready, vec!["mixed@x.fr".to_owned()]);
+        let table = read_object(&file);
+        assert_eq!(table.len(), 1);
+        assert_eq!(
+            table["mixed@x.fr"],
+            json!({ "deviceId": MAC, "ready": true, "at": 4 })
+        );
+
+        // Ready already under capitals: renamed, written, nothing to pair.
+        std::fs::write(
+            &file,
+            json!({ "Mixed@X.fr": { "deviceId": MAC, "ready": true, "at": 1 } }).to_string(),
+        )
+        .unwrap();
+        let applied = report_in(false, &file, &devices, true, 6).unwrap();
+        assert!(!applied.changed());
+        assert_eq!(
+            read_object(&file),
+            serde_json::from_value::<Map<String, Value>>(json!({
+                "mixed@x.fr": { "deviceId": MAC, "ready": true, "at": 1 },
+            }))
+            .unwrap()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_report_with_an_account_unread_unreadies_nothing_but_readies_its_own() {
+        let dir = temp_dir("report-unread");
+        let file = dir.join("chrome-mac.json");
+        set_mac_device_in(&file, "kept@x.fr", PC1, true, 1).unwrap();
+        let devices: BTreeMap<String, String> = [("a@x.fr".to_owned(), MAC.to_owned())].into();
+        let applied = report_in(false, &file, &devices, false, 5).unwrap();
+        assert_eq!(applied.ready, vec!["a@x.fr".to_owned()]);
+        assert!(applied.gone.is_empty());
+        let table = read_object(&file);
+        assert_eq!(
+            table["kept@x.fr"],
+            json!({ "deviceId": PC1, "ready": true, "at": 1 })
+        );
+        assert_eq!(table["a@x.fr"]["ready"], true);
+
+        // An empty report then: still nothing unreadied.
+        let before = std::fs::read_to_string(&file).unwrap();
+        let applied = report_in(false, &file, &BTreeMap::new(), false, 6).unwrap();
+        assert!(!applied.written());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unread_claude_json_marks_the_accounts_not_all_read() {
+        let signed_in = |uuid: &str, email: &str| {
+            Some(json!({ "oauthAccount": { "accountUuid": uuid, "emailAddress": email } }))
+        };
+        let all = pc1_accounts([
+            signed_in(UUID_A, " A@X.fr "),
+            // Signed out: read, no account.
+            Some(json!({ "numStartups": 3 })),
+            Some(json!({ "oauthAccount": { "accountUuid": UUID_B } })),
+            // No file at all (`account_uuids`): no account, not unread.
+            Some(Value::Null),
+        ]);
+        assert!(all.all_read);
+        assert_eq!(
+            all.by_uuid,
+            [(UUID_A.to_owned(), "a@x.fr".to_owned())].into()
+        );
+
+        let one_unread = pc1_accounts([signed_in(UUID_A, "a@x.fr"), None]);
+        assert!(!one_unread.all_read);
+        assert_eq!(one_unread.by_uuid.len(), 1);
+        assert!(pc1_accounts([]).all_read);
+    }
+
+    #[test]
+    fn the_lab_writes_nothing_of_a_report() {
+        let dir = temp_dir("lab-report");
+        let file = dir.join("chrome-mac.json");
+        let devices: BTreeMap<String, String> = [("a@x.fr".to_owned(), MAC.to_owned())].into();
+        assert_eq!(
+            report_in(true, &file, &devices, true, 1),
+            Ok(Applied::default())
+        );
+        assert!(!file.exists());
+        set_mac_device_in(&file, "b@x.fr", PC1, true, 1).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(!report_in(true, &file, &devices, true, 2).unwrap().changed());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_mac_profile_is_asked_for_once_per_ten_minutes_and_email() {
+        let mut asked = BTreeMap::new();
+        let t = Instant::now();
+        let ask = |asked: &mut BTreeMap<String, Instant>, email: &str, at: Instant| {
+            should_ask_setup(false, true, None, asked, email, at)
+        };
+        assert!(ask(&mut asked, "a@x.fr", t));
+        assert!(!ask(&mut asked, "a@x.fr", t + Duration::from_secs(599)));
+        assert!(ask(&mut asked, "b@x.fr", t + Duration::from_secs(1)));
+        assert!(ask(&mut asked, "a@x.fr", t + SETUP_GAP));
+        assert!(!ask(
+            &mut asked,
+            "a@x.fr",
+            t + SETUP_GAP + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn the_mac_profile_is_asked_for_only_when_alexis_is_there_without_a_ready_browser() {
+        let t = Instant::now();
+        let ask = |lab: bool, present: bool, mac: Option<&MacDevice>| {
+            should_ask_setup(lab, present, mac, &mut BTreeMap::new(), "a@x.fr", t)
+        };
+        assert!(ask(false, true, None));
+        // Signed out, or its profile closed: asked again.
+        assert!(ask(false, true, Some(&mac(false))));
+        assert!(!ask(false, true, Some(&mac(true))));
+        assert!(!ask(false, false, None));
+        // Never in the Lab, and a no is not counted.
+        let mut asked = BTreeMap::new();
+        assert!(!should_ask_setup(true, true, None, &mut asked, "a@x.fr", t));
+        assert!(asked.is_empty());
     }
 
     /// Manual, read-only: the ids of pc1's real profiles, from copies.

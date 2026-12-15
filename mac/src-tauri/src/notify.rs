@@ -53,6 +53,16 @@ pub fn mac_notify(
     Ok(())
 }
 
+/// Posts a notification of the app's own, about no pane: a click on it
+/// tells the page nothing.
+pub(crate) fn post_plain(title: &str, body: &str) {
+    platform::post(Note {
+        title: clip(&one_line(title), TITLE_MAX),
+        body: clip(&strip_controls(body), BODY_MAX),
+        pane_id: String::new(),
+    });
+}
+
 /// Sets the Dock badge to `count`; 0 clears it.
 #[tauri::command]
 pub fn mac_set_badge(webview: Webview, count: u32) -> Result<(), String> {
@@ -323,11 +333,14 @@ mod platform {
         content.setTitle(&NSString::from_str(&note.title));
         content.setBody(&NSString::from_str(&note.body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
-        let key = NSString::from_str(PANE_KEY);
-        let pane = NSString::from_str(&note.pane_id);
-        let info = NSDictionary::<NSString, NSString>::from_slices(&[&*key], &[&*pane]);
-        // SAFETY: NSString keys and values, as `userInfo` must be (plist types).
-        unsafe { content.setUserInfo(&Retained::cast_unchecked::<NSDictionary>(info)) };
+        // About no pane (`post_plain`): no pane id for the click to send.
+        if !note.pane_id.is_empty() {
+            let key = NSString::from_str(PANE_KEY);
+            let pane = NSString::from_str(&note.pane_id);
+            let info = NSDictionary::<NSString, NSString>::from_slices(&[&*key], &[&*pane]);
+            // SAFETY: NSString keys and values, as `userInfo` must be (plist types).
+            unsafe { content.setUserInfo(&Retained::cast_unchecked::<NSDictionary>(info)) };
+        }
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&identifier()),
             &content,

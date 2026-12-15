@@ -172,6 +172,12 @@ pub(crate) fn profile_dir_for_account(account: &str) -> Option<String> {
     profile_dir(&read_json(local_state_file()?)?, &name)
 }
 
+/// The profile display name paired with `email` in the table, as written:
+/// the name its profile gets on the Mac (`chrome_pairing`, lot 9c).
+pub(crate) fn paired_name_for_email(email: &str) -> Option<String> {
+    profile_name(&read_json(pairing_file()?)?, email)
+}
+
 /// The profile folder paired with `email` in the table: a session Arkadia
 /// does not run names its account by email (`chrome-profile-open.ps1`).
 pub(crate) fn profile_dir_for_email(email: &str) -> Option<String> {

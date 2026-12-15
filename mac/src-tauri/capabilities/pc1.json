@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "pc1",
-  "description": "pc1's client page, and nothing else, may post a notification, set the Dock badge and dictate with the Mac's microphone",
+  "description": "pc1's client page, and nothing else, may post a notification, set the Dock badge, dictate with the Mac's microphone and start Claude's Chrome on the Mac",
   "windows": ["main"],
   "local": false,
   "remote": {
@@ -14,6 +14,9 @@
     "allow-mac-voice-keys",
     "allow-mac-voice-screen",
     "allow-mac-voice-take",
-    "allow-mac-voice-close"
+    "allow-mac-voice-close",
+    "allow-mac-chrome-profiles",
+    "allow-mac-chrome-start",
+    "allow-mac-chrome-setup"
   ]
 }

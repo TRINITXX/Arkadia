@@ -242,7 +242,7 @@ pub fn run() {
                 chrome_view::spawn(app_handle.clone());
                 // Each account's Claude in Chrome pairing, on the browser Alexis
                 // uses (`chrome_pairing`). The daily build only.
-                chrome_pairing::spawn_at_startup();
+                chrome_pairing::spawn_at_startup(app_handle.clone());
                 // The API credits' balance, read from the Console every 30 min
                 // once signed in there (`credits`).
                 credits::spawn_poller(app_handle.clone());
@@ -365,6 +365,7 @@ pub fn run() {
             chrome_profile::chrome_profiles_list,
             chrome_profile::chrome_pairing_get,
             chrome_profile::chrome_pairing_set,
+            chrome_pairing::chrome_mac_report,
             reminders::reminders_list,
             reminders::reminders_history,
             reminders::reminder_claim,

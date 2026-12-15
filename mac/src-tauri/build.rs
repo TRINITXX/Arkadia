@@ -12,6 +12,9 @@ fn main() {
             "mac_voice_screen",
             "mac_voice_take",
             "mac_voice_close",
+            "mac_chrome_profiles",
+            "mac_chrome_start",
+            "mac_chrome_setup",
         ]),
     ))
     .expect("failed to run tauri-build");

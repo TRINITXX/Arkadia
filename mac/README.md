@@ -26,9 +26,20 @@ Claude Code de pc1 n'entend que le micro de pc1. Dans l'appli, Espace maintenu s
 - Micro : macOS le demande au nom d'Arkadia (`NSMicrophoneUsageDescription`, `src-tauri/Info.plist`), à la première dictée. Refusé : Réglages Système > Confidentialité et sécurité > Micro > Arkadia.
 - Dans un terminal, le premier appui sur Espace tape son espace sur pc1 ; dès la répétition de la touche, c'est une dictée : cet espace est effacé, et les répétitions ne partent jamais vers pc1.
 
+## Chrome de Claude (`claude_chrome.rs`)
+
+pc1 décide, pour chaque compte Claude, si Claude in Chrome pilote le Chrome de pc1 ou celui du Mac (`docs/portage-mac.md`, lot 9). Celui du Mac est un Chrome réservé à Claude, à part du Chrome d'Alexis : `~/Library/Application Support/Arkadia/Chrome` (`--user-data-dir`), un profil par compte, port de débogage 9333, jamais de fenêtre devant sauf pour la première connexion d'un profil.
+
+- `mac_chrome_profiles` : `{ running, profiles: [{ dir, accountUuid, deviceId, unread }] }`, chaque dossier `Default` ou `Profile <n>` qui a le magasin de l'extension. `running` : le pid de `SingletonLock` est un Chrome vivant. Le magasin (LevelDB que Chrome tient ouvert) est lu sur une copie, dans un processus enfant de l'appli (`--read-chrome-store`, 5 s au plus), comme pc1 le fait (`src-tauri/src/chrome_pairing.rs`). Seul un UUID en minuscules compte. `accountUuid` présent = extension connectée à un compte.
+- Lecture ratée (copie prise pendant un compactage, enfant trop lent) : les derniers identifiants lus pour ce profil restent valables (mémoire de l'appli). Sans lecture réussie avant, le profil vient avec `unread: true` : ni chargé, ni ouvert sur la page de l'extension, et la page de pc1 écarte ce relevé.
+- `mac_chrome_start` : charge sans fenêtre (`--no-startup-window`) chaque profil connecté, en relançant le binaire de Chrome (jamais `open`, qui le mettrait devant). Le premier démarre Chrome s'il ne tourne pas, et les suivants attendent qu'il tienne son verrou. Chrome survit à l'appli (son propre groupe de processus, aucun tube hérité). Rappeler la commande ne change rien.
+- `mac_chrome_setup { email, name }` : le profil du compte, d'après `~/Library/Application Support/Arkadia/chrome-profiles.json` (`{ email: dossier }`, écrit par fichier temporaire et renommage). Email inconnu : nouveau `Profile <n>` (après le plus grand numéro du dossier et de la table, 2 au moins), nommé `name` dans `Preferences` avant tout lancement. Profil connecté : chargé sans fenêtre. Sinon : ouvert dans une fenêtre sur la page de l'extension dans le Chrome Web Store, avec la notification « Connecter Claude dans Chrome », une fois par email toutes les 30 min au plus (mémoire de l'appli). Email (3 à 254 caractères, un seul `@`, ni espace, ni contrôle, ni `/` ni `\`) et nom (1 à 80 caractères, sans contrôle) vérifiés avant toute écriture.
+- La page n'envoie ni chemin, ni argument, ni commande : l'appli choisit le dossier, et les options de Chrome sont fixes.
+- Lecture réelle, sans lancer Chrome : `cargo test real_mac_profile_ids -- --ignored --nocapture`.
+
 ## Ce que les pages peuvent atteindre
 
-- Les commandes `mac_notify`, `mac_set_badge` et `mac_voice_*` (dictée), ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
+- Les commandes `mac_notify`, `mac_set_badge`, `mac_voice_*` (dictée) et `mac_chrome_*` (Chrome de Claude), ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
 - `build.rs` déclare un manifeste applicatif : sans lui, Tauri laisserait toute page appeler les commandes de l'appli, quelle que soit son origine. Chaque commande revérifie la fenêtre et l'origine (`notify::guard`).
 - La page de départ (`ui/`, `tauri://localhost`) et toute autre page n'atteignent rien. Vérifié le 15/12/2026 avec une compilation de débogage : l'appel depuis `ui/` est refusé, celui de la page de pc1 passe.
 - La cale de `src/client/tauriShim.ts` envoie tout le reste à pc1.
