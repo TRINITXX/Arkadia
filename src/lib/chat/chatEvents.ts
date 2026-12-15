@@ -13,6 +13,7 @@ import {
   paneInvoke,
   peerLinkReady,
   subscribePeerEvent,
+  subscribePeerState,
 } from "@/lib/paneTransport";
 
 /**
@@ -200,6 +201,23 @@ subscribePeerEvent("chat-event", (payload) => {
   if (typeof payload === "string") dispatch(payload, true);
 });
 
+// The link dropped: what the other machine's chats were doing can no longer be
+// heard, nothing will end it. They rest (and no longer replay) until its next
+// snapshot (`attached` …) tells otherwise.
+let linked = getPeerState().connected;
+subscribePeerState(() => {
+  const now = getPeerState().connected;
+  const dropped = linked && !now;
+  linked = now;
+  if (!dropped) return;
+  for (const chatId of accountOf.keys()) {
+    if (!isRemote(chatId)) continue;
+    replaying.delete(chatId);
+    setActivity(chatId, IDLE_CHAT);
+    notifySoon(chatId);
+  }
+});
+
 /** Resolves once the page listens to the chat servers (and the peer link). */
 export function chatEventsReady(): Promise<void> {
   ready ??= listen<string>("chat-event", (e) => dispatch(e.payload)).then(
@@ -332,6 +350,14 @@ export function chatServerLive(chatId: string): boolean {
   const account = accountOf.get(chatId);
   const servers = isRemote(chatId) ? remoteServers : liveServers;
   return account !== undefined && servers.has(account);
+}
+
+/**
+ * The key of the server `chatId` runs on, as its start recorded it: for a
+ * remote chat, the account the other machine's snapshot gives it.
+ */
+export function chatServerAccount(chatId: string): string | undefined {
+  return accountOf.get(chatId);
 }
 
 /** A command to the server that runs `chatId` (its start named the account). */

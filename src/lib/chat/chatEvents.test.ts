@@ -51,6 +51,7 @@ const {
   chatActivity,
   chatCommand,
   chatEventsReady,
+  chatServerAccount,
   liveServerAccounts,
   chatServerLive,
   setWaitsForModel,
@@ -385,5 +386,41 @@ describe("a chat of the other machine (remote pane)", () => {
     expect(chatActivity("mac-acc")).toEqual(IDLE_CHAT);
     expect(chatServerLive("mac-acc")).toBe(false);
     unmarkRemote("mac-acc");
+  });
+  it("rests its chats when the link drops, and only theirs", async () => {
+    await chatEventsReady();
+    markRemote("mac-chat");
+    await chatCommand(undefined, {
+      type: "start",
+      chatId: "pc-main",
+      cwd: "C:/p",
+    });
+    await chatCommand(undefined, {
+      type: "start",
+      chatId: "mac-chat",
+      cwd: "/Users/m/p",
+    });
+    relay?.({
+      payload: JSON.stringify({
+        type: "user_sent",
+        chatId: "pc-main",
+        text: "x",
+        images: 0,
+      }),
+    });
+    hearPeer({ type: "user_sent", chatId: "mac-chat", text: "x", images: 0 });
+    peerState?.({ payload: { connected: true, state: null } });
+    expect(chatActivity("mac-chat").busy).toBe(true);
+    peerState?.({ payload: { connected: false, state: null } });
+    expect(chatActivity("mac-chat")).toEqual(IDLE_CHAT);
+    expect(chatActivity("pc-main").busy).toBe(true);
+    unmarkRemote("mac-chat");
+  });
+
+  it("names the key a chat's start recorded", async () => {
+    await chatEventsReady();
+    await chatCommand("acc2", { type: "start", chatId: "pc-acc", cwd: "C:/p" });
+    expect(chatServerAccount("pc-acc")).toBe("acc2");
+    expect(chatServerAccount("nobody")).toBeUndefined();
   });
 });

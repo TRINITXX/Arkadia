@@ -4,6 +4,10 @@ import type { ChatEvent } from "@/lib/chat/chatProtocol";
 /** The chat server's events, sent by hand; the commands the page sends, kept. */
 const listeners = new Map<string, (event: ChatEvent) => void>();
 const exits = new Set<(account: string) => void>();
+/** The other machine's servers' exits (a remote pane's chats). */
+const remoteExits = new Set<(account: string) => void>();
+/** The key each chat's start recorded (`chatServerAccount`), set by hand. */
+const serverKeys = new Map<string, string>();
 const commands: unknown[] = [];
 /** Command types refused, with what `chat_command` rejects with. */
 const refused = new Map<string, unknown>();
@@ -25,6 +29,7 @@ vi.mock("@/lib/chat/chatEvents", () => ({
       : Promise.resolve();
   },
   liveServerAccounts: () => [],
+  chatServerAccount: (chatId: string) => serverKeys.get(chatId),
   setWaitsForModel: (chatId: string, wait: boolean) => {
     waits.set(chatId, wait);
   },
@@ -37,6 +42,21 @@ vi.mock("@/lib/chat/chatEvents", () => ({
     exits.add(cb);
     return () => exits.delete(cb);
   },
+  subscribeRemoteServerExit: (cb: (account: string) => void) => {
+    remoteExits.add(cb);
+    return () => remoteExits.delete(cb);
+  },
+}));
+/** The peer link's events, as Rust would send them (`paneTransport` is real). */
+const heard = new Map<string, (e: { payload: unknown }) => void>();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: () => Promise.resolve(undefined),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, cb: (e: { payload: unknown }) => void) => {
+    heard.set(name, cb);
+    return Promise.resolve(() => {});
+  },
 }));
 
 const {
@@ -48,6 +68,7 @@ const {
   startLiveChat,
 } = await import("@/lib/chat/chatLive");
 const { dropDraft, getDraft, setDraft } = await import("@/lib/chat/chatDrafts");
+const { markRemote, unmarkRemote } = await import("@/lib/paneTransport");
 
 const SHOT = "C:\\Users\\me\\Capture d'écran 1.png";
 
@@ -431,6 +452,140 @@ describe("a chat whose server stopped", () => {
     expect(liveChatState(chatId).closed).toEqual({
       error: "Le serveur du chat s'est arrêté",
     });
+    dropLiveChat(chatId);
+  });
+});
+
+describe("a remote chat (the other machine's)", () => {
+  const exit = () => {
+    for (const cb of [...exits]) cb("main");
+  };
+  const remoteExit = () => {
+    for (const cb of [...remoteExits]) cb("main");
+  };
+  /** The link comes up or drops (`peer-state`). */
+  const link = (connected: boolean) =>
+    heard.get("peer-state")?.({ payload: { connected, state: null } });
+  const working = (chatId: string): ChatEvent => ({
+    type: "user_sent",
+    chatId,
+    text: "go",
+    images: 0,
+    uuid: "r0",
+  });
+
+  it("is not started again when this machine's server of the same account stops", async () => {
+    vi.useFakeTimers();
+    const chatId = "live-remote-local-exit";
+    markRemote(chatId);
+    attachLiveChat(chatId, undefined);
+    await startLiveChat(chatId, undefined, { cwd: "/Users/me/p" });
+    send(chatId, [{ type: "info", chatId, sessionId: "s1" }, first(chatId)]);
+    commands.length = 0;
+    exit();
+    vi.runOnlyPendingTimers();
+    await Promise.resolve();
+    expect(commands).toEqual([]);
+    expect(liveChatState(chatId).closed).toBeNull();
+    expect(ids(chatId)).toEqual(["sent:u0"]);
+    unmarkRemote(chatId);
+    dropLiveChat(chatId);
+  });
+
+  it("still resumes a local chat of the same account on that exit", async () => {
+    vi.useFakeTimers();
+    const local = "live-local-beside-remote";
+    const remote = "live-remote-beside-local";
+    markRemote(remote);
+    attachLiveChat(remote, undefined);
+    attachLiveChat(local, undefined);
+    await startLiveChat(local, undefined, { cwd: "C:/p" });
+    send(local, [{ type: "info", chatId: local, sessionId: "s2" }]);
+    commands.length = 0;
+    exit();
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0]).toMatchObject({ type: "start", chatId: local });
+    unmarkRemote(remote);
+    dropLiveChat(local);
+    dropLiveChat(remote);
+  });
+
+  it("ends when its own machine's server stops, and starts nothing", async () => {
+    vi.useFakeTimers();
+    const chatId = "live-remote-exit";
+    markRemote(chatId);
+    attachLiveChat(chatId, undefined);
+    await startLiveChat(chatId, undefined, { cwd: "/Users/me/p" });
+    send(chatId, [first(chatId)]);
+    commands.length = 0;
+    remoteExit();
+    vi.runOnlyPendingTimers();
+    expect(liveChatState(chatId).closed).toEqual({
+      error: "Le serveur du chat s'est arrêté",
+    });
+    expect(commands).toEqual([]);
+    unmarkRemote(chatId);
+    dropLiveChat(chatId);
+  });
+
+  it("ends on the key its server was recorded under, not the caller's account", async () => {
+    vi.useFakeTimers();
+    const chatId = "live-remote-key";
+    markRemote(chatId);
+    serverKeys.set(chatId, "macAcc");
+    attachLiveChat(chatId, "acc2");
+    await startLiveChat(chatId, "acc2", { cwd: "/Users/me/p" });
+    send(chatId, [first(chatId)]);
+    for (const cb of [...remoteExits]) cb("acc2");
+    vi.runOnlyPendingTimers();
+    expect(liveChatState(chatId).closed).toBeNull();
+    for (const cb of [...remoteExits]) cb("macAcc");
+    vi.runOnlyPendingTimers();
+    expect(liveChatState(chatId).closed).toEqual({
+      error: "Le serveur du chat s'est arrêté",
+    });
+    serverKeys.delete(chatId);
+    unmarkRemote(chatId);
+    dropLiveChat(chatId);
+  });
+
+  it("leaves a local chat alone when the other machine's server stops", async () => {
+    vi.useFakeTimers();
+    const chatId = "live-local-remote-exit";
+    attachLiveChat(chatId, undefined);
+    await startLiveChat(chatId, undefined, { cwd: "C:/p" });
+    send(chatId, [first(chatId)]);
+    remoteExit();
+    vi.runOnlyPendingTimers();
+    expect(liveChatState(chatId).closed).toBeNull();
+    dropLiveChat(chatId);
+  });
+
+  it("stops being busy when the link drops, and stays open", async () => {
+    vi.useFakeTimers();
+    const chatId = "live-remote-drop";
+    markRemote(chatId);
+    attachLiveChat(chatId, undefined);
+    await startLiveChat(chatId, undefined, { cwd: "/Users/me/p" });
+    link(true);
+    send(chatId, [working(chatId)]);
+    expect(liveChatState(chatId).working).toBe(true);
+    link(false);
+    expect(liveChatState(chatId).working).toBe(false);
+    expect(liveChatState(chatId).closed).toBeNull();
+    unmarkRemote(chatId);
+    dropLiveChat(chatId);
+  });
+
+  it("is the only kind of chat a dropped link touches", async () => {
+    vi.useFakeTimers();
+    const chatId = "live-local-link-drop";
+    attachLiveChat(chatId, undefined);
+    await startLiveChat(chatId, undefined, { cwd: "C:/p" });
+    link(true);
+    send(chatId, [working(chatId)]);
+    link(false);
+    expect(liveChatState(chatId).working).toBe(true);
     dropLiveChat(chatId);
   });
 });

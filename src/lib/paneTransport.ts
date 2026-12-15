@@ -104,6 +104,19 @@ export function quietWhenRemote(paneId: string): (err: unknown) => void {
   };
 }
 
+/**
+ * `paneInvoke` for a call nobody awaits (keys, resize, scroll, mouse): a
+ * remote pane's failure goes unreported (`quietWhenRemote`), a local pane's
+ * rejection stays what it was.
+ */
+export function paneFire(
+  paneId: string,
+  cmd: string,
+  args?: Record<string, unknown>,
+): void {
+  void paneInvoke(paneId, cmd, args).catch(quietWhenRemote(paneId));
+}
+
 // ─── The other machine's events and link state ───────────────────────────────
 
 type PeerHandler = (payload: unknown) => void;

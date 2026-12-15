@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   getCurrentWindow,
@@ -10,6 +9,7 @@ import { readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager"
 import { resolveColor } from "@/lib/palettes";
 import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
 import { holdPaneShown } from "@/lib/shownPanes";
+import { paneInvoke } from "@/lib/paneTransport";
 import {
   askQuestionTabBar,
   isBoxRow,
@@ -211,7 +211,9 @@ export function PopupReading({
         return;
       }
       unlisten = fn;
-      void invoke("request_render", { sessionId: paneId }).catch(() => {});
+      void paneInvoke(paneId, "request_render", { sessionId: paneId }).catch(
+        () => {},
+      );
     });
     return () => {
       active = false;
@@ -494,7 +496,7 @@ export function PopupReading({
           const payload = useBracketed
             ? `\x1b[200~${normalized}\x1b[201~`
             : normalized;
-          await invoke("send_input", {
+          await paneInvoke(paneId, "send_input", {
             sessionId: paneId,
             bytes: Array.from(new TextEncoder().encode(payload)),
           });
@@ -510,7 +512,7 @@ export function PopupReading({
     if (bytes) {
       e.preventDefault();
       try {
-        await invoke("send_input", {
+        await paneInvoke(paneId, "send_input", {
           sessionId: paneId,
           bytes: Array.from(bytes),
         });

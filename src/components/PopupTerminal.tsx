@@ -6,6 +6,7 @@ import { readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager"
 import { resolveColor } from "@/lib/palettes";
 import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
 import { holdPaneShown } from "@/lib/shownPanes";
+import { paneFire, paneInvoke, quietWhenRemote } from "@/lib/paneTransport";
 import { isChromeRow, isJumpPill } from "@/lib/terminalChrome";
 import type {
   CellRun,
@@ -268,7 +269,9 @@ export function PopupTerminal({
       unlisten = fn;
       // Request the first frame only once the listener is live, else an idle
       // pane (no further renders) leaves the popup blank.
-      void invoke("request_render", { sessionId: paneId }).catch(() => {});
+      void paneInvoke(paneId, "request_render", { sessionId: paneId }).catch(
+        () => {},
+      );
     });
     return () => {
       active = false;
@@ -398,7 +401,7 @@ export function PopupTerminal({
       lastWheelRef.current = now;
       const s = screenRef.current;
       if (s && (s.mouse_protocol ?? 0) > 0) {
-        void invoke("send_mouse_event", {
+        paneFire(paneId, "send_mouse_event", {
           sessionId: paneId,
           col: Math.max(0, Math.floor((s.cols ?? 80) / 2)),
           row: Math.max(0, Math.floor((s.rows ?? 24) / 2)),
@@ -408,7 +411,7 @@ export function PopupTerminal({
           pressed: true,
         });
       } else {
-        void invoke("scroll_terminal", {
+        paneFire(paneId, "scroll_terminal", {
           sessionId: paneId,
           delta: -dir * 3,
         });
@@ -441,7 +444,7 @@ export function PopupTerminal({
             ? `\x1b[200~${normalized}\x1b[201~`
             : normalized;
           const bytes = Array.from(new TextEncoder().encode(payload));
-          await invoke("send_input", { sessionId: paneId, bytes });
+          await paneInvoke(paneId, "send_input", { sessionId: paneId, bytes });
         }
       } catch (err) {
         console.error("[arkadia popup] paste failed:", err);
@@ -455,10 +458,10 @@ export function PopupTerminal({
       e.preventDefault();
       initialScrollRef.current = false;
       userScrolledRef.current = false; // typing → bring the input back into view
-      await invoke("send_input", {
+      await paneInvoke(paneId, "send_input", {
         sessionId: paneId,
         bytes: Array.from(bytes),
-      });
+      }).catch(quietWhenRemote(paneId));
       // Plain Enter submits the prompt → dismiss the popup. Shift+Enter inserts
       // a newline (handled above as ESC+CR) and must keep the popup open.
       if (isPlainEnter) onSubmit?.();

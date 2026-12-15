@@ -32,6 +32,7 @@ const {
   isPaneUnreachable,
   isRemote,
   markRemote,
+  paneFire,
   paneInvoke,
   peerCloseTab,
   quietWhenRemote,
@@ -175,6 +176,42 @@ describe("calls nobody awaits (quietWhenRemote)", () => {
     markRemote("m1");
     expect(() => quietWhenRemote("m1")("the Mac left")).not.toThrow();
     expect(() => quietWhenRemote("p1")("boom")).toThrow("boom");
+  });
+});
+
+describe("calls nobody awaits (paneFire)", () => {
+  it("is a local pane's exact invoke, its error left unhandled as before", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on("unhandledRejection", onUnhandled);
+    answers.scroll_terminal = () => {
+      throw "no such session";
+    };
+    const args = { sessionId: "p1", delta: 3 };
+    paneFire("p1", "scroll_terminal", args);
+    await flush();
+    await flush();
+    process.off("unhandledRejection", onUnhandled);
+    expect(calls).toEqual([["scroll_terminal", args]]);
+    expect(calls[0]?.[1]).toBe(args);
+    expect(unhandled).toEqual(["no such session"]);
+  });
+
+  it("goes through the peer link for a remote pane, and a failure stays quiet", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on("unhandledRejection", onUnhandled);
+    markRemote("m1");
+    answers.peer_invoke = () => {
+      throw "the Mac is not connected";
+    };
+    const args = { sessionId: "m1", col: 1, row: 2 };
+    paneFire("m1", "send_mouse_event", args);
+    await flush();
+    await flush();
+    process.off("unhandledRejection", onUnhandled);
+    expect(calls).toEqual([["peer_invoke", { cmd: "send_mouse_event", args }]]);
+    expect(unhandled).toEqual([]);
   });
 });
 

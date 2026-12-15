@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { paneInvoke } from "@/lib/paneTransport";
 import { sizeToReclaim } from "@/lib/frameStore";
 
 /**
@@ -20,9 +20,10 @@ export function useReclaimSize(
       const paneId = under ?? activePaneIdRef.current;
       const size = paneId ? sizeToReclaim(paneId) : null;
       if (paneId && size)
-        void invoke("resize_terminal", { sessionId: paneId, ...size }).catch(
-          () => {},
-        );
+        void paneInvoke(paneId, "resize_terminal", {
+          sessionId: paneId,
+          ...size,
+        }).catch(() => {});
     };
     document.addEventListener("pointerdown", reclaim, true);
     document.addEventListener("keydown", reclaim, true);

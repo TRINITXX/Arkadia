@@ -18,6 +18,14 @@ import { clipboardChord, keyEventToBytes } from "@/lib/keymap";
 import { altClick, isMacOS } from "@/lib/platform";
 import { railTakesKey } from "@/lib/railEnter";
 import { getFrame, rememberDesktopSize, usePaneFrame } from "@/lib/frameStore";
+import {
+  getPeerState,
+  isRemote,
+  paneFire,
+  paneInvoke,
+  quietWhenRemote,
+  subscribePeerState,
+} from "@/lib/paneTransport";
 import { useElementVisible } from "@/lib/useElementVisible";
 import { CLAUDE_TINT, hexToRgba, USER_TINT } from "@/lib/messageTint";
 import { isChromeRow, isInputRow, isJumpPill } from "@/lib/terminalChrome";
@@ -770,7 +778,7 @@ export function TerminalWebGPU({
     const target = Math.max(0, Math.min(screen.scroll_max, desiredOffset));
     const delta = target - screen.scroll_offset;
     if (delta !== 0) {
-      void invoke("scroll_terminal", { sessionId: pane.id, delta });
+      paneFire(pane.id, "scroll_terminal", { sessionId: pane.id, delta });
     } else {
       // Already on screen — just refresh the highlight.
       redraw();
@@ -838,9 +846,16 @@ export function TerminalWebGPU({
     // Handles the case where the very first `terminal-render` event was emitted
     // before React had inserted this pane in its state, leaving the screen null.
     if (!getFrame(pane.id)) {
-      void invoke("request_render", { sessionId: pane.id }).catch(() => {
-        /* session may not exist yet (race during spawn) — backend kick covers it */
-      });
+      const ask = () =>
+        void paneInvoke(pane.id, "request_render", {
+          sessionId: pane.id,
+        }).catch(() => {
+          /* session may not exist yet (race during spawn) — backend kick covers it */
+        });
+      // A remote pane is reported shown first (`shownPanes`, one microtask
+      // after the mount), as the peer link does on reconnection.
+      if (isRemote(pane.id)) void Promise.resolve().then(ask);
+      else ask();
     }
 
     void (async () => {
@@ -1015,10 +1030,17 @@ export function TerminalWebGPU({
       lastRows = rows;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        void invoke("resize_terminal", {
+        void paneInvoke(pane.id, "resize_terminal", {
           sessionId: pane.id,
           cols,
           rows,
+        }).catch((err) => {
+          // Lost (the other machine is away or busy): sent again next time.
+          if (isRemote(pane.id)) {
+            lastCols = -1;
+            lastRows = -1;
+          }
+          quietWhenRemote(pane.id)(err);
         });
       }, 50);
     };
@@ -1032,7 +1054,21 @@ export function TerminalWebGPU({
     const rect = wrapper.getBoundingClientRect();
     apply(rect.width, rect.height);
 
+    // The other machine is back: its PTY may have lost the size meanwhile.
+    let linked = getPeerState().connected;
+    const offLink = subscribePeerState(() => {
+      const now = getPeerState().connected;
+      if (now && !linked && isRemote(pane.id)) {
+        lastCols = -1;
+        lastRows = -1;
+        const r = wrapper.getBoundingClientRect();
+        apply(r.width, r.height);
+      }
+      linked = now;
+    });
+
     return () => {
+      offLink();
       observer.disconnect();
       if (timer) clearTimeout(timer);
     };
@@ -1078,7 +1114,10 @@ export function TerminalWebGPU({
             : normalized;
           const bytes = Array.from(new TextEncoder().encode(payload));
           onUserInput?.();
-          await invoke("send_input", { sessionId: pane.id, bytes });
+          await paneInvoke(pane.id, "send_input", {
+            sessionId: pane.id,
+            bytes,
+          });
         }
       } catch (err) {
         console.error("[arkadia] paste failed:", err);
@@ -1123,10 +1162,10 @@ export function TerminalWebGPU({
     if (bytes) {
       e.preventDefault();
       onUserInput?.();
-      await invoke("send_input", {
+      await paneInvoke(pane.id, "send_input", {
         sessionId: pane.id,
         bytes: Array.from(bytes),
-      });
+      }).catch(quietWhenRemote(pane.id));
     }
   };
 
@@ -1149,7 +1188,7 @@ export function TerminalWebGPU({
           if (last && last.col === col && last.row === row) return;
           lastMouseCellRef.current = { col, row };
           const btn = active?.button ?? 3; // 3 = no button (X11 convention)
-          void invoke("send_mouse_event", {
+          paneFire(pane.id, "send_mouse_event", {
             sessionId: pane.id,
             col,
             row,
@@ -1208,7 +1247,10 @@ export function TerminalWebGPU({
               stopAutoScroll();
               return;
             }
-            void invoke("scroll_terminal", { sessionId: pane.id, delta: d });
+            paneFire(pane.id, "scroll_terminal", {
+              sessionId: pane.id,
+              delta: d,
+            });
           }, 50);
         } else if (delta === 0) {
           stopAutoScroll();
@@ -1222,7 +1264,7 @@ export function TerminalWebGPU({
         mouseEventActiveRef.current = null;
         lastMouseCellRef.current = null;
         const { col, row } = cellAt(e.clientX, e.clientY);
-        void invoke("send_mouse_event", {
+        paneFire(pane.id, "send_mouse_event", {
           sessionId: pane.id,
           col,
           row,
@@ -1294,9 +1336,21 @@ export function TerminalWebGPU({
             modifiers: mouseModifiers(e),
             motion: false,
           };
-          void invoke("send_mouse_event", { ...base, pressed: true }).then(() =>
-            invoke("send_mouse_event", { ...base, pressed: false }),
-          );
+          if (isRemote(pane.id)) {
+            // A remote pane's calls leave in order: no waiting for the press.
+            paneFire(pane.id, "send_mouse_event", { ...base, pressed: true });
+            paneFire(pane.id, "send_mouse_event", { ...base, pressed: false });
+          } else {
+            void paneInvoke(pane.id, "send_mouse_event", {
+              ...base,
+              pressed: true,
+            }).then(() =>
+              paneInvoke(pane.id, "send_mouse_event", {
+                ...base,
+                pressed: false,
+              }),
+            );
+          }
         }
       }
       dragMovedRef.current = false;
@@ -1371,7 +1425,7 @@ export function TerminalWebGPU({
       outerRef.current?.focus();
       mouseEventActiveRef.current = { button: e.button };
       lastMouseCellRef.current = { col, row };
-      void invoke("send_mouse_event", {
+      paneFire(pane.id, "send_mouse_event", {
         sessionId: pane.id,
         col,
         row,
@@ -1479,7 +1533,7 @@ export function TerminalWebGPU({
       if (pendingDelta === 0) return;
       const delta = pendingDelta;
       pendingDelta = 0;
-      void invoke("scroll_terminal", { sessionId: pane.id, delta });
+      paneFire(pane.id, "scroll_terminal", { sessionId: pane.id, delta });
     };
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY === 0) return;
@@ -1501,7 +1555,7 @@ export function TerminalWebGPU({
         }
         const button = e.deltaY > 0 ? 65 : 64;
         const { col, row } = cellAt(e.clientX, e.clientY);
-        void invoke("send_mouse_event", {
+        paneFire(pane.id, "send_mouse_event", {
           sessionId: pane.id,
           col,
           row,

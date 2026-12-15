@@ -25,6 +25,7 @@ import {
   liveSessionId,
   subscribeLiveSessions,
 } from "@/lib/chat/chatLive";
+import { paneInvoke } from "@/lib/paneTransport";
 import { getFrame } from "@/lib/frameStore";
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
 import { isPromptField } from "@/lib/terminalChrome";
@@ -455,7 +456,7 @@ export function usePaneChats({
       dropLiveChat(pane.id);
       // `ccd` is the user's pwsh alias for Claude; it forwards --resume.
       const launch = chat.resume ? `ccd --resume ${chat.resume}` : "ccd";
-      await invoke("send_input", {
+      await paneInvoke(pane.id, "send_input", {
         sessionId: pane.id,
         bytes: bytes(`${launch}\r`),
       });
@@ -486,12 +487,21 @@ export function usePaneChats({
         paneId: pane.id,
       }).catch(() => null);
       for (const chunk of clearPromptChunks()) {
-        await invoke("send_input", { sessionId: pane.id, bytes: chunk });
+        await paneInvoke(pane.id, "send_input", {
+          sessionId: pane.id,
+          bytes: chunk,
+        });
         await sleep(CLEAR_CHUNK_GAP_MS);
       }
-      await invoke("send_input", { sessionId: pane.id, bytes: bytes("/exit") });
+      await paneInvoke(pane.id, "send_input", {
+        sessionId: pane.id,
+        bytes: bytes("/exit"),
+      });
       await sleep(KEY_GAP_MS);
-      await invoke("send_input", { sessionId: pane.id, bytes: [0x0d] });
+      await paneInvoke(pane.id, "send_input", {
+        sessionId: pane.id,
+        bytes: [0x0d],
+      });
       const deadline = Date.now() + EXIT_TIMEOUT_MS;
       while (Date.now() < deadline) {
         await sleep(EXIT_POLL_MS);

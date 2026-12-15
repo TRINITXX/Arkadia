@@ -1,11 +1,18 @@
 import {
   chatCommand,
   chatEventsReady,
+  chatServerAccount,
   SERVER_GONE,
   setWaitsForModel,
   subscribeChat,
+  subscribeRemoteServerExit,
   subscribeServerExit,
 } from "@/lib/chat/chatEvents";
+import {
+  getPeerState,
+  isRemote,
+  subscribePeerState,
+} from "@/lib/paneTransport";
 import { mergeDrafts, messageDraft } from "@/lib/chat/chatAttachments";
 import {
   getDraft,
@@ -251,12 +258,25 @@ function open(chatId: string, accountId: string | undefined): LiveChat {
     delivered: new Map(),
   };
   const offEvents = subscribeChat(chatId, (event) => push(chat, event));
+  // This machine's servers only restart this machine's chats: a remote chat
+  // on an account of the same key is not theirs (`isRemote`, read at the
+  // exit: a pane is marked before it shows, never twice).
   const offExit = subscribeServerExit((account) => {
-    if (account === (chat.accountId ?? "main")) resumeAfterExit(chat);
+    if (!isRemote(chatId) && account === (chat.accountId ?? "main"))
+      resumeAfterExit(chat);
+  });
+  // The other machine's: its chats end, none starts again from here (it is
+  // that machine's own to restart, and its Claude Code is not ours to start).
+  const offRemoteExit = subscribeRemoteServerExit((account) => {
+    // Its server's key is the one its start recorded (the other machine's
+    // snapshot names it), not necessarily the account the caller passed.
+    const key = chatServerAccount(chatId) ?? chat.accountId ?? "main";
+    if (isRemote(chatId) && account === key) endAfterRemoteExit(chat);
   });
   chat.off = () => {
     offEvents();
     offExit();
+    offRemoteExit();
     clearTimeout(chat.timer);
   };
   chats.set(chatId, chat);
@@ -271,11 +291,7 @@ function open(chatId: string, accountId: string | undefined): LiveChat {
  * (`mayAutoResume`) waits for « Reprendre » as before.
  */
 function resumeAfterExit(chat: LiveChat): void {
-  // What came before the server went, folded first: the state as it was.
-  if (chat.timer !== undefined) {
-    clearTimeout(chat.timer);
-    flush(chat);
-  }
+  foldPending(chat);
   const now = Date.now();
   const verdict = mayAutoResume(chat.resumes, now);
   chat.resumes = verdict.times;
@@ -301,6 +317,46 @@ function resumeAfterExit(chat: LiveChat): void {
       push(chat, { type: "closed", chatId, error: String(e) }),
     );
 }
+
+/** What came before the server or the link went, folded first: the state as it was. */
+function foldPending(chat: LiveChat): void {
+  if (chat.timer === undefined) return;
+  clearTimeout(chat.timer);
+  flush(chat);
+}
+
+/** A remote chat's server stopped: its column says so, nothing restarts it. */
+function endAfterRemoteExit(chat: LiveChat): void {
+  foldPending(chat);
+  if (chat.state.closed) return;
+  push(chat, {
+    type: "closed",
+    chatId: chat.chatId,
+    error: SERVER_GONE,
+  });
+}
+
+// The link to the other machine dropped: what its chats were doing can no
+// longer be heard, and nothing will end it. Their turns end where they were
+// (they come back with the next snapshot, `attached`), the chats stay open.
+let linked = getPeerState().connected;
+subscribePeerState(() => {
+  const now = getPeerState().connected;
+  const dropped = linked && !now;
+  linked = now;
+  if (!dropped) return;
+  for (const chat of [...chats.values()]) {
+    if (!isRemote(chat.chatId)) continue;
+    foldPending(chat);
+    // A replay cut short is abandoned: the next `attached` starts another.
+    chat.replay = null;
+    chat.replayReset = false;
+    if (chat.state.closed) continue;
+    const before = chat.state;
+    chat.state = cutTurn(before, Date.now());
+    notify(chat, before);
+  }
+});
 
 /** The session a chat runs now, as far as this page heard. */
 export function liveSessionId(chatId: string): string | null {

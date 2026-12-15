@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { paneInvoke } from "@/lib/paneTransport";
 import {
   Check,
   CornerDownLeft,
@@ -103,8 +104,8 @@ export function PaneInputRail({
 
   const send = useCallback(
     (bytes: number[]) => {
-      void invoke("send_input", { sessionId: paneId, bytes }).catch((e) =>
-        onToast?.("error", String(e)),
+      void paneInvoke(paneId, "send_input", { sessionId: paneId, bytes }).catch(
+        (e) => onToast?.("error", String(e)),
       );
     },
     [paneId, onToast],
@@ -180,7 +181,7 @@ export function PaneInputRail({
         if (i > 0) {
           await new Promise((r) => window.setTimeout(r, CLEAR_CHUNK_GAP_MS));
         }
-        await invoke("send_input", { sessionId: paneId, bytes });
+        await paneInvoke(paneId, "send_input", { sessionId: paneId, bytes });
       }
     } catch (e) {
       onToast?.("error", String(e));
