@@ -77,6 +77,13 @@ pub fn write_whole(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     ));
     let written = (|| {
         let mut out = fs::File::create(&tmp)?;
+        // The replaced file keeps its mode: a private one (Claude Code's
+        // `.claude.json`, 0600 on macOS) must not come back at the umask's.
+        // Set before any byte is written.
+        #[cfg(unix)]
+        if let Ok(meta) = fs::metadata(path) {
+            out.set_permissions(meta.permissions())?;
+        }
         out.write_all(contents.as_ref())?;
         out.sync_all()?;
         drop(out);
@@ -140,6 +147,22 @@ mod tests {
         dir
     }
     static SEQ_TEST: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("mode");
+        let file = dir.join(".claude.json");
+        fs::write(&file, "{}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_whole(&file, "{\"pairedDeviceId\":\"x\"}").unwrap();
+
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn replaces_an_existing_file_whole_and_leaves_no_temp_behind() {
