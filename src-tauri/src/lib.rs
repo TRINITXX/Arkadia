@@ -28,6 +28,7 @@ mod fonts;
 pub mod gate;
 pub mod lab;
 mod local_model;
+pub mod login_path;
 mod media;
 mod messages_only;
 mod mic_wake;

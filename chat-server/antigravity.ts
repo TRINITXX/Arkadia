@@ -57,6 +57,7 @@ import {
 } from "./bash.ts";
 import { pipeGone, strayVerdict } from "./guard.ts";
 import { openWithSystem } from "./platform.ts";
+import { killDescendantsSync } from "./reap.ts";
 import {
   atRest,
   DEFAULT_SLEEP_MS,
@@ -2470,6 +2471,9 @@ function shutdown(code: number): void {
           windowsHide: true,
           stdio: "ignore",
         });
+      } else if (process.platform === "darwin") {
+        // What is under it; it exits right after.
+        killDescendantsSync();
       }
     } catch {
       // Ignore.

@@ -29,5 +29,7 @@ fn main() {
     if arkadia_lib::gate::is_gate_mode() {
         return arkadia_lib::gate::run();
     }
+    // macOS: the login shell's PATH, before anything spawns (see `login_path`).
+    arkadia_lib::login_path::adopt();
     arkadia_lib::run()
 }

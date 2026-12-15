@@ -30,7 +30,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::media::is_on_local_disk;
+use crate::media::local_file;
 
 /// Camera roll, relative to the home directory.
 const ROLL: [&str; 3] = ["Pictures", "iCloud Photos", "Photos"];
@@ -208,14 +208,11 @@ pub fn photo_thumbnail(app: AppHandle, path: String) -> Result<tauri::ipc::Respo
 
 /// The thumbnail's JPEG bytes, for the desktop picker and the phone's.
 pub fn thumbnail_bytes(app: &AppHandle, path: &str) -> Result<Vec<u8>, String> {
-    let src = PathBuf::from(path);
-    if !is_still_image(&src) {
+    if !is_still_image(Path::new(path)) {
         return Err("not a still image".into());
     }
     // A network path would make the PC sign in to another machine.
-    if !is_on_local_disk(&src) {
-        return Err("not a local path".into());
-    }
+    let src = local_file(path).ok_or("not a local path")?;
     let meta = fs::metadata(&src).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("not a file".into());

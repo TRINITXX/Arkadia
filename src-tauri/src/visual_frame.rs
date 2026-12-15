@@ -88,6 +88,7 @@ mod tests {
             .map(str::trim)
             .find(|d| d.starts_with("frame-src"))
             .expect("the app's CSP names what it may frame");
-        assert_eq!(frame, "frame-src http://arkvisual.localhost");
+        // The custom scheme as WebView2 (Windows) and WKWebView (macOS) reach it.
+        assert_eq!(frame, "frame-src http://arkvisual.localhost arkvisual://localhost");
     }
 }

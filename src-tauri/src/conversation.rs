@@ -19,7 +19,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::agent_registry::AgentRegistry;
-use crate::media::is_on_local_disk;
+use crate::media::local_file;
 
 #[derive(Serialize)]
 pub struct ConvMessage {
@@ -858,12 +858,10 @@ pub fn read_image_bytes(path: String) -> Result<tauri::ipc::Response, String> {
 pub(crate) fn image_bytes(path: &str) -> Result<Vec<u8>, String> {
     const ALLOWED: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
     const MAX_BYTES: u64 = 25 * 1024 * 1024;
-    let p = Path::new(path);
     // Checked before any disk access: a network path would make the PC sign
     // in to another machine just to look the file up.
-    if !is_on_local_disk(p) {
-        return Err("not a local path".into());
-    }
+    let file = local_file(path).ok_or("not a local path")?;
+    let p = file.as_path();
     let ext = p
         .extension()
         .and_then(|e| e.to_str())
@@ -1598,7 +1596,13 @@ mod tests {
 
     #[test]
     fn image_bytes_never_looks_up_a_network_path() {
-        for path in ["\\\\server\\share\\x.png", "/\\server\\share\\x.png"] {
+        // A rooted path is a local one on macOS: `/\server` is a folder there.
+        let paths: &[&str] = if cfg!(windows) {
+            &["\\\\server\\share\\x.png", "/\\server\\share\\x.png"]
+        } else {
+            &["//server/share/x.png", "/net/server/share/x.png"]
+        };
+        for path in paths {
             assert_eq!(image_bytes(path), Err("not a local path".into()), "{path}");
         }
     }

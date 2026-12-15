@@ -4,14 +4,15 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{Runtime, UriSchemeContext, UriSchemeResponder, Url};
 
 use crate::artifact_view::ipc_allowed;
 
-/// The desktop's custom scheme, reached as `http://arkmedia.localhost/?path=…`.
+/// The desktop's custom scheme, reached as `http://arkmedia.localhost/?path=…`
+/// on Windows, `arkmedia://localhost/?path=…` on macOS (`convertFileSrc`).
 pub const PROTOCOL: &str = "arkmedia";
 
 /// Most bytes one response carries: the player asks for the next range itself.
@@ -109,24 +110,139 @@ fn parse_range(value: &str, total: u64) -> Ask {
     Ask::Part(start, end.min(total - 1))
 }
 
-/// Whether `path` is absolute on a drive letter (`C:\…`). Anything else may
-/// make the PC sign in to another machine: `\\server\share`, but also the
+/// The system a path is read for: the host's, except in tests, which run
+/// both branches of [`local_file_on`] on any machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Os {
+    Windows,
+    Mac,
+}
+
+impl Os {
+    pub(crate) const HOST: Os = if cfg!(windows) { Os::Windows } else { Os::Mac };
+}
+
+/// macOS roots that connect to another machine when opened (the automounter's
+/// `/net`, `/home` and `/Network`, as `chat-server/visualHtml.ts` refuses
+/// them) or reach a device (`/dev`). Matched case-insensitively: so is the volume.
+const MAC_REMOTE_ROOTS: [&str; 4] = ["net", "home", "network", "dev"];
+
+/// Links followed in one path, as the system's own `MAXSYMLINKS`: past that, a loop.
+const MAX_LINKS: u32 = 32;
+
+/// The file at `path` a view may read, or `None` (see [`local_file_on`]).
+pub(crate) fn local_file(path: &str) -> Option<PathBuf> {
+    local_file_on(path, Os::HOST, dirs::home_dir().as_deref(), &read_symlink)
+}
+
+/// The file at `path` a view may read on `os`, or `None`: checked before any
+/// disk access (REVIEW.md, « Fichier du PC lu pour une vue »).
+///
+/// Windows: only an absolute path on a drive letter (`C:\…`). Anything else
+/// may make the PC sign in to another machine: `\\server\share`, but also the
 /// mixed-slash spellings Windows reads the same way (`/\server\share`), or
 /// reach a device (`\\.\pipe\…`).
-pub(crate) fn is_on_local_disk(path: &Path) -> bool {
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    ) && path.is_absolute()
+///
+/// macOS: an absolute path from the root (`/Users/…`, `~/…` with `home`),
+/// `..` and symbolic links (`link`: a link's target) resolved first, never
+/// under [`MAC_REMOTE_ROOTS`] (nor their `/System/Volumes/Data` spelling:
+/// `/home` links there), nor `//…`. The path returned has no link left.
+pub(crate) fn local_file_on(
+    path: &str,
+    os: Os,
+    home: Option<&Path>,
+    link: &dyn Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    match os {
+        Os::Windows => {
+            let p = Path::new(path);
+            let on_disk = matches!(
+                p.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+            ) && p.is_absolute();
+            on_disk.then(|| p.to_path_buf())
+        }
+        Os::Mac => {
+            let full = match path.strip_prefix("~/") {
+                Some(rest) => format!("{}/{rest}", home?.to_str()?.trim_end_matches('/')),
+                None => path.to_owned(),
+            };
+            if !full.starts_with('/') || full.starts_with("//") || full.contains('\0') {
+                return None;
+            }
+            // Each link is followed here, its target checked like the path:
+            // `/Volumes/Macintosh HD` links to `/`, so `/Volumes/Macintosh
+            // HD/net/host` is `/net/host`. A prefix is read only once it is
+            // known local, never a component past a remote root.
+            let mut todo: Vec<String> = full.split('/').rev().map(str::to_owned).collect();
+            let mut done: Vec<String> = Vec::new();
+            let mut hops = 0;
+            while let Some(part) = todo.pop() {
+                match part.as_str() {
+                    "" | "." => continue,
+                    // `done` holds no link: its parent is the real one.
+                    ".." => {
+                        done.pop();
+                        continue;
+                    }
+                    _ => done.push(part),
+                }
+                if mac_remote(&done) {
+                    return None;
+                }
+                let Some(target) = link(&format!("/{}", done.join("/"))) else {
+                    continue;
+                };
+                hops += 1;
+                if hops > MAX_LINKS || target.contains('\0') {
+                    return None;
+                }
+                done.pop();
+                if target.starts_with('/') {
+                    done.clear();
+                }
+                todo.extend(target.split('/').rev().map(str::to_owned));
+            }
+            Some(PathBuf::from(format!("/{}", done.join("/"))))
+        }
+    }
+}
+
+/// Whether a resolved macOS path starts at one of [`MAC_REMOTE_ROOTS`], as
+/// written or under `/System/Volumes/Data`. Folded as the volume folds it
+/// (Unicode lowercase: the Kelvin sign is a `k`).
+fn mac_remote(parts: &[String]) -> bool {
+    let data = ["system", "volumes", "data"];
+    let root_at = if parts.len() > 3
+        && parts[..3]
+            .iter()
+            .zip(data)
+            .all(|(p, d)| p.to_lowercase() == d)
+    {
+        3
+    } else {
+        0
+    };
+    parts
+        .get(root_at)
+        .is_some_and(|root| MAC_REMOTE_ROOTS.contains(&root.to_lowercase().as_str()))
+}
+
+/// The target of the symbolic link at `path`, `None` for anything else. Reads
+/// the link itself, never what it points to.
+fn read_symlink(path: &str) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    fs::read_link(path).ok()?.to_str().map(str::to_owned)
 }
 
 /// The bytes of the video at `path` that `range` (an HTTP `Range` value) asks
 /// for, at most `MAX_CHUNK` of them. `head` sizes the answer without reading.
 pub(crate) fn read_video(path: &str, range: Option<&str>, head: bool) -> Result<Chunk, MediaError> {
-    let p = Path::new(path);
-    if !is_on_local_disk(p) {
-        return Err(MediaError::NotFound);
-    }
+    let file = local_file(path).ok_or(MediaError::NotFound)?;
+    let p = file.as_path();
     let mime = video_mime(p).ok_or(MediaError::NotFound)?;
     let meta = fs::metadata(p).map_err(|_| MediaError::NotFound)?;
     if !meta.is_file() {
@@ -313,9 +429,16 @@ mod tests {
     }
 
     #[test]
-    fn only_drive_letter_paths_count_as_local() {
-        assert!(is_on_local_disk(Path::new("C:\\x\\clip.mp4")));
-        assert!(is_on_local_disk(Path::new("D:/clips/demo.webm")));
+    fn only_drive_letter_paths_count_as_local_on_windows() {
+        let local = |p: &str| local_file_on(p, Os::Windows, None, &|_| None);
+        // The drive prefix is only parsed by a Windows build of `Path`.
+        if cfg!(windows) {
+            assert_eq!(
+                local("C:\\x\\clip.mp4"),
+                Some(PathBuf::from("C:\\x\\clip.mp4"))
+            );
+            assert!(local("D:/clips/demo.webm").is_some());
+        }
         // Windows reads these as network shares or devices.
         for path in [
             "\\\\server\\share\\clip.mp4",
@@ -326,8 +449,82 @@ mod tests {
             "\\\\?\\UNC\\server\\share\\clip.mp4",
             "C:clip.mp4",
             "relative\\clip.mp4",
+            "~/clip.mp4",
+            "/Users/me/clip.mp4",
         ] {
-            assert!(!is_on_local_disk(Path::new(path)), "{path}");
+            assert_eq!(local(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn rooted_paths_off_the_automounter_count_as_local_on_macos() {
+        let home = Path::new("/Users/me");
+        let local = |p: &str| local_file_on(p, Os::Mac, Some(home), &|_| None);
+        assert_eq!(
+            local("/Users/me/a.png"),
+            Some(PathBuf::from("/Users/me/a.png"))
+        );
+        assert_eq!(
+            local("~/Desktop/Capture d'écran.png"),
+            Some(PathBuf::from("/Users/me/Desktop/Capture d'écran.png"))
+        );
+        assert_eq!(
+            local("/private/tmp/./x/../clip.mp4"),
+            Some(PathBuf::from("/private/tmp/clip.mp4"))
+        );
+        assert_eq!(
+            local("/Volumes/Disque/clip.mp4"),
+            Some(PathBuf::from("/Volumes/Disque/clip.mp4"))
+        );
+        assert_eq!(local_file_on("~/a.png", Os::Mac, None, &|_| None), None);
+        // Another machine (the automounter), a device, or not a rooted path.
+        for path in [
+            "/net/server/share/clip.mp4",
+            "/NET/server/clip.mp4",
+            "/home/me/clip.mp4",
+            "/Network/Servers/server/clip.mp4",
+            "/System/Volumes/Data/home/me/clip.mp4",
+            "/system/volumes/data/net/server/clip.mp4",
+            "/Users/me/../../net/server/clip.mp4",
+            "/../home/me/clip.mp4",
+            "/dev/fd/0",
+            "//server/share/clip.mp4",
+            "~",
+            "~other/clip.mp4",
+            "relative/clip.mp4",
+            "C:\\x\\clip.mp4",
+            "/Users/me/a\0.png",
+            "/Networ\u{212A}/Servers/server/clip.mp4",
+        ] {
+            assert_eq!(local(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn links_are_followed_before_the_check_on_macos() {
+        let links = |p: &str| match p {
+            "/Volumes/Macintosh HD" => Some("/".to_owned()),
+            "/tmp" => Some("private/tmp".to_owned()),
+            "/Users/me/loop" => Some("/Users/me/loop".to_owned()),
+            "/Users/me/up" => Some("../..".to_owned()),
+            _ => None,
+        };
+        let local = |p: &str| local_file_on(p, Os::Mac, None, &links);
+        assert_eq!(
+            local("/Volumes/Macintosh HD/Users/me/a.png"),
+            Some(PathBuf::from("/Users/me/a.png"))
+        );
+        assert_eq!(
+            local("/tmp/a.png"),
+            Some(PathBuf::from("/private/tmp/a.png"))
+        );
+        for path in [
+            "/Volumes/Macintosh HD/net/server/clip.mp4",
+            "/Volumes/Macintosh HD/dev/fd/0",
+            "/Users/me/up/home/me/clip.mp4",
+            "/Users/me/loop/a.png",
+        ] {
+            assert_eq!(local(path), None, "{path}");
         }
     }
 

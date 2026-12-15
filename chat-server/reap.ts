@@ -13,7 +13,7 @@
 // command); and what a run of an earlier server left (Arkadia restarted: its
 // panes come back under new ids, the runs are not carried over).
 
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { join } from "node:path";
 import type {
   SpawnedProcess,
@@ -214,6 +214,33 @@ export function withDescendants(roots: readonly Proc[], procs: readonly Proc[]):
     }
   }
   return [...pids];
+}
+
+/** Every process under `root`, not itself. */
+export function descendantsOf(root: number, procs: readonly Proc[]): number[] {
+  const self: Proc = { pid: root, ppid: -1, created: 0, name: "" };
+  return withDescendants([self], procs).filter((pid) => pid !== root);
+}
+
+/**
+ * macOS, the server leaving: SIGKILL to every process under it, as
+ * `taskkill /T` does on Windows. Synchronous, `process.exit` follows. Never a
+ * group kill: the server shares its process group with Arkadia.
+ */
+export function killDescendantsSync(root: number = process.pid): void {
+  let text: string;
+  try {
+    text = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,lstart=,comm="], {
+      // English month names, whatever the user's language.
+      env: { ...process.env, LC_ALL: "C" },
+      encoding: "utf8",
+      timeout: 5_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch {
+    return;
+  }
+  killPids(descendantsOf(root, parsePsProcs(text)));
 }
 
 function listProcs(): Promise<Proc[]> {

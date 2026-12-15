@@ -6,6 +6,7 @@ import {
   claudeExecutable,
 } from "../../../chat-server/platform.ts";
 import {
+  descendantsOf,
   parsePsProcs,
   withDescendants,
   type Proc,
@@ -178,6 +179,18 @@ describe("what a closed chat left running, on macOS (chat-server/reap.ts)", () =
     });
     const procs = [p(10, 1), p(11, 10), p(12, 11), p(20, 1)];
     expect(withDescendants([p(10, 1)], procs).sort()).toEqual([10, 11, 12]);
+  });
+
+  it("finds what is under the server as it leaves, never the server itself", () => {
+    const p = (pid: number, ppid: number): Proc => ({
+      pid,
+      ppid,
+      created: 0,
+      name: "x",
+    });
+    const procs = [p(5, 1), p(10, 5), p(11, 10), p(12, 5), p(20, 1)];
+    expect(descendantsOf(5, procs).sort()).toEqual([10, 11, 12]);
+    expect(descendantsOf(20, procs)).toEqual([]);
   });
 });
 

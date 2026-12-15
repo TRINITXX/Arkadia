@@ -15,6 +15,11 @@
 //! busy for seconds therefore silences a healthy page, and a reload posted then
 //! only runs once it is free again — on a page that was fine. So the watchdog
 //! also times the main thread, and never judges the page while it lags.
+//!
+//! On macOS, WKWebView throttles the timers of a page out of sight (screen
+//! locked, window minimized, hidden or covered): the beats stop on a healthy
+//! page, and a launch behind a locked screen got reloaded for it. So there the
+//! page is not judged while its window is out of sight either (`Sight`).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -83,9 +88,9 @@ pub enum Action {
 ///
 /// `attempts` counts repairs already made for the CURRENT wedge, and
 /// `since_attempt` is the time since the last one (meaningless when
-/// `attempts` is 0). `host_stalled` says the main thread itself lags, which
-/// alone explains a silent page. `budget_left` says a repair is still allowed
-/// (`REPAIR_BUDGET`).
+/// `attempts` is 0). `host_stalled` says the main thread itself lags, or the
+/// window is out of sight on macOS, which alone explains a silent page.
+/// `budget_left` says a repair is still allowed (`REPAIR_BUDGET`).
 pub fn decide(
     silence: Duration,
     attempts: u32,
@@ -284,6 +289,159 @@ impl HostProbe {
     }
 }
 
+/// Whether the page is in sight, as far as the watchdog is concerned: always
+/// on Windows, where a minimized WebView2 keeps beating.
+#[derive(Default)]
+struct Sight {
+    hidden: bool,
+    /// When the window last came back into sight. The throttled page beats
+    /// again within a second or so: its silence cannot count from before.
+    shown_at: Option<Instant>,
+}
+
+impl Sight {
+    /// Takes this tick's reading; returns whether the window is out of sight.
+    fn update(&mut self, hidden: bool, now: Instant) -> bool {
+        if self.hidden && !hidden {
+            self.shown_at = Some(now);
+        }
+        self.hidden = hidden;
+        hidden
+    }
+
+    /// The part of the page's silence spent in sight.
+    fn page_silence(&self, silence: Duration, now: Instant) -> Duration {
+        match self.shown_at {
+            Some(t) => silence.min(now.saturating_duration_since(t)),
+            None => silence,
+        }
+    }
+}
+
+/// Reads whether the main window is out of sight, on the main thread where
+/// AppKit is touched, and gives the last answer without waiting for it: the
+/// watchdog never blocks (a lagging main thread is `HostProbe`'s to judge).
+#[derive(Default)]
+struct SightProbe {
+    #[cfg(target_os = "macos")]
+    hidden: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    pending: Arc<AtomicBool>,
+}
+
+impl SightProbe {
+    #[cfg(not(target_os = "macos"))]
+    fn read(&self, _app: &AppHandle) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn read(&self, app: &AppHandle) -> bool {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            let (hidden, pending, handle) =
+                (self.hidden.clone(), self.pending.clone(), app.clone());
+            let posted = app.run_on_main_thread(move || {
+                hidden.store(mac::main_out_of_sight(&handle), Ordering::Release);
+                pending.store(false, Ordering::Release);
+            });
+            if posted.is_err() {
+                self.pending.store(false, Ordering::Release);
+            }
+        }
+        self.hidden.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{c_char, c_void};
+    use tauri::{AppHandle, Manager};
+
+    /// `NSWindowOcclusionStateVisible`: some part of the window can be seen.
+    const OCCLUSION_VISIBLE: usize = 1 << 1;
+    const UTF8: u32 = 0x0800_0100;
+
+    extern "C" {
+        fn objc_msgSend();
+        fn sel_registerName(name: *const c_char) -> *const c_void;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            s: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFGetTypeID(cf: *const c_void) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(boolean: *const c_void) -> u8;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    /// Whether the screen is locked: the session says so
+    /// (`CGSSessionScreenIsLocked`, present only while it is).
+    fn screen_locked() -> bool {
+        // SAFETY: plain CoreFoundation calls; each object created or copied
+        // here is released once, the value read from the dictionary is not
+        // owned (get rule) and checked to be a CFBoolean before it is read.
+        unsafe {
+            let session = CGSessionCopyCurrentDictionary();
+            if session.is_null() {
+                return false;
+            }
+            let key = CFStringCreateWithCString(
+                std::ptr::null(),
+                c"CGSSessionScreenIsLocked".as_ptr(),
+                UTF8,
+            );
+            let mut locked = false;
+            if !key.is_null() {
+                let value = CFDictionaryGetValue(session, key);
+                locked = !value.is_null()
+                    && CFGetTypeID(value) == CFBooleanGetTypeID()
+                    && CFBooleanGetValue(value) != 0;
+                CFRelease(key);
+            }
+            CFRelease(session);
+            locked
+        }
+    }
+
+    /// Whether WKWebView may be throttling the page: the screen locked, or the
+    /// main window hidden, minimized or wholly covered. On the main thread.
+    pub(super) fn main_out_of_sight(app: &AppHandle) -> bool {
+        if screen_locked() {
+            return true;
+        }
+        let Some(window) = app.get_webview_window("main") else {
+            return false;
+        };
+        let Ok(ns_window) = window.ns_window() else {
+            return false;
+        };
+        // SAFETY: `ns_window` is a live NSWindow (main thread, owned by
+        // `window`); `isVisible` and `isMiniaturized` take no argument and
+        // return a BOOL, `occlusionState` an NSUInteger.
+        unsafe {
+            let send_bool: unsafe extern "C" fn(*mut c_void, *const c_void) -> i8 =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_uint: unsafe extern "C" fn(*mut c_void, *const c_void) -> usize =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let visible = send_bool(ns_window, sel_registerName(c"isVisible".as_ptr())) != 0;
+            let minimized = send_bool(ns_window, sel_registerName(c"isMiniaturized".as_ptr())) != 0;
+            let occlusion = send_uint(ns_window, sel_registerName(c"occlusionState".as_ptr()));
+            !visible || minimized || occlusion & OCCLUSION_VISIBLE == 0
+        }
+    }
+}
+
 /// Frames sent per second over the last `LOAD_WINDOW`, for the log.
 #[derive(Default)]
 struct LoadMeter {
@@ -329,6 +487,8 @@ pub fn spawn_watchdog(app: AppHandle) {
         app.state::<UiHealth>().beat();
 
         let mut host = HostProbe::default();
+        let mut sight = Sight::default();
+        let sight_probe = SightProbe::default();
         let mut meter = LoadMeter::default();
         // Set while a rebuild waits for the old window to go: (destroy posted
         // at, last "still waiting" line).
@@ -350,6 +510,15 @@ pub fn spawn_watchdog(app: AppHandle) {
             meter.sample(crate::terminal::frames_emitted());
             let load = load_line(&app, &meter);
             let host_stalled = host.lag(&app, &load) >= HOST_STALL;
+            let was_hidden = sight.hidden;
+            let hidden = sight.update(sight_probe.read(&app), Instant::now());
+            if hidden != was_hidden {
+                crate::popup::log_line(if hidden {
+                    "[uiwatch] main window out of sight - its silence is not judged"
+                } else {
+                    "[uiwatch] main window in sight again"
+                });
+            }
 
             let health = app.state::<UiHealth>();
             let held = health.frames_held_flag();
@@ -381,7 +550,7 @@ pub fn spawn_watchdog(app: AppHandle) {
             // `beat_silence` says whether the page really beat; `silence` only
             // stops a main-thread stall from counting against it.
             let beat_silence = health.silence();
-            let silence = host.page_silence(beat_silence);
+            let silence = sight.page_silence(host.page_silence(beat_silence), Instant::now());
             let attempts = health.attempts.load(Ordering::Acquire);
             let in_grace = grace_until.is_some_and(|t| Instant::now() < t);
 
@@ -404,7 +573,7 @@ pub fn spawn_watchdog(app: AppHandle) {
 
             // Past here: the page is silent, or the main thread lags.
             held.store(true, Ordering::Release);
-            if !host_stalled && !wedge_logged {
+            if !host_stalled && !hidden && !wedge_logged {
                 wedge_logged = true;
                 crate::popup::log_line(&format!(
                     "[uiwatch] no heartbeat for {}ms - webview wedged, holding frames back ({load})",
@@ -426,7 +595,7 @@ pub fn spawn_watchdog(app: AppHandle) {
                 silence,
                 attempts,
                 last_attempt.elapsed(),
-                host_stalled,
+                host_stalled || hidden,
                 budget_left,
             ) {
                 Action::Wait => {}
@@ -713,6 +882,38 @@ mod tests {
         assert_eq!(
             decide(Duration::from_secs(20), 1, Duration::from_secs(7), false, false),
             Action::GiveUp
+        );
+    }
+
+    #[test]
+    fn a_page_is_not_blamed_for_silence_while_out_of_sight() {
+        let t0 = Instant::now();
+        let mut sight = Sight::default();
+        assert!(!sight.update(false, t0));
+        assert_eq!(
+            sight.page_silence(Duration::from_secs(9), t0),
+            Duration::from_secs(9)
+        );
+        // Out of sight: not judged, however long the page is silent.
+        assert!(sight.update(true, t0));
+        assert_eq!(
+            decide(Duration::from_secs(60), 0, Duration::ZERO, true, true),
+            Action::Wait
+        );
+        // Back in sight: the silence counts from there.
+        let back = t0 + Duration::from_secs(60);
+        assert!(!sight.update(false, back));
+        let silence = sight.page_silence(Duration::from_secs(60), back + Duration::from_secs(1));
+        assert_eq!(silence, Duration::from_secs(1));
+        assert_eq!(
+            decide(silence, 0, Duration::ZERO, false, true),
+            Action::Wait
+        );
+        // Still silent well after: judged as any page.
+        let later = sight.page_silence(Duration::from_secs(70), back + Duration::from_secs(10));
+        assert_eq!(
+            decide(later, 0, Duration::ZERO, false, true),
+            Action::Reload
         );
     }
 

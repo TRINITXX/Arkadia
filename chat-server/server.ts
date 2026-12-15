@@ -42,7 +42,13 @@ import {
 } from "./autoCompact.ts";
 import { pipeGone, strayVerdict } from "./guard.ts";
 import { arkadiaDataDir, claudeExecutable, openWithSystem } from "./platform.ts";
-import { forgetChat, reapChat, stderrTail, trackedSpawn } from "./reap.ts";
+import {
+  forgetChat,
+  killDescendantsSync,
+  reapChat,
+  stderrTail,
+  trackedSpawn,
+} from "./reap.ts";
 import {
   coldFacts,
   conversationDigest,
@@ -3525,11 +3531,14 @@ function shutdown(code: number): void {
   const grace = new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS));
   void Promise.all([killed, grace]).then(() => {
     try {
-      // Its whole tree, itself included: what is left of it goes too.
-      execFileSync("taskkill", ["/F", "/T", "/PID", String(process.pid)], {
-        windowsHide: true,
-        stdio: "ignore",
-      });
+      // Its whole tree, itself included: what is left of it goes too
+      // (macOS: what is under it, it exits right after).
+      if (process.platform === "darwin") killDescendantsSync();
+      else
+        execFileSync("taskkill", ["/F", "/T", "/PID", String(process.pid)], {
+          windowsHide: true,
+          stdio: "ignore",
+        });
     } catch {
       // Nothing left to kill but itself, or taskkill missing.
     }

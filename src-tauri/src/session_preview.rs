@@ -100,15 +100,13 @@ impl Node {
 /// The session's messages in conversation order (see the module doc).
 #[tauri::command(async)]
 pub fn session_preview(path: String) -> Result<Vec<Value>, String> {
-    preview(Path::new(&path))
+    // The page hands the path over: only a local disk is opened, never a
+    // network share or a device.
+    let path = crate::media::local_file(&path).ok_or("session_preview: not a local file")?;
+    preview(&path)
 }
 
 fn preview(path: &Path) -> Result<Vec<Value>, String> {
-    // The page hands the path over: only a drive letter is opened, never a
-    // network share or a device.
-    if !crate::media::is_on_local_disk(path) {
-        return Err("session_preview: not a local file".into());
-    }
     let file = File::open(path).map_err(|e| format!("session_preview: {e}"))?;
     let stem = path
         .file_stem()

@@ -732,13 +732,11 @@ pub fn release_session_index() {
 /// One prose message of a transcript, for a hovered dot.
 #[tauri::command(async)]
 pub fn session_passage(path: String, at: usize, query: String) -> Option<Passage> {
-    // The page hands the path over: only a drive letter is looked up.
-    if !crate::media::is_on_local_disk(Path::new(&path)) {
-        return None;
-    }
+    // The page hands the path over: only a local disk is looked up.
+    let path = crate::media::local_file(&path)?;
     let terms = crate::sessions::query_terms(&query);
     with_store(|store| {
-        let m = store.sessions.get(Path::new(&path))?.msgs.get(at)?;
+        let m = store.sessions.get(&path)?.msgs.get(at)?;
         Some(passage(m, at, &terms))
     })
 }
