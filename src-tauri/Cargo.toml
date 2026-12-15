@@ -32,6 +32,9 @@ notify = "6"
 tokio = { version = "1", features = ["fs", "io-util", "sync", "rt", "rt-multi-thread", "macros", "time", "net"] }
 # Phone companion: local HTTP + WebSocket server behind `tailscale serve`.
 axum = { version = "0.8", features = ["ws"] }
+# The Mac's link to pc1 (`remote/peer_client.rs`): the same tungstenite as
+# axum's. TLS on macOS only (below); pc1 tests the link in plain ws.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 futures-util = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
@@ -95,6 +98,9 @@ windows = { version = "0.61", features = [
 # The notification popup on macOS (`popup/macos.rs`): the app in front, a
 # popup shown without taking the keyboard.
 [target.'cfg(target_os = "macos")'.dependencies]
+# `wss://` to pc1 through Tailscale serve's public certificate, checked by
+# the system's trust store (Security.framework).
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "native-tls"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",

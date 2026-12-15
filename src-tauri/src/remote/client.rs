@@ -233,7 +233,7 @@ pub fn check_invoke(
         return Err(format!("{cmd} is not open to a client"));
     }
     match cmd {
-        "chat_command" => chat_command(&args["command"], snapshot, client),
+        "chat_command" => chat_command(&args["command"], snapshot, client_target(client)),
         // A launch opens a chat (`launchReminder`): the brain's job. Missing
         // `outcome` is a launch too (`Outcome::default`).
         "reminder_claim" => match args["outcome"].as_str() {
@@ -293,7 +293,7 @@ fn is_session_transcript(root: &Path, path: &str) -> bool {
 /// a server without that chat answers `closed`. Either way the page shows
 /// it ended, and a « Reprendre » goes through the brain (`chatOpen` with
 /// `restart`, the phone's action).
-fn chat_command(command: &Value, snapshot: Option<&str>, client: u64) -> Result<Value, String> {
+fn chat_command(command: &Value, snapshot: Option<&str>, to: String) -> Result<Value, String> {
     let kind = command["type"]
         .as_str()
         .ok_or("chat command without a type")?;
@@ -311,7 +311,6 @@ fn chat_command(command: &Value, snapshot: Option<&str>, client: u64) -> Result<
     let pane = snapshot
         .and_then(|s| chat_pane(s, chat_id))
         .ok_or("not a chat pane of the desktop window")?;
-    let to = client_target(client);
     let mut command = command.clone();
     if kind == "start" {
         command = serde_json::json!({ "type": "phone_replay", "chatId": chat_id, "to": to });
@@ -325,6 +324,14 @@ fn chat_command(command: &Value, snapshot: Option<&str>, client: u64) -> Result<
         }
     }
     Ok(serde_json::json!({ "accountId": pane.account, "command": command }))
+}
+
+/// pc1's chat command on a chat of the Mac (`peer_client`), already checked
+/// by `peer_link::check_invoke`: rewritten as a client's is, on the account
+/// the Mac's own snapshot gives the chat, its replay and reads addressed to
+/// the link (`peer_link::PEER_TARGET`, `RemoteHub::chat_line`).
+pub(super) fn peer_chat_command(command: &Value, snapshot: Option<&str>) -> Result<Value, String> {
+    chat_command(command, snapshot, super::peer_link::PEER_TARGET.to_string())
 }
 
 /// Whether a chat pane may send a chat command of `kind` from another
@@ -472,15 +479,19 @@ pub(super) fn chat_event_message(line: &str) -> Message {
     event_message(CHAT_EVENT, &Value::from(line).to_string())
 }
 
-/// The `reply` to a relayed command. A raw body (`tauri::ipc::Response`: an
-/// image, a font) travels as base64, marked `"encoding":"base64"`.
-fn reply_text(id: u64, response: InvokeResponse) -> String {
+/// `t` of the answer to a client's `invoke`.
+pub(super) const REPLY: &str = "reply";
+
+/// The `reply` (or `tag`) to a relayed command. A raw body
+/// (`tauri::ipc::Response`: an image, a font) travels as base64, marked
+/// `"encoding":"base64"`.
+fn reply_text(tag: &str, id: u64, response: InvokeResponse) -> String {
     match response {
         InvokeResponse::Ok(InvokeResponseBody::Json(json)) => {
-            format!(r#"{{"t":"reply","id":{id},"result":{json}}}"#)
+            format!(r#"{{"t":"{tag}","id":{id},"result":{json}}}"#)
         }
         InvokeResponse::Ok(InvokeResponseBody::Raw(bytes)) => serde_json::json!({
-            "t": "reply",
+            "t": tag,
             "id": id,
             "result": base64::engine::general_purpose::STANDARD.encode(bytes),
             "encoding": "base64",
@@ -488,9 +499,18 @@ fn reply_text(id: u64, response: InvokeResponse) -> String {
         .to_string(),
         InvokeResponse::Err(InvokeError(e)) => {
             let message = e.as_str().map_or_else(|| e.to_string(), str::to_owned);
-            serde_json::json!({ "t": "reply", "id": id, "error": message }).to_string()
+            serde_json::json!({ "t": tag, "id": id, "error": message }).to_string()
         }
     }
+}
+
+/// An error answer to a relayed command, as `reply_text` writes it.
+pub(super) fn refusal_text(tag: &str, id: u64, error: String) -> String {
+    reply_text(
+        tag,
+        id,
+        InvokeResponse::Err(InvokeError(Value::String(error))),
+    )
 }
 
 /// The client webview, created on first use. Hidden, out of the taskbar,
@@ -548,19 +568,35 @@ pub(super) fn invoke(
     args: Value,
     out: mpsc::Sender<Message>,
 ) {
-    let refuse = |e: String| {
-        let _ = out.blocking_send(Message::Text(
-            reply_text(id, InvokeResponse::Err(InvokeError(Value::String(e)))).into(),
-        ));
-    };
     let args = if args.is_null() {
         Value::Object(Default::default())
     } else {
         args
     };
-    let args = match check_invoke(&cmd, &args, snapshot.as_deref(), client) {
-        Ok(args) => args,
-        Err(e) => return refuse(e),
+    match check_invoke(&cmd, &args, snapshot.as_deref(), client) {
+        Ok(args) => run_as(app, seat, session, REPLY, id, cmd, args, out),
+        Err(e) => {
+            let _ = out.blocking_send(Message::Text(refusal_text(REPLY, id, e).into()));
+        }
+    }
+}
+
+/// Runs a command already checked as `seat`'s webview and sends its answer,
+/// tagged `tag` (`reply` for a client, `peerReply` for pc1 on the Mac).
+/// Blocking, as `invoke`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_as(
+    app: &AppHandle,
+    seat: Seat,
+    session: u64,
+    tag: &'static str,
+    id: u64,
+    cmd: String,
+    args: Value,
+    out: mpsc::Sender<Message>,
+) {
+    let refuse = |e: String| {
+        let _ = out.blocking_send(Message::Text(refusal_text(tag, id, e).into()));
     };
     let window = match client_window(app, seat) {
         Ok(window) => window,
@@ -591,7 +627,7 @@ pub(super) fn invoke(
     window.on_message(
         request,
         Box::new(move |_webview, _cmd, response, _callback, _error| {
-            let text = reply_text(id, response);
+            let text = reply_text(tag, id, response);
             tauri::async_runtime::spawn(async move {
                 let _ = responder.send(Message::Text(text.into())).await;
             });
@@ -1067,6 +1103,27 @@ mod tests {
         assert_eq!(run["command"]["to"], "client:7");
     }
 
+    /// pc1's chat commands on the Mac's chats: the Mac's account, replays
+    /// and reads addressed to the link alone.
+    #[test]
+    fn pc1_s_chat_commands_on_the_mac_answer_the_link() {
+        let snap = Some(SNAPSHOT);
+        assert_eq!(
+            peer_chat_command(&json!({"type": "start", "chatId": "chat-1"}), snap),
+            Ok(json!({"accountId": "1e37cada", "command": {
+                "type": "phone_replay", "chatId": "chat-1", "to": "peer",
+            }}))
+        );
+        let older = peer_chat_command(&json!({"type": "older", "chatId": "chat-2"}), snap);
+        assert_eq!(older.unwrap()["command"]["to"], "peer");
+        let send = json!({"type": "send", "chatId": "chat-2", "text": "x"});
+        assert_eq!(
+            peer_chat_command(&send, snap),
+            Ok(json!({"accountId": null, "command": send}))
+        );
+        assert!(peer_chat_command(&json!({"type": "send", "chatId": "term-1"}), snap).is_err());
+    }
+
     /// `start` replays the chat to this client alone, on the snapshot's
     /// account: never pc1's column nor the phones, never a second Claude.
     #[test]
@@ -1240,6 +1297,7 @@ mod tests {
     #[test]
     fn a_raw_response_travels_as_base64() {
         let raw = reply_text(
+            REPLY,
             7,
             InvokeResponse::Ok(InvokeResponseBody::Raw(vec![0, 255, 1])),
         );
@@ -1249,6 +1307,7 @@ mod tests {
             json!({"t": "reply", "id": 7, "result": "AP8B", "encoding": "base64"})
         );
         let ok = reply_text(
+            REPLY,
             8,
             InvokeResponse::Ok(InvokeResponseBody::Json(r#"{"a":1}"#.into())),
         );
@@ -1256,10 +1315,15 @@ mod tests {
             serde_json::from_str::<Value>(&ok).unwrap(),
             json!({"t": "reply", "id": 8, "result": {"a": 1}})
         );
-        let err = reply_text(9, InvokeResponse::Err(InvokeError(json!("nope"))));
+        let err = reply_text(REPLY, 9, InvokeResponse::Err(InvokeError(json!("nope"))));
         assert_eq!(
             serde_json::from_str::<Value>(&err).unwrap(),
             json!({"t": "reply", "id": 9, "error": "nope"})
+        );
+        // pc1's calls on the Mac are answered as `peerReply`.
+        assert_eq!(
+            serde_json::from_str::<Value>(&refusal_text("peerReply", 3, "no".into())).unwrap(),
+            json!({"t": "peerReply", "id": 3, "error": "no"})
         );
     }
 

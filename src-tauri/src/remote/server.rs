@@ -444,9 +444,11 @@ struct WsQuery {
 }
 
 /// Only a client device opens a peer link: never a phone, nor the dev
-/// server's direct connection (a phone here).
-fn may_link(role: Role, peer: bool) -> bool {
-    !peer || role == Role::Client
+/// server's direct connection (a phone here). And only on pc1: the Mac opens
+/// its link itself (`peer_client`), so an inbound one there would replace it
+/// and feed the Mac's page a fake pc1.
+fn may_link(side: peer_link::Side, role: Role, peer: bool) -> bool {
+    !peer || (side == peer_link::Side::Pc1 && role == Role::Client)
 }
 
 async fn ws_route(
@@ -469,7 +471,7 @@ async fn ws_route(
         None => Role::Phone,
     };
     let peer = query.peer.as_deref() == Some("1");
-    if !may_link(role, peer) {
+    if !may_link(peer_link::Side::here(), role, peer) {
         log_line("[remote] refused a peer link from a device that is no client");
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -1219,13 +1221,19 @@ mod tests {
             assert!(!may_send(Role::Phone, false, m));
             assert!(!may_send(Role::Phone, true, m));
         }
-        assert!(may_link(Role::Client, true));
-        assert!(may_link(Role::Client, false));
-        assert!(may_link(Role::Phone, false));
+        use peer_link::Side;
+        assert!(may_link(Side::Pc1, Role::Client, true));
+        assert!(may_link(Side::Pc1, Role::Client, false));
+        assert!(may_link(Side::Pc1, Role::Phone, false));
         assert!(
-            !may_link(Role::Phone, true),
+            !may_link(Side::Pc1, Role::Phone, true),
             "a phone never links as a peer"
         );
+        assert!(
+            !may_link(Side::Mac, Role::Client, true),
+            "the Mac opens its link itself, never takes one in"
+        );
+        assert!(may_link(Side::Mac, Role::Client, false));
     }
 
     /// Lot 4's leftover: a button run from the Mac must not hand its pane to

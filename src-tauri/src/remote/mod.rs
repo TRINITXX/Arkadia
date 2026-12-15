@@ -12,6 +12,7 @@ pub(crate) mod access;
 pub(crate) mod client;
 pub(crate) mod mac;
 pub(crate) mod peer;
+pub(crate) mod peer_client;
 pub(crate) mod peer_link;
 pub(crate) mod phone;
 pub(crate) mod presence;
@@ -67,8 +68,12 @@ pub struct RemoteHub {
     clients: Mutex<HashMap<u64, mpsc::Sender<Message>>>,
     chats: Mutex<HashMap<u64, PhoneChat>>,
     next_client: AtomicU64,
-    /// The Mac's own Arkadia, linked as a peer (`peer_link`).
+    /// The Mac's own Arkadia, linked as a peer (`peer_link`); on the Mac,
+    /// pc1.
     pub(crate) peer: peer_link::PeerLink,
+    /// The Mac only: the link to pc1's queue for the chat lines addressed
+    /// to it (`peer_link::PEER_TARGET`), while it is open (`peer_client`).
+    peer_chat: Mutex<Option<mpsc::UnboundedSender<Message>>>,
 }
 
 impl Default for RemoteHub {
@@ -80,6 +85,7 @@ impl Default for RemoteHub {
             chats: Mutex::default(),
             next_client: AtomicU64::new(1),
             peer: peer_link::PeerLink::default(),
+            peer_chat: Mutex::default(),
         }
     }
 }
@@ -159,8 +165,14 @@ impl RemoteHub {
     /// its relay sends a `chat-event`. Returns whether the page gets the line
     /// as well: never an addressed one, so no relay hears it either. Read
     /// only when a phone shows a chat or the line names one.
+    ///
+    /// On the Mac, a line addressed to pc1's link (`to: "peer"`, pc1's replay
+    /// and reads, `client::peer_chat_command`) goes to the link alone, and
+    /// nowhere while it is closed.
     pub fn chat_line(&self, line: &str) -> bool {
-        let addressed = line.contains(r#""to":"phone:"#) || line.contains(r#""to":"client:"#);
+        let addressed = line.contains(r#""to":"phone:"#)
+            || line.contains(r#""to":"client:"#)
+            || line.contains(r#""to":"peer""#);
         if !addressed && !self.chats.lock().values().any(|p| p.chat.is_some()) {
             return true;
         }
@@ -169,6 +181,12 @@ impl RemoteHub {
         };
         let chats = self.chats.lock();
         if let Some(to) = head.to {
+            if to == peer_link::PEER_TARGET {
+                if let Some(link) = self.peer_chat.lock().as_ref() {
+                    let _ = link.send(client::chat_event_message(line));
+                }
+                return false;
+            }
             let socket = |prefix: &str| {
                 to.strip_prefix(prefix)
                     .and_then(|id| id.parse::<u64>().ok())
@@ -275,6 +293,9 @@ pub(crate) fn keep_to_self(listener: &tokio::net::TcpListener) {
 
 /// Starts the allowlist refresh and the server. Call once from `setup`.
 pub fn spawn(app: AppHandle, hub: Arc<RemoteHub>) {
+    // The Mac's link to pc1, when its config says where pc1 is.
+    #[cfg(target_os = "macos")]
+    peer_client::spawn(app.clone(), hub.clone());
     let access = Arc::new(access::Access::default());
     access.spawn_refresh();
     tauri::async_runtime::spawn(server::serve(app, hub, access));
@@ -354,6 +375,33 @@ mod tests {
         hub.remove_client(2);
         assert!(!hub.chat_line(replay));
         assert!(texts(&mut a).is_empty());
+    }
+
+    /// On the Mac, pc1's replay and reads (`to: "peer"`) go to the link
+    /// alone, never the page, and nowhere while it is closed.
+    #[test]
+    fn a_line_for_pc1_goes_to_the_mac_s_link_alone() {
+        let hub = RemoteHub::default();
+        let (phone_tx, mut phone) = mpsc::unbounded_channel();
+        hub.add_chat_outbox(1, phone_tx);
+        hub.show_chat(1, Some("c1".into()));
+        let replay = r#"{"type":"attached","chatId":"c1","to":"peer"}"#;
+        assert!(!hub.chat_line(replay), "never the page, link closed");
+        let (link_tx, mut link) = mpsc::unbounded_channel();
+        *hub.peer_chat.lock() = Some(link_tx);
+        assert!(!hub.chat_line(replay), "never the page");
+        let got = texts(&mut link);
+        assert_eq!(got.len(), 1);
+        let msg: serde_json::Value = serde_json::from_str(&got[0]).unwrap();
+        assert_eq!(
+            (msg["t"].as_str(), msg["name"].as_str()),
+            (Some("event"), Some("chat-event"))
+        );
+        assert_eq!(msg["payload"], replay);
+        assert!(
+            texts(&mut phone).is_empty(),
+            "the phone showing c1 didn't ask"
+        );
     }
 
     /// The 11/10 bug: the gate, started by Arkadia, kept Arkadia's port after

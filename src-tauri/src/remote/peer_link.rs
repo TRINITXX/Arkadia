@@ -10,6 +10,11 @@
 //!
 //! Every new message needs a peer session: a client device's socket opened
 //! as one. Nothing here is open to a phone, nor to the thin client page.
+//!
+//! The same `PeerLink` runs on the Mac (`Side::Mac`), facing pc1 through the
+//! socket the Mac opens (`peer_client`): there the page's calls go out as a
+//! client's `invoke` and `action`, pc1's `state` and `event` come back as
+//! `peer-state` and `peer-event`. The page API is the same on both machines.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -84,11 +89,88 @@ pub const EVENTS: &[&str] = &[
 ];
 
 /// Actions pc1 may ask the Mac's window, on a Mac tab only.
-pub const ACTIONS: &[&str] = &["closeTab"];
+pub const ACTIONS: &[&str] = &["closeTab", "newTab"];
 
-const NOT_CONNECTED: &str = "the Mac is not connected";
-const LEFT: &str = "the Mac left";
-const LATE: &str = "the Mac did not answer in time";
+/// Which machine this link runs on, so which one it reaches: pc1 reaches
+/// the Mac (`peerInvoke`, `peerAction`, `peerListen`, the Mac's `peerEvent`),
+/// the Mac reaches pc1 as a client device does (`invoke`, `action`,
+/// `listen`, pc1's `event`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Pc1,
+    Mac,
+}
+
+impl Side {
+    /// The side of this build: macOS is the Mac.
+    pub fn here() -> Self {
+        if cfg!(target_os = "macos") {
+            Side::Mac
+        } else {
+            Side::Pc1
+        }
+    }
+
+    fn invoke_tag(self) -> &'static str {
+        match self {
+            Side::Pc1 => "peerInvoke",
+            Side::Mac => "invoke",
+        }
+    }
+
+    fn action_tag(self) -> &'static str {
+        match self {
+            Side::Pc1 => "peerAction",
+            Side::Mac => "action",
+        }
+    }
+
+    fn listen_tag(self) -> &'static str {
+        match self {
+            Side::Pc1 => "peerListen",
+            Side::Mac => "listen",
+        }
+    }
+
+    /// `t` of the other machine's events, read by `split_event`.
+    pub fn event_tag(self) -> &'static str {
+        match self {
+            Side::Pc1 => "peerEvent",
+            Side::Mac => "event",
+        }
+    }
+
+    fn not_connected(self) -> &'static str {
+        match self {
+            Side::Pc1 => "the Mac is not connected",
+            Side::Mac => "pc1 is not connected",
+        }
+    }
+
+    fn left(self) -> &'static str {
+        match self {
+            Side::Pc1 => "the Mac left",
+            Side::Mac => "pc1 left",
+        }
+    }
+
+    fn late(self) -> &'static str {
+        match self {
+            Side::Pc1 => "the Mac did not answer in time",
+            Side::Mac => "pc1 did not answer in time",
+        }
+    }
+
+    /// Whether a chat line addressed `to` may reach this page: pc1 takes
+    /// the Mac's lines for it (`peer`), the Mac the lines pc1 addressed to
+    /// its socket (`client:<n>`: pc1 sends a socket only its own).
+    fn takes_line_to(self, to: &str) -> bool {
+        match self {
+            Side::Pc1 => to == PEER_TARGET,
+            Side::Mac => to.starts_with(super::client::CLIENT_PREFIX),
+        }
+    }
+}
 
 /// A call's answer: the Mac's result, or its error.
 pub type Answer = Result<Value, String>;
@@ -113,12 +195,19 @@ struct Pending {
     answer: oneshot::Sender<Answer>,
 }
 
-/// The Mac as pc1 knows it: the link, its last snapshot (kept while it is
-/// away, for the page to grey its tabs), the registry of its panes and tabs,
-/// the Mac panes pc1's page shows, and the calls waiting for an answer.
-#[derive(Default)]
+/// The Mac as pc1 knows it (or pc1 as the Mac knows it, `Side`): the link,
+/// its last snapshot (kept while it is away, for the page to grey its tabs),
+/// the registry of its panes and tabs, the other machine's panes this page
+/// shows, and the calls waiting for an answer.
 pub struct PeerLink {
+    side: Side,
     inner: Mutex<Inner>,
+}
+
+impl Default for PeerLink {
+    fn default() -> Self {
+        Self::new(Side::here())
+    }
 }
 
 #[derive(Default)]
@@ -127,6 +216,8 @@ struct Inner {
     snapshot: Option<Arc<str>>,
     panes: HashSet<String>,
     tabs: HashSet<String>,
+    /// The projects of its last snapshot, where `newTab` may open.
+    projects: HashSet<String>,
     /// Kept across sessions: sent again when the Mac comes back.
     shown: Vec<String>,
     next_id: u64,
@@ -165,7 +256,7 @@ fn text(value: Value) -> Message {
 
 /// The pane ids and tab ids of a snapshot (`RemoteSnapshot`), in the active
 /// projects and the grouped ones.
-fn snapshot_ids(snapshot: &Value) -> (HashSet<String>, HashSet<String>) {
+pub(super) fn snapshot_ids(snapshot: &Value) -> (HashSet<String>, HashSet<String>) {
     fn list(v: &Value) -> &[Value] {
         v.as_array().map(Vec::as_slice).unwrap_or(&[])
     }
@@ -245,15 +336,57 @@ pub fn check_invoke(
     Ok((serde_json::json!({ "command": command }), None))
 }
 
-/// Whether pc1 may ask the Mac's window for `action`, on a Mac tab.
-pub fn check_action(action: &Value, tabs: &HashSet<String>) -> Result<(), String> {
+/// The project ids of a snapshot, active and grouped. Shared by both
+/// machines (the Mac's import keeps pc1's): a project is the other's when
+/// its snapshot has it, whether or not this one has it too.
+pub(super) fn snapshot_projects(snapshot: &Value) -> HashSet<String> {
+    fn list(v: &Value) -> &[Value] {
+        v.as_array().map(Vec::as_slice).unwrap_or(&[])
+    }
+    let grouped = list(&snapshot["groups"])
+        .iter()
+        .flat_map(|g| list(&g["projects"]));
+    list(&snapshot["active"])
+        .iter()
+        .chain(grouped)
+        .filter_map(|p| p["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Whether pc1 may ask the Mac's window for `action` (or the Mac pc1's,
+/// with pc1's ids), and the action as it goes: `closeTab` on a tab of the
+/// other machine, `newTab` (`chat` optional) in a project it has. Rebuilt
+/// from the listed fields only, as `src/lib/remoteActions.ts` shapes them.
+pub fn check_action(
+    action: &Value,
+    tabs: &HashSet<String>,
+    projects: &HashSet<String>,
+) -> Result<Value, String> {
     let kind = action["kind"].as_str().unwrap_or_default();
     if !ACTIONS.contains(&kind) {
-        return Err(format!("action {kind}: not open on the Mac"));
+        return Err(format!("action {kind}: not open on the other machine"));
     }
-    match action["tabId"].as_str() {
-        Some(tab) if tabs.contains(tab) => Ok(()),
-        _ => Err(format!("{kind}: not a tab of the Mac")),
+    match kind {
+        "closeTab" => match action["tabId"].as_str() {
+            Some(tab) if tabs.contains(tab) => {
+                Ok(serde_json::json!({ "kind": kind, "tabId": tab }))
+            }
+            _ => Err(format!("{kind}: not a tab of the other machine")),
+        },
+        "newTab" => {
+            let project = match action["projectId"].as_str() {
+                Some(p) if projects.contains(p) => p,
+                _ => return Err(format!("{kind}: not a project of the other machine")),
+            };
+            let mut checked = serde_json::json!({ "kind": kind, "projectId": project });
+            match action.get("chat") {
+                None | Some(Value::Null) => {}
+                Some(Value::Bool(chat)) => checked["chat"] = Value::Bool(*chat),
+                Some(_) => return Err(format!("{kind}: chat is not a boolean")),
+            }
+            Ok(checked)
+        }
+        _ => Err(format!("action {kind}: not open on the other machine")),
     }
 }
 
@@ -261,7 +394,16 @@ pub fn check_action(action: &Value, tabs: &HashSet<String>) -> Result<(), String
 /// `{"t":"peerEvent","name":"<name>","payload":<json>}`, as the Mac writes
 /// it. Anything else goes through the full parse.
 pub fn split_event(raw: &str) -> Option<(&str, &str)> {
-    let rest = raw.strip_prefix(r#"{"t":"peerEvent","name":""#)?;
+    split_tagged(raw, Side::Pc1.event_tag())
+}
+
+/// `split_event` for an event tagged `tag`: pc1's own `event` messages (the
+/// client relay's `event_message`) on the Mac.
+pub fn split_tagged<'a>(raw: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let rest = raw
+        .strip_prefix(r#"{"t":""#)?
+        .strip_prefix(tag)?
+        .strip_prefix(r#"","name":""#)?;
     let (name, rest) = rest.split_once('"')?;
     if name.contains('\\') {
         return None;
@@ -271,6 +413,18 @@ pub fn split_event(raw: &str) -> Option<(&str, &str)> {
 }
 
 impl PeerLink {
+    pub fn new(side: Side) -> Self {
+        Self {
+            side,
+            inner: Mutex::default(),
+        }
+    }
+
+    /// The other machine's last snapshot, kept while it is away.
+    pub fn snapshot(&self) -> Option<Arc<str>> {
+        self.inner.lock().snapshot.clone()
+    }
+
     /// A peer session opens (a newer one replaces the previous: its calls
     /// fail). Queues what it hears first, under the lock so no call passes
     /// it: the events pc1 hears, then the Mac panes pc1's page still shows,
@@ -282,29 +436,30 @@ impl PeerLink {
             session,
             out: out.clone(),
         });
+        let (listen, invoke) = (self.side.listen_tag(), self.side.invoke_tag());
         let mut first: Vec<Message> = EVENTS
             .iter()
-            .map(|e| text(serde_json::json!({ "t": "peerListen", "event": e })))
+            .map(|e| text(serde_json::json!({ "t": listen, "event": e })))
             .collect();
         if !inner.shown.is_empty() {
             // Answers to these ids are no one's: `receive_reply` drops them.
             let shown = inner.shown.clone();
             let id = inner.next_id();
             first.push(text(serde_json::json!({
-                "t": "peerInvoke", "id": id, "cmd": "set_shown_panes",
+                "t": invoke, "id": id, "cmd": "set_shown_panes",
                 "args": { "panes": shown },
             })));
             for pane in shown {
                 let id = inner.next_id();
                 first.push(text(serde_json::json!({
-                    "t": "peerInvoke", "id": id, "cmd": "request_render",
+                    "t": invoke, "id": id, "cmd": "request_render",
                     "args": { "sessionId": pane },
                 })));
             }
         }
         for message in first {
             if out.try_send(message).is_err() {
-                log_line("[remote] the Mac's link is full before its first messages left");
+                log_line("[remote] the peer link is full before its first messages left");
                 break;
             }
         }
@@ -338,6 +493,7 @@ impl PeerLink {
         if raw.len() > MAX_SNAPSHOT {
             return Err("peer snapshot too big".into());
         }
+        let projects = snapshot_projects(state);
         let (mut panes, mut tabs) = snapshot_ids(state);
         if let Some(own) = own.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
             let (own_panes, own_tabs) = snapshot_ids(&own);
@@ -355,6 +511,7 @@ impl PeerLink {
         inner.snapshot = Some(raw.into());
         inner.panes = panes;
         inner.tabs = tabs;
+        inner.projects = projects;
         Ok(Some(inner.state_payload()))
     }
 
@@ -382,7 +539,11 @@ impl PeerLink {
         let chat = if name == CHAT_EVENT {
             let line: String = serde_json::from_str(payload).ok()?;
             let head: LineHead = serde_json::from_str(&line).ok()?;
-            if head.to.as_deref().is_some_and(|to| to != PEER_TARGET) {
+            if head
+                .to
+                .as_deref()
+                .is_some_and(|to| !self.side.takes_line_to(to))
+            {
                 return None;
             }
             Some(head)
@@ -435,14 +596,18 @@ impl PeerLink {
                 };
                 let (args, shown) = check_invoke(&cmd, args, &inner.panes)?;
                 (
-                    "peerInvoke",
+                    self.side.invoke_tag(),
                     serde_json::json!({ "cmd": cmd, "args": args }),
                     shown,
                 )
             }
             Call::Act { action } => {
-                check_action(&action, &inner.tabs)?;
-                ("peerAction", serde_json::json!({ "action": action }), None)
+                let action = check_action(&action, &inner.tabs, &inner.projects)?;
+                (
+                    self.side.action_tag(),
+                    serde_json::json!({ "action": action }),
+                    None,
+                )
             }
         };
         let Some(session) = inner.link.as_ref().map(|l| l.session) else {
@@ -450,19 +615,23 @@ impl PeerLink {
             if let Some(shown) = shown {
                 inner.shown = shown;
             }
-            return Err(NOT_CONNECTED.into());
+            return Err(self.side.not_connected().into());
         };
         if inner.pending.len() >= MAX_CALLS || inner.waiting.len() >= MAX_WAITING {
-            return Err("too many calls waiting for the Mac".into());
+            return Err("too many calls waiting on the peer link".into());
         }
         let id = inner.next_id();
         let mut msg = body;
         msg["t"] = Value::from(cmd);
         msg["id"] = Value::from(id);
-        let out = &inner.link.as_ref().ok_or(NOT_CONNECTED)?.out;
+        let left = self.side.left();
+        let out = &inner.link.as_ref().ok_or(self.side.not_connected())?.out;
         out.try_send(text(msg)).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => "the link to the Mac is busy".to_string(),
-            mpsc::error::TrySendError::Closed(_) => LEFT.to_string(),
+            mpsc::error::TrySendError::Full(_) => match self.side {
+                Side::Pc1 => "the link to the Mac is busy".to_string(),
+                Side::Mac => "the link to pc1 is busy".to_string(),
+            },
+            mpsc::error::TrySendError::Closed(_) => left.to_string(),
         })?;
         // Only once queued: the Mac's panes and pc1's filter stay the same.
         if let Some(shown) = shown {
@@ -494,10 +663,10 @@ impl PeerLink {
             .ok_or_else(|| format!("no call {id} waiting"))?;
         match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), rx).await {
             Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err(LEFT.into()),
+            Ok(Err(_)) => Err(self.side.left().into()),
             Err(_) => {
                 self.inner.lock().pending.remove(&id);
-                Err(LATE.into())
+                Err(self.side.late().into())
             }
         }
     }
@@ -538,7 +707,8 @@ pub fn peer_invoke(
     hub.peer.call(Call::Invoke { cmd, args }, Instant::now())
 }
 
-/// Asks the Mac's window for a listed action on a Mac tab (`ACTIONS`).
+/// Asks the Mac's window for a listed action on a Mac tab or project
+/// (`ACTIONS`).
 /// Sync, as `peer_invoke`.
 #[tauri::command]
 pub fn peer_act(
@@ -608,7 +778,7 @@ mod tests {
 
     /// A link with the Mac's snapshot received, its first messages read.
     fn connected(session: u64) -> (PeerLink, mpsc::Receiver<Message>) {
-        let link = PeerLink::default();
+        let link = PeerLink::new(Side::Pc1);
         let (out, mut rx) = mpsc::channel(64);
         link.open(session, out);
         link.receive_state(session, &mac_snapshot(), Some(PC1_SNAPSHOT))
@@ -710,8 +880,39 @@ mod tests {
         for action in [
             json!({"kind": "closeTab", "tabId": "tab-1-shared"}),
             json!({"kind": "closeTab"}),
-            json!({"kind": "newTab", "projectId": "proj-1"}),
             json!({"kind": "runButton", "paneId": MAC_PANE}),
+        ] {
+            assert!(link.call(act(action.clone()), now).is_err(), "{action}");
+        }
+    }
+
+    /// pc1 opens a tab in a project the Mac has, nothing more than the
+    /// action's own fields going.
+    #[test]
+    fn pc1_opens_a_tab_only_in_a_mac_project() {
+        let (link, mut rx) = connected(1);
+        let now = Instant::now();
+        let act = |action: Value| Call::Act { action };
+        for action in [
+            json!({"kind": "newTab", "projectId": "proj-1"}),
+            json!({"kind": "newTab", "projectId": "proj-2", "chat": true, "cmd": "rm -rf /"}),
+        ] {
+            assert!(link.call(act(action.clone()), now).is_ok(), "{action}");
+        }
+        let sent = texts(&mut rx);
+        assert_eq!(
+            sent[0]["action"],
+            json!({"kind": "newTab", "projectId": "proj-1"})
+        );
+        assert_eq!(
+            sent[1]["action"],
+            json!({"kind": "newTab", "projectId": "proj-2", "chat": true}),
+            "unlisted fields never go"
+        );
+        for action in [
+            json!({"kind": "newTab", "projectId": "proj-9"}),
+            json!({"kind": "newTab"}),
+            json!({"kind": "newTab", "projectId": "proj-1", "chat": "yes"}),
         ] {
             assert!(link.call(act(action.clone()), now).is_err(), "{action}");
         }
@@ -746,7 +947,7 @@ mod tests {
                 long_ago,
             )
             .unwrap();
-        assert_eq!(link.answer(id).await, Err(LATE.to_string()));
+        assert_eq!(link.answer(id).await, Err(Side::Pc1.late().to_string()));
         // A late answer finds no one.
         link.receive_reply(1, id, Ok(json!(1)));
         assert!(link.inner.lock().pending.is_empty());
@@ -771,7 +972,7 @@ mod tests {
 
     #[test]
     fn a_stuck_link_fails_new_calls_fast() {
-        let link = PeerLink::default();
+        let link = PeerLink::new(Side::Pc1);
         let (out, _rx) = mpsc::channel(1);
         // A link that stopped reading: `open` filled its outbox, never a wait.
         link.open(1, out);
@@ -800,9 +1001,12 @@ mod tests {
             payload["state"]["active"][0]["id"], "proj-1",
             "last snapshot kept"
         );
-        assert_eq!(link.answer(id).await, Err(LEFT.to_string()));
+        assert_eq!(link.answer(id).await, Err(Side::Pc1.left().to_string()));
         let call = invoke("request_render", json!({"sessionId": MAC_PANE}));
-        assert_eq!(link.call(call, Instant::now()), Err(NOT_CONNECTED.into()));
+        assert_eq!(
+            link.call(call, Instant::now()),
+            Err(Side::Pc1.not_connected().into())
+        );
         assert!(link.owns(MAC_PANE), "still routed to the Mac, never to pc1");
         // A late event or snapshot of the closed session is dropped.
         assert!(link.receive_event(1, "terminal-closed", r#""x""#).is_none());
@@ -835,7 +1039,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_goes_to_the_page_only_when_it_changes() {
-        let link = PeerLink::default();
+        let link = PeerLink::new(Side::Pc1);
         let (out, _rx) = mpsc::channel(64);
         link.open(1, out);
         let first = link
@@ -939,7 +1143,7 @@ mod tests {
     /// pc1's frame filter follows what the Mac was actually told.
     #[test]
     fn panes_shown_change_only_once_the_mac_is_told() {
-        let link = PeerLink::default();
+        let link = PeerLink::new(Side::Pc1);
         let (out, _rx) = mpsc::channel(EVENTS.len());
         link.open(1, out);
         link.receive_state(1, &mac_snapshot(), None).unwrap();
@@ -981,5 +1185,71 @@ mod tests {
             None
         );
         assert_eq!(split_event(r#"{"t":"invoke","id":1}"#), None);
+    }
+
+    /// The Mac's link reaches pc1 as a client device does: `listen`,
+    /// `invoke`, `action`, and pc1's own events come back as `event`.
+    #[test]
+    fn the_mac_s_link_speaks_the_client_protocol_to_pc1() {
+        let link = PeerLink::new(Side::Mac);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        let first = texts(&mut rx);
+        assert!(first.iter().all(|m| m["t"] == "listen"));
+        assert_eq!(first.len(), EVENTS.len());
+        // pc1's snapshot: its panes are the ones the Mac's page reaches.
+        let pc1: Value = serde_json::from_str(PC1_SNAPSHOT).unwrap();
+        let got = link.receive_state(1, &pc1, None).unwrap().unwrap();
+        let got: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(got["connected"], true);
+        let send = invoke("send_input", json!({"sessionId": PC1_PANE, "bytes": [97]}));
+        assert!(link.call(send, Instant::now()).is_ok());
+        let close = Call::Act {
+            action: json!({"kind": "closeTab", "tabId": "tab-1-shared"}),
+        };
+        assert!(link.call(close, Instant::now()).is_ok());
+        let sent = texts(&mut rx);
+        assert_eq!(sent[0]["t"], "invoke");
+        assert_eq!(sent[0]["args"]["sessionId"], PC1_PANE);
+        assert_eq!(sent[1]["t"], "action");
+        // A Mac pane is never sent to pc1.
+        let mac = invoke("send_input", json!({"sessionId": MAC_PANE, "bytes": [97]}));
+        assert!(link.call(mac, Instant::now()).is_err());
+        assert_eq!(link.close(1).map(|_| ()), Some(()));
+        let call = invoke("request_render", json!({"sessionId": PC1_PANE}));
+        assert_eq!(
+            link.call(call, Instant::now()),
+            Err("pc1 is not connected".into())
+        );
+    }
+
+    #[test]
+    fn the_mac_hears_pc1_s_events_and_its_own_replays_only() {
+        let link = PeerLink::new(Side::Mac);
+        let (out, _rx) = mpsc::channel(64);
+        link.open(1, out);
+        let pc1: Value = serde_json::from_str(PC1_SNAPSHOT).unwrap();
+        link.receive_state(1, &pc1, None).unwrap();
+        let raw = format!(r#"{{"t":"event","name":"terminal-closed","payload":"{PC1_PANE}"}}"#);
+        let (name, payload) = split_tagged(&raw, Side::Mac.event_tag()).unwrap();
+        assert!(link.receive_event(1, name, payload).is_some());
+        assert_eq!(split_tagged(&raw, Side::Pc1.event_tag()), None);
+        let line = |to: &str| {
+            Value::from(format!(
+                r#"{{"type":"attached","chatId":"{PC1_PANE}","to":"{to}"}}"#
+            ))
+            .to_string()
+        };
+        // The chat is no chat pane of pc1's snapshot here, but the line's
+        // address is what this checks: pc1 addresses its own socket.
+        let shown = invoke("set_shown_panes", json!({"panes": [PC1_PANE]}));
+        link.call(shown, Instant::now()).unwrap();
+        assert!(link
+            .receive_event(1, CHAT_EVENT, &line("client:4"))
+            .is_some());
+        assert!(link
+            .receive_event(1, CHAT_EVENT, &line("phone:1"))
+            .is_none());
+        assert!(link.receive_event(1, CHAT_EVENT, &line("peer")).is_none());
     }
 }

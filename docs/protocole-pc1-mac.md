@@ -27,12 +27,22 @@ Messages propres au lien, refusés à toute autre socket (`may_send`) :
 |---|---|
 | `{"t":"peerListen","event":"…"}` / `peerUnlisten` | Événements que pc1 écoute (`peer_link::EVENTS`). Envoyés par pc1 à chaque ouverture du lien. |
 | `{"t":"peerInvoke","id":N,"cmd":"…","args":{…}}` | Commande sur un volet du Mac, liste `peer_link::COMMANDS`. |
-| `{"t":"peerAction","id":N,"action":{"kind":"closeTab","tabId":"…"}}` | Action de la fenêtre du Mac sur un onglet du Mac, liste `peer_link::ACTIONS`. |
+| `{"t":"peerAction","id":N,"action":{"kind":"closeTab","tabId":"…"}}` | Action de la fenêtre du Mac (`closeTab` d'un onglet du Mac, `newTab` dans un projet du Mac), liste `peer_link::ACTIONS`. |
 
 Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réception (même code) :
 - Commandes : `send_input`, `resize_terminal`, `scroll_terminal`, `send_mouse_event`, `request_render`, `set_shown_panes`, `chat_command`. Toutes sur un volet du registre (ci-dessous). `set_shown_panes` ne garde que des volets du Mac (64 au plus). `chat_command` : types de `client::chat_kind_allowed`, jamais de `to`, sans `accountId` (le Mac prend le compte de son propre cliché).
-- Actions : `closeTab` seulement.
+- Actions : `closeTab` (onglet du registre) et `newTab` (`projectId`, `chat` booléen facultatif, forme de `src/lib/remoteActions.ts`), dans un projet du dernier cliché de l'autre machine (ids de projet partagés : un projet présent sur les deux passe). L'action part reconstruite de ces seuls champs, jamais telle que la page l'a écrite.
 - Événements : `terminal-render`, `terminal-closed`, `terminal-cwd`, `terminal-bell`, `chat-event`.
+
+## Côté Mac (`remote/peer_client.rs`)
+
+- Configuration : `~/Library/Application Support/Arkadia/peer-link.json`, `{"pc1": "pc1.tailc880c9.ts.net"}` (nom DNS seul : ni schéma, ni port, ni chemin). Une version de débogage lit `peer-link.dev.json` à la place (jamais le lien de l'appli installée par accident). Pas de fichier, pas de lien : rien ne le crée, il se pose à la main. Lu une fois au lancement (`remote::spawn`, jamais dans Arkadia Lab).
+- Démarrage : le lien attend le déverrouillage par Touch ID (`mac_auth::is_unlocked`, relu toutes les 500 ms) avant d'ouvrir la socket. Chaque `peerInvoke`, `peerAction` et `peerListen` revérifie le verrou. Un id de page (UUID v4) tiré à chaque lancement.
+- Socket : `wss://<pc1>/ws?peer=1&page=<id>`, `Origin: https://<pc1>`, TLS vérifié par le trousseau du système (`native-tls`, certificat public de Tailscale serve). Poignée de main : 15 s au plus. pc1 muet 60 s (deux pings manqués) : socket coupée par une tâche à part (`watch_silence`, comme `watch_pongs` de pc1).
+- Reconnexion : 1 s puis le double, 30 s au plus, remise à 1 s après une session de plus d'une minute. Après `{"t":"replaced"}` ou la fermeture 4001 : 5 min d'attente.
+- Mac vers pc1 : la même `PeerLink` que pc1 (`Side::Mac`), qui parle le protocole d'un client (`listen` des `EVENTS` à l'ouverture, `invoke`, `action`, `set_shown_panes` et `request_render` des volets de pc1 montrés, renvoyés au retour de pc1). `state` de pc1 devient `peer-state`, `event` devient `peer-event`, `reply` répond à `peer_result`. Registre : les volets et onglets du cliché de pc1, moins ceux que le cliché du Mac porte aussi. Mêmes commandes, mêmes événements, mêmes formes pour la page ; seuls les textes d'erreur nomment pc1 (« pc1 is not connected », « pc1 left », « pc1 did not answer in time »).
+- pc1 vers Mac : le Mac vérifie lui-même, avec les listes de pc1 (`peer_link::check_invoke`, `check_action`, `EVENTS`), sur ses volets et onglets (son propre cliché moins les ids que pc1 porte aussi). Une commande tourne par le relais client sur la vue cachée `peer` du Mac (`client::run_as`, réponse en `peerReply`), une à la fois dans l'ordre de la socket. `chat_command` est réécrit comme celui d'un client, sur le compte du cliché du Mac, `start` en rejeu et les lectures adressés au lien (`to: "peer"`, routés par `RemoteHub::chat_line` vers le lien seul, jamais la page du Mac). `closeTab` et `newTab` (projet du cliché du Mac) passent par `remote-action` comme une action du téléphone, et la réponse de la page (`remote_reply`) repart en `peerReply`. Les événements du relais partent en `peerEvent` (trames des seuls volets du dernier `set_shown_panes` de pc1).
+- `peerState` : le cliché du Mac (`remote_publish_state`), à l'ouverture et à chaque changement ; plus de 4 Mo, il n'est pas envoyé.
 
 ## Ids
 
@@ -56,12 +66,12 @@ Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réceptio
 
 - Un volet du Mac que pc1 ne montre pas ne fait passer que le cliché (titre, badge), envoyé seulement s'il change.
 - `terminal-render` ne passe que pour les volets du dernier `set_shown_panes` de pc1 : filtré par le Mac (vue `peer`, `PaneViewers`) et de nouveau par pc1.
-- `chat-event` : le Mac n'envoie que les chats montrés par pc1 (sous-lot Mac) ; pc1 ne jette pas un événement de chat d'un volet du Mac (un chat se construit de tous ses événements), ni le `server_exit` d'un serveur de chat du Mac (sans `chatId` : la page devra le rapporter aux seuls chats du Mac). Une ligne adressée à un autre que pc1 (`to` autre que `peer`) ne passe jamais.
+- `chat-event` : le Mac envoie les lignes de tous ses chats (non adressées, ou adressées au lien) : filtrer sur les chats que pc1 montre demanderait que la page de pc1 dise lesquels, sans perdre une ligne d'un chat montré ensuite (à trancher avec le sous-lot de la page) ; pc1 ne jette pas un événement de chat d'un volet du Mac (un chat se construit de tous ses événements), ni le `server_exit` d'un serveur de chat du Mac (sans `chatId` : la page devra le rapporter aux seuls chats du Mac). Une ligne adressée à un autre que pc1 (`to` autre que `peer`) ne passe jamais.
 - Risque : une trame est le `RenderPayload` complet en JSON (~116 Ko), jusqu'à 30 par seconde par volet montré, soit ~3,5 Mo/s par volet. Acceptable à la maison, lourd sur un lien lointain. À mesurer avant de changer (trames différentielles, compression).
 
 ## Sous-lots suivants
 
-1. Lien Rust du Mac : socket sortante, reconnexion, `peerState` depuis son `remote_publish_state`, service des appels de pc1 par le relais existant (`client::Relay`, siège `peer`, `PaneViewers`), réponse en `peerReply`. `chat_command` de pc1 réécrit comme pour un client (`start` devient un rejeu adressé au lien, `to: "peer"`).
+1. Fait (15/12) : lien Rust du Mac, « Côté Mac » ci-dessus : socket sortante, reconnexion, `peerState` depuis son `remote_publish_state`, service des appels de pc1 par le relais existant (`client::Relay`, siège `peer`, `PaneViewers`), réponse en `peerReply`. `chat_command` de pc1 réécrit comme pour un client (`start` devient un rejeu adressé au lien, `to: "peer"`).
 2. Page : transport par volet (un volet de pc1 par `invoke`, un volet du Mac par `peer_invoke`), écoute de `peer-event`.
 3. Barre latérale : onglets mêlés, logos Windows / Apple, gris quand l'autre machine est absente.
 4. Notifications : popup d'une session de pc1 sur le Mac, pc1 muet.
