@@ -250,6 +250,39 @@ export async function launchReminder(
 }
 
 /**
+ * « Lancer » and « Tout lancer » when another window opens the chats (the
+ * client page asks pc1, `reminderLaunch`): the reminders wait as they would
+ * here while `run` asks for it, then the folder and the history are read
+ * again. No claim here: the launching window makes it. Gives what `run`
+ * gives, false when every reminder was already being launched.
+ */
+export async function launchElsewhere(
+  reminders: readonly Reminder[],
+  run: (ids: string[]) => Promise<boolean>,
+): Promise<boolean> {
+  const ids = reminders.map((r) => r.id).filter((id) => !launching.has(id));
+  if (ids.length === 0) return false;
+  generation++;
+  launching = new Set([...launching, ...ids]);
+  recompute();
+  try {
+    return await run(ids);
+  } finally {
+    // Read first: released before the read lands, a launched row would
+    // offer « Lancer » again for a round trip (a series' next passage).
+    generation++;
+    try {
+      await Promise.all([refreshReminders(), rereadHistory()]);
+    } finally {
+      const next = new Set(launching);
+      for (const id of ids) next.delete(id);
+      launching = next;
+      recompute();
+    }
+  }
+}
+
+/**
  * « Tout lancer »: each reminder in turn, one chat each, in the list's order.
  * `open` gives null for a reminder no project fits: it stays in the list.
  * One run at a time, the sidebar folded and unfolded meanwhile included.

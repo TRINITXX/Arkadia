@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { FloatingPromptBar } from "@/components/PromptBar";
+import { RemindersButton } from "@/components/RemindersButton";
 import { Sidepanel } from "@/components/Sidepanel";
+import { SessionsOverlay } from "@/components/sessions/sessions-overlay";
 import { TabBar } from "@/components/TabBar";
 import { Toolbar } from "@/components/Toolbar";
 import { ClientConfirm } from "@/client/client-confirm";
@@ -9,12 +11,14 @@ import { toolbarButtonsOf } from "@/client/clientActions";
 import type { ClientLink, ClientStatus } from "@/client/clientLink";
 import { sidebarFromSnapshot } from "@/client/clientSidebar";
 import { useClientActions } from "@/client/useClientActions";
+import { useClientReminders } from "@/client/useClientReminders";
 import { useClientSelection } from "@/client/useClientSelection";
+import { useClientSessions } from "@/client/useClientSessions";
 import { useClientTerminals } from "@/client/useClientTerminals";
 import type { RemotePane, RemoteSnapshot } from "@/lib/remoteSnapshot";
 import { useReclaimSize } from "@/lib/useReclaimSize";
 
-// Callbacks of what the page does not do yet (moving, menus, sessions): the
+// Callbacks of what the page does not do yet (moving, menus): the
 // real components call them, nothing happens.
 function noop() {}
 const NO_HIDDEN_TABS: ReadonlySet<string> = new Set();
@@ -37,6 +41,8 @@ export function ClientDesktop({
   const { clearBell } = terminals;
   const sidebar = useMemo(() => sidebarFromSnapshot(snapshot), [snapshot]);
   const actions = useClientActions(link, sidebar, selection);
+  const sessions = useClientSessions(link, snapshot, selection, actions.say);
+  const reminders = useClientReminders(link, selection, sessions, actions.say);
   const toolbar = useMemo(
     () => toolbarButtonsOf(snapshot.toolbar),
     [snapshot.toolbar],
@@ -98,7 +104,7 @@ export function ClientDesktop({
         onToggleWorkspaceCollapsed={noop}
         onReorderActive={noop}
         onRestoreSession={null}
-        onOpenSessions={noop}
+        onOpenSessions={() => sessions.openSessions()}
         onActivateTab={showTab}
         tabs={sidebar.tabs}
         paneAgentStates={sidebar.paneAgentStates}
@@ -107,7 +113,9 @@ export function ClientDesktop({
         hiddenTabIds={NO_HIDDEN_TABS}
         accountMarks={sidebar.accountMarks}
         accountsPanel={null}
-        remindersPanel={null}
+        remindersPanel={
+          <RemindersButton projects={sidebar.projects} {...reminders} />
+        }
       />
       {/* Relative: the notice floats over the content, so it never changes a
           pane's size (the terminal would send this window's size back). */}
@@ -181,6 +189,15 @@ export function ClientDesktop({
           )}
         </div>
       </div>
+      <SessionsOverlay
+        open={sessions.open}
+        onClose={sessions.close}
+        initialSession={sessions.initialSession}
+        onResume={sessions.onResume}
+        livePaneBySession={sessions.livePaneBySession}
+        onFocusPane={sessions.onFocusPane}
+        projects={sidebar.projects}
+      />
       {actions.confirm?.message && (
         <ClientConfirm
           title={actions.confirm.title}

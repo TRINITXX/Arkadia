@@ -938,6 +938,11 @@ mod tests {
         let client_msgs = [
             msg(r#"{"t":"invoke","id":1,"cmd":"send_input","args":{"sessionId":"a"}}"#),
             msg(r#"{"t":"invoke","id":2,"cmd":"list_live_panes"}"#),
+            // The sessions and reminders of the Mac page stay the client's.
+            msg(r#"{"t":"invoke","id":3,"cmd":"session_preview","args":{"path":"a"}}"#),
+            msg(r#"{"t":"invoke","id":4,"cmd":"reminder_set_at","args":{"id":"r"}}"#),
+            msg(r#"{"t":"invoke","id":5,"cmd":"reminder_set_repeat","args":{"id":"r"}}"#),
+            msg(r#"{"t":"invoke","id":6,"cmd":"reminder_requeue","args":{"doneId":"r"}}"#),
             msg(r#"{"t":"listen","event":"terminal-render"}"#),
             msg(r#"{"t":"unlisten","event":"terminal-render"}"#),
         ];

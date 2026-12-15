@@ -8,7 +8,7 @@ import {
 import { useReminders } from "@/lib/reminderStore";
 import { useMenuDismiss } from "@/lib/useMenuDismiss";
 import type { OpenTargets } from "@/lib/useOpenHistoryEntry";
-import type { LaunchChat } from "@/lib/useReminderLauncher";
+import type { LaunchChat, LaunchOnBrain } from "@/lib/useReminderLauncher";
 import type { Project } from "@/types";
 
 interface RemindersButtonProps extends OpenTargets {
@@ -16,6 +16,9 @@ interface RemindersButtonProps extends OpenTargets {
   /** Opens a new chat tab in `project` and sends `prompt` as its first
    *  message; gives the id of its pane, null when the tab could not open. */
   onLaunch: LaunchChat;
+  /** The client page: « Lancer » asks the desktop window, which may claim a
+   *  reminder (this page may not); `onLaunch` is then unused. */
+  launchOnBrain?: LaunchOnBrain;
 }
 
 /**
@@ -27,6 +30,7 @@ interface RemindersButtonProps extends OpenTargets {
 export function RemindersButton({
   projects,
   onLaunch,
+  launchOnBrain,
   openPane,
   findLivePane,
   openSession,
@@ -87,6 +91,7 @@ export function RemindersButton({
             menuRef={menuRef}
             projects={projects}
             onLaunch={onLaunch}
+            launchOnBrain={launchOnBrain}
             openPane={openPane}
             findLivePane={findLivePane}
             openSession={openSession}

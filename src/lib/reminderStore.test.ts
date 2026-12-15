@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   dismissReminder,
+  launchElsewhere,
   launchReminder,
   launchReminders,
   publishHistory,
@@ -405,6 +406,48 @@ describe("reminderStore", () => {
     expect(ids()).toEqual([]);
     finishOpen();
     await launch;
+  });
+
+  it("waits while another window launches, then reads the folder and the history", async () => {
+    replies.reminders_history = () => Promise.resolve([]);
+    await refreshHistory();
+    calls.length = 0;
+    let finish = (_ok: boolean) => {};
+    const asked: string[][] = [];
+    const launch = launchElsewhere([due], (ids) => {
+      asked.push(ids);
+      return new Promise<boolean>((resolve) => (finish = resolve));
+    });
+    expect(reminderView().launching.has("r1")).toBe(true);
+    // Its row waits: no second launch, no new date meanwhile.
+    expect(await launchElsewhere([due], () => Promise.resolve(true))).toBe(
+      false,
+    );
+    await setReminderAt(due, new Date(Date.now() + 86_400_000).toISOString());
+    expect(calls).not.toContain("reminder_set_at");
+    finish(true);
+    await vi.waitFor(() => expect(calls).toContain("reminders_list"));
+    // Still waiting until the folder read shows it gone.
+    expect(reminderView().launching.has("r1")).toBe(true);
+    answerList([]);
+    expect(await launch).toBe(true);
+    expect(asked).toEqual([["r1"]]);
+    expect(reminderView().launching.size).toBe(0);
+    expect(ids()).toEqual([]);
+    expect(calls).toContain("reminders_history");
+    // Never a claim here: the window that launches makes it.
+    expect(calls).not.toContain("reminder_claim");
+  });
+
+  it("lets a reminder go again when the launch elsewhere fails", async () => {
+    const launch = launchElsewhere([due], () =>
+      Promise.reject(new Error("pc1 refused")),
+    );
+    await vi.waitFor(() => expect(calls).toContain("reminders_list"));
+    answerList([due]);
+    await expect(launch).rejects.toThrow("pc1 refused");
+    expect(reminderView().launching.size).toBe(0);
+    expect(ids()).toEqual(["r1"]);
   });
 
   it("leaves a reminder being launched alone: no new date, no new rhythm", async () => {

@@ -141,10 +141,43 @@ export interface ExpectedTab {
   tabId: string;
   /** `Date.now()` past which the wait is over. */
   until: number;
+  /** Its project is shown too (« Reprendre », as the desktop's resume). */
+  focus: boolean;
 }
 
-export function expectTab(tabId: string, now: number): ExpectedTab {
-  return { tabId, until: now + EXPECTED_TAB_MS };
+export function expectTab(
+  tabId: string,
+  now: number,
+  focus = false,
+): ExpectedTab {
+  return { tabId, until: now + EXPECTED_TAB_MS, focus };
+}
+
+/** The selection once the expected tab arrived in `projectId`. */
+export function showExpected(
+  selection: ClientSelection,
+  expected: ExpectedTab,
+  projectId: string,
+): ClientSelection {
+  return expected.focus
+    ? pickTab(selection, projectId, expected.tabId)
+    : showArrivedTab(selection, projectId, expected.tabId);
+}
+
+/**
+ * The project, tab and pane of `paneId` shown (the sessions' « go to the
+ * tab », « Ouvrir » on a launched reminder); null when no tab holds it.
+ */
+export function revealPane(
+  snapshot: RemoteSnapshot,
+  selection: ClientSelection,
+  paneId: string,
+): ClientSelection | null {
+  for (const project of allProjects(snapshot))
+    for (const tab of project.tabs)
+      if (tab.panes.some((p) => p.id === paneId))
+        return pickPane(pickTab(selection, project.id, tab.id), tab.id, paneId);
+  return null;
 }
 
 export type Arrival =

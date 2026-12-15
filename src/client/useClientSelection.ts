@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
 import {
   expectTab as newExpectedTab,
@@ -7,8 +7,9 @@ import {
   pickProject,
   pickTab,
   resolveSelection,
+  revealPane,
   settleExpected,
-  showArrivedTab,
+  showExpected,
   shownTabIds,
   type ClientSelection,
   type ExpectedTab,
@@ -19,8 +20,11 @@ export interface ClientSelectionApi extends ResolvedSelection {
   selectProject: (projectId: string) => void;
   selectTab: (projectId: string, tabId: string) => void;
   selectPane: (tabId: string, paneId: string) => void;
-  /** A tab pc1 was asked for: shown once it is in the snapshot. */
-  expectTab: (tabId: string) => void;
+  /** A tab pc1 was asked for: shown once it is in the snapshot, its project
+   *  too with `focus`. */
+  expectTab: (tabId: string, focus?: boolean) => void;
+  /** Shows the project, tab and pane of `paneId`; false when it is gone. */
+  showPane: (paneId: string) => boolean;
   /** The tab shown of each project, for the sidebar's highlight. */
   tabByProject: Record<string, string>;
 }
@@ -29,7 +33,8 @@ export interface ClientSelectionApi extends ResolvedSelection {
  * The page's own project, tab and pane (`clientSelection.ts`), seeded from
  * pc1's with the first snapshot. Nothing here is sent to pc1. A tab this
  * page asked for (`expectTab`) is shown when it arrives, or forgotten after
- * a few seconds, in its own project, which is not switched to.
+ * a few seconds, in its own project, which is not switched to unless asked
+ * (`focus`).
  */
 export function useClientSelection(
   snapshot: RemoteSnapshot,
@@ -58,9 +63,21 @@ export function useClientSelection(
     [],
   );
   const expectTab = useCallback(
-    (tabId: string) => setExpected(newExpectedTab(tabId, Date.now())),
+    (tabId: string, focus = false) =>
+      setExpected(newExpectedTab(tabId, Date.now(), focus)),
     [],
   );
+  // Read from the latest snapshot: the answer is needed at once.
+  const snapshotRef = useRef(snapshot);
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
+  const showPane = useCallback((paneId: string) => {
+    const shown = snapshotRef.current;
+    if (!revealPane(shown, initialSelection(shown), paneId)) return false;
+    setSelection((s) => revealPane(shown, s, paneId) ?? s);
+    return true;
+  }, []);
   useEffect(() => {
     if (!expected) return;
     const arrival = settleExpected(snapshot, expected, Date.now());
@@ -72,7 +89,7 @@ export function useClientSelection(
       return () => clearTimeout(timer);
     }
     if (arrival.status === "arrived")
-      setSelection((s) => showArrivedTab(s, arrival.projectId, expected.tabId));
+      setSelection((s) => showExpected(s, expected, arrival.projectId));
     setExpected(null);
   }, [snapshot, expected]);
   const tabByProject = useMemo(
@@ -85,6 +102,7 @@ export function useClientSelection(
     selectTab,
     selectPane,
     expectTab,
+    showPane,
     tabByProject,
   };
 }

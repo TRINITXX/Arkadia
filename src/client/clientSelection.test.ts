@@ -13,8 +13,10 @@ import {
   pickProject,
   pickTab,
   resolveSelection,
+  revealPane,
   settleExpected,
   showArrivedTab,
+  showExpected,
   shownTabIds,
 } from "@/client/clientSelection";
 
@@ -203,5 +205,49 @@ describe("settleExpected", () => {
       status: "arrived",
       projectId: "b",
     });
+  });
+});
+
+describe("showExpected", () => {
+  const arrived = snapshot(
+    [project("a", [tab("a1")]), project("b", [tab("b1"), tab("b3")])],
+    "a",
+  );
+
+  it("leaves the project shown for a tab asked without focus", () => {
+    const next = showExpected(
+      initialSelection(arrived),
+      expectTab("b3", 0),
+      "b",
+    );
+    expect(resolveSelection(arrived, next).project?.id).toBe("a");
+    expect(next.tabByProject.b).toBe("b3");
+  });
+
+  it("switches to the project of a resumed session's tab", () => {
+    const next = showExpected(
+      initialSelection(arrived),
+      expectTab("b3", 0, true),
+      "b",
+    );
+    const shown = resolveSelection(arrived, next);
+    expect([shown.project?.id, shown.tab?.id]).toEqual(["b", "b3"]);
+  });
+});
+
+describe("revealPane", () => {
+  it("shows the project, tab and pane that hold the pane", () => {
+    const next = revealPane(world, initialSelection(world), "b2-y");
+    expect(next).not.toBeNull();
+    const shown = resolveSelection(world, next!);
+    expect([shown.project?.id, shown.tab?.id, shown.activePaneId]).toEqual([
+      "b",
+      "b2",
+      "b2-y",
+    ]);
+  });
+
+  it("gives null for a pane no tab holds", () => {
+    expect(revealPane(world, initialSelection(world), "gone")).toBeNull();
   });
 });

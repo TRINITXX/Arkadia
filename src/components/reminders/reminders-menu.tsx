@@ -15,6 +15,7 @@ import {
 import {
   useReminderLauncher,
   type LaunchChat,
+  type LaunchOnBrain,
 } from "@/lib/useReminderLauncher";
 import type { Project } from "@/types";
 
@@ -30,6 +31,8 @@ interface RemindersMenuProps extends OpenTargets {
   menuRef: RefObject<HTMLDivElement>;
   projects: Project[];
   onLaunch: LaunchChat;
+  /** The client page: the desktop window launches (`useReminderLauncher`). */
+  launchOnBrain?: LaunchOnBrain;
   onClose: () => void;
 }
 
@@ -46,13 +49,19 @@ export function RemindersMenu({
   menuRef,
   projects,
   onLaunch,
+  launchOnBrain,
   onClose,
   ...targets
 }: RemindersMenuProps) {
   const { due, upcoming, history, now, launching } = useReminders();
   const [tab, setTab] = useState<ReminderTab>(() => defaultTab(due.length));
   const [queries, setQueries] = useState({ next: "", done: "" });
-  const launcher = useReminderLauncher(projects, onLaunch, onClose);
+  const launcher = useReminderLauncher(
+    projects,
+    onLaunch,
+    onClose,
+    launchOnBrain,
+  );
   const openEntry = useOpenHistoryEntry(targets, onClose);
 
   // The history is read each time its tab opens, never by the polling.

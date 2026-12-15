@@ -33,6 +33,8 @@ export interface ClientActionsApi {
   cancelClose: () => void;
   /** What pc1 refused or the link could not carry, for a few seconds. */
   notice: string | null;
+  /** Shows `message` as the notice (the sessions' and reminders' errors). */
+  say: (message: string) => void;
 }
 
 /**
@@ -166,5 +168,6 @@ export function useClientActions(
     confirmClose,
     cancelClose,
     notice,
+    say: setNotice,
   };
 }

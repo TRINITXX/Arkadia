@@ -11,6 +11,7 @@
 //! fail closed.
 
 use std::collections::HashMap;
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,7 +41,8 @@ const BLANK: &str = "about:blank";
 /// brain already opened. Never one that opens or closes a pane (the brain
 /// does it, through `action`), touches a window or the OS of pc1 (artifact,
 /// Chrome, popups, PiP, dictation, `open_path`, `run_detached`), writes a
-/// durable file, a plugin's, or a `remote_*` one, nor one whose setting is
+/// durable file (the reminders folder's own, by a valid id, aside), a
+/// plugin's, or a `remote_*` one, nor one whose setting is
 /// all of pc1's (`set_scrollback_cap`: every live pane; the session index's
 /// `warm_session_index`, which writes it to disk, and
 /// `release_session_index`, which frees it under the brain's feet: the
@@ -78,11 +80,19 @@ pub const COMMANDS: &[&str] = &[
     "list_claude_sessions",
     "search_claude_sessions",
     "session_passage",
-    // Reminders: reads, and a claim that opens nothing (`check_invoke`).
+    // A transcript of the projects folder only (`check_invoke`).
+    "session_preview",
+    // Reminders: reads, a claim that opens nothing (`check_invoke`), and the
+    // edits that only rewrite a file of the reminders folder, by an id Rust
+    // checks (`valid_id`). Launching stays the brain's (`reminderLaunch`):
+    // `reminder_unclaim` and `reminder_note_pane` are part of a launch.
     "reminders_list",
     "reminders_history",
     "reminder_find_session",
     "reminder_claim",
+    "reminder_set_at",
+    "reminder_set_repeat",
+    "reminder_requeue",
     // Accounts, credits, files.
     "accounts_state",
     "credits_state",
@@ -180,8 +190,44 @@ pub fn check_invoke(
             Some("dismissed" | "stopped") => Ok(args.clone()),
             _ => Err("only the desktop window launches a reminder".into()),
         },
+        // `session_preview` opens any local file it is given: a client only
+        // reads the transcripts the sessions list gave it.
+        "session_preview" => {
+            let path = args["path"].as_str().unwrap_or_default();
+            match crate::sessions::projects_root() {
+                Some(root) if is_session_transcript(&root, path) => Ok(args.clone()),
+                _ => Err("session_preview: not a session transcript".into()),
+            }
+        }
         _ => Ok(args.clone()),
     }
+}
+
+/// Whether `path` is exactly `<root>/<folder>/<name>.jsonl`, as the sessions
+/// list gives it (`sessions::transcript_paths`): no `.` nor `..` anywhere
+/// (read raw: `Path::components` drops a `.`), no `:` past the root (a
+/// Windows stream of another file), nothing deeper (sub-agents' transcripts).
+fn is_session_transcript(root: &Path, path: &str) -> bool {
+    if path
+        .split(['/', '\\'])
+        .any(|part| part == "." || part == "..")
+    {
+        return false;
+    }
+    let Ok(rest) = Path::new(path).strip_prefix(root) else {
+        return false;
+    };
+    let parts: Vec<Component> = rest.components().collect();
+    let [Component::Normal(folder), Component::Normal(name)] = parts.as_slice() else {
+        return false;
+    };
+    let (Some(folder), Some(name)) = (folder.to_str(), name.to_str()) else {
+        return false;
+    };
+    !folder.contains(':')
+        && !name.contains(':')
+        && name.len() > ".jsonl".len()
+        && name.ends_with(".jsonl")
 }
 
 /// A client's chat command as it runs: only for a chat pane of the brain's
@@ -948,6 +994,69 @@ mod tests {
         assert!(claim(json!({"id": "r", "outcome": "stopped"})));
         assert!(!claim(json!({"id": "r", "outcome": "launched"})));
         assert!(!claim(json!({"id": "r"})));
+    }
+
+    #[test]
+    fn a_reminder_is_edited_but_never_launched_piecewise() {
+        for cmd in ["reminder_set_at", "reminder_set_repeat", "reminder_requeue"] {
+            assert!(
+                check_invoke(cmd, &json!({"id": "r"}), None, 1).is_ok(),
+                "{cmd}"
+            );
+        }
+        for cmd in ["reminder_unclaim", "reminder_note_pane"] {
+            assert!(
+                check_invoke(cmd, &json!({"doneId": "r"}), None, 1).is_err(),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_preview_reads_only_a_session_transcript() {
+        let (root, s) = if cfg!(windows) {
+            ("C:\\Users\\u\\.claude\\projects", "\\")
+        } else {
+            ("/Users/u/.claude/projects", "/")
+        };
+        let ok = |rest: &str| is_session_transcript(Path::new(root), &rest.replace('|', s));
+        assert!(ok(&format!("{root}|C--a|0f1e.jsonl")));
+        if cfg!(windows) {
+            assert!(ok("C:/Users/u/.claude/projects/C--a/0f1e.jsonl"));
+            assert!(!ok("\\\\server\\share\\C--a\\0f1e.jsonl"));
+            assert!(ok("c:\\Users\\u\\.claude\\projects\\C--a\\0f1e.jsonl"));
+            assert!(!ok(
+                "\\\\?\\C:\\Users\\u\\.claude\\projects\\C--a\\0f1e.jsonl"
+            ));
+            assert!(!ok("C:Users\\u\\.claude\\projects\\C--a\\0f1e.jsonl"));
+        }
+        for refused in [
+            String::new(),
+            "C--a|0f1e.jsonl".into(),
+            format!("{root}|..|..|.ssh|id_ed25519"),
+            format!("{root}|0f1e.jsonl"),
+            format!("{root}|C--a|0f1e.txt"),
+            format!("{root}|C--a|.jsonl"),
+            format!("{root}|C--a|0f1e|subagents|a.jsonl"),
+            format!("{root}|C--a|..|..|x.jsonl"),
+            format!("{root}|..|projects|C--a|0f1e.jsonl"),
+            format!("{root}|.|C--a|0f1e.jsonl"),
+            format!("{root}|C--a|.|0f1e.jsonl"),
+            format!("{root}|C--a|x:0f1e.jsonl"),
+            format!("{root}|C--a|0f1e.jsonl:x"),
+        ] {
+            assert!(!ok(&refused), "{refused}");
+        }
+        // Through the whitelist, on the real projects folder.
+        let preview =
+            |path: &str| check_invoke("session_preview", &json!({ "path": path }), None, 1);
+        let real = crate::sessions::projects_root()
+            .unwrap()
+            .join("C--a")
+            .join("0f1e.jsonl");
+        assert!(preview(&real.to_string_lossy()).is_ok());
+        assert!(preview(&format!("{root}{s}..{s}x")).is_err());
+        assert!(check_invoke("session_preview", &json!({}), None, 1).is_err());
     }
 
     #[test]

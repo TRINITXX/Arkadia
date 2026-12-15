@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { closesAfterLaunch } from "@/lib/reminderMenu";
 import { reminderProject, type Reminder } from "@/lib/reminders";
 import {
+  launchElsewhere,
   launchReminder,
   launchReminders,
   reminderView,
@@ -15,6 +16,10 @@ export type LaunchChat = (
   prompt: string,
 ) => Promise<string | null>;
 
+/** Asks the desktop window to launch the reminders `ids` (the client page,
+ *  which may not claim one); false when it did not. */
+export type LaunchOnBrain = (ids: string[]) => Promise<boolean>;
+
 /** Whether one of `reminders` is due now: read before its launch. */
 function anyDue(reminders: readonly Reminder[]): boolean {
   const { due } = reminderView();
@@ -26,12 +31,14 @@ function anyDue(reminders: readonly Reminder[]): boolean {
  * else « Claude Desktop », else nowhere), one launch, and a run of several
  * (`running` while it lasts). A run goes on past the menu's closing: no state
  * is set once it is gone. `onCleared` closes the menu once a launch leaves
- * « À lancer » empty (`closesAfterLaunch`).
+ * « À lancer » empty (`closesAfterLaunch`). With `launchOnBrain` (the client
+ * page), the desktop window launches them (`launchElsewhere`), not this one.
  */
 export function useReminderLauncher(
   projects: readonly Project[],
   onLaunch: LaunchChat,
   onCleared: () => void,
+  launchOnBrain?: LaunchOnBrain,
 ) {
   const [running, setRunning] = useState(false);
   const mounted = useRef(true);
@@ -69,10 +76,12 @@ export function useReminderLauncher(
       const open = opener(reminder);
       if (!open) return;
       const wasDue = anyDue([reminder]);
-      const opened = await launchReminder(reminder, open);
+      const opened = launchOnBrain
+        ? await launchElsewhere([reminder], launchOnBrain)
+        : await launchReminder(reminder, open);
       closeIfCleared(wasDue && opened);
     },
-    [opener, closeIfCleared],
+    [opener, closeIfCleared, launchOnBrain],
   );
 
   const launchMany = useCallback(
@@ -81,17 +90,20 @@ export function useReminderLauncher(
       const wasDue = anyDue(reminders);
       let opened = false;
       setRunning(true);
+      const left = reminders.filter((r) => !launching.has(r.id));
       try {
-        opened = await launchReminders(
-          reminders.filter((r) => !launching.has(r.id)),
-          opener,
-        );
+        opened = launchOnBrain
+          ? await launchElsewhere(
+              left.filter((r) => opener(r) !== null),
+              launchOnBrain,
+            )
+          : await launchReminders(left, opener);
       } finally {
         if (mounted.current) setRunning(false);
       }
       closeIfCleared(wasDue && opened);
     },
-    [opener, closeIfCleared],
+    [opener, closeIfCleared, launchOnBrain],
   );
 
   return { target, launchOne, launchMany, running };
