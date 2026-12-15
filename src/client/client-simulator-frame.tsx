@@ -1,15 +1,17 @@
 import { ExternalLink } from "lucide-react";
 import { simulatorFrameView } from "@/client/clientArtifacts";
-import { SIMULATOR_URL } from "@/lib/artifactTabs";
+import { CLIENT_SIMULATOR_URL } from "@/lib/artifactTabs";
 import { useSimulatorReady } from "@/lib/useSimulatorReady";
 
 /**
  * The Mac's iOS simulator on the Mac page: serve-sim runs on the Mac itself,
- * so the page frames it on `localhost`. Safe here, unlike on pc1's desktop
- * (`ArtifactPanel`): Safari has no Tauri, and the Mac shell gives its two
- * commands to pc1's page in its main window only
- * (`mac/src-tauri/capabilities/pc1.json`). The frame is sandboxed anyway:
- * no popups, no navigating this page. It mounts once serve-sim answers
+ * so the page frames it on `localhost`, over https (`CLIENT_SIMULATOR_URL`:
+ * WebKit refuses an http frame in pc1's https page). Framed here, unlike on
+ * pc1's desktop (`ArtifactPanel`): Safari has no Tauri, and the Mac shell
+ * holds two harmless commands only (`mac_notify`, `mac_set_badge`, for pc1's
+ * page in its main window, `mac/src-tauri/capabilities/pc1.json`; whether a
+ * frame reaches them under WebKit is not measured). Sandboxed: no popups,
+ * no navigating this page. It mounts once serve-sim answers
  * (`useSimulatorReady`, as the desktop's window opens), the frame's `load`
  * proving nothing: browsers fire it on a failed load too. The link under it
  * opens the simulator in the browser when the frame stays blank.
@@ -23,14 +25,14 @@ export function ClientSimulatorFrame({
   onOpen: () => void;
 }) {
   const { mountFrame, notice } = simulatorFrameView(
-    useSimulatorReady(true, attempt),
+    useSimulatorReady(true, attempt, CLIENT_SIMULATOR_URL),
   );
   return (
     <div className="flex size-full min-h-0 flex-col">
       {mountFrame ? (
         <iframe
           key={attempt}
-          src={SIMULATOR_URL}
+          src={CLIENT_SIMULATOR_URL}
           title="Simulateur iPhone"
           sandbox="allow-scripts allow-same-origin"
           referrerPolicy="no-referrer"

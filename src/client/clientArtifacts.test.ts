@@ -4,6 +4,7 @@ import {
   shownArtifact,
   simulatorFrameView,
 } from "@/client/clientArtifacts";
+import { CLIENT_SIMULATOR_URL } from "@/lib/artifactTabs";
 import type { RemoteArtifacts } from "@/lib/remoteSnapshot";
 
 const panel = (activeKey: string): RemoteArtifacts => ({
@@ -98,5 +99,9 @@ describe("simulatorFrameView", () => {
       mountFrame: true,
       notice: "unreachable",
     });
+  });
+  it("frames the simulator over https: WebKit refuses http in pc1's https page", () => {
+    expect(new URL(CLIENT_SIMULATOR_URL).protocol).toBe("https:");
+    expect(new URL(CLIENT_SIMULATOR_URL).hostname).toBe("localhost");
   });
 });

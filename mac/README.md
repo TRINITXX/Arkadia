@@ -43,3 +43,13 @@ Signature : identité auto-signée « Arkadia Local Signing », dans un troussea
 Le script quitte l'appli ouverte avant d'installer. S'il la quitte pendant que macOS affiche sa demande d'autorisation des notifications, la demande disparaît et macOS refuse ensuite sans redemander (erreur `UNErrorDomain` 1 dans le journal, mesuré le 15/12/2026) : les activer dans Réglages Système > Notifications > Arkadia (`open "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.trinitx.arkadia.mac"`).
 
 Essai sans Touch ID (écran verrouillé, par SSH) : seule une compilation de débogage l'accepte, avec `ARKADIA_MAC_SKIP_TOUCH_ID=1`.
+
+## iPhone virtuel en https (`sim-https/`)
+
+La page de pc1 est en https : WebKit refuse d'y montrer serve-sim en http (`http://localhost:3200`), `localhost` compris (mesuré dans Safari le 15/12/2026). Un relais du Mac, `sim-https/proxy.mjs`, le sert sur `https://localhost:3201` (`CLIENT_SIMULATOR_URL`), et l'onglet « iPhone » de la page du Mac l'affiche de là.
+
+- Il n'écoute que le Mac lui-même (127.0.0.1 et ::1). serve-sim recalcule ses adresses d'après celle de la page.
+- Certificat approuvé oblige, toute page https ouverte dans Safari pourrait le joindre : le relais lit chaque requête (`policy.mjs`, tests `node --test mac/sim-https/policy.test.mjs`). Un autre site ne peut que charger la page nue de serve-sim, jamais son flux, ses touchers ni son API, et seule la page du Mac peut l'encadrer (`frame-ancestors`, contre les clics détournés). Mesuré le 15/12/2026 : 403 pour un autre site, page « live » par le relais.
+- Son certificat ne nomme que `localhost` (825 jours, le plus long que macOS accepte), approuvé pour SSL dans le trousseau de session. Volé, il ne permettrait de se faire passer que pour le Mac auprès de lui-même.
+- Installation : `ssh mac 'zsh "<dossier mac/sim-https>/setup.sh"'` (copie dans `~/builds/sim-https`, certificat gardé s'il existe, agent launchd `fr.ariasolutions.sim-https` lancé à l'ouverture de session). Puis, une fois par certificat, l'approuver : la commande en tête de `setup.sh` ouvre une fenêtre de macOS où Alexis valide avec Touch ID.
+- Certificat expiré (19/03/2029) : supprimer `cert.pem` et `key.pem` de `~/builds/sim-https`, relancer `setup.sh`, approuver le nouveau.

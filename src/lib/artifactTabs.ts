@@ -85,6 +85,12 @@ export function hasPages(tab: TabArtifacts | undefined): boolean {
  *  a window that cannot call commands (`artifact_view.rs`). */
 export const SIMULATOR_URL = "http://localhost:3200";
 
+/** The same page over https, for the Mac page: WebKit refuses an http frame
+ *  in pc1's https page, localhost included. A relay of the Mac's own,
+ *  loopback only, with a certificate for localhost trusted by the Mac
+ *  (`mac/sim-https/`). */
+export const CLIENT_SIMULATOR_URL = "https://localhost:3201";
+
 /** The key of pane `paneId`'s simulator item. */
 export function simulatorKey(paneId: string): string {
   return `simulator:${paneId}`;
