@@ -474,6 +474,10 @@ pub fn run() {
             remote::remote_pane_replaced,
             remote::remote_desktop_chat_input,
             remote::remote_reply,
+            remote::peer_link::peer_invoke,
+            remote::peer_link::peer_act,
+            remote::peer_link::peer_result,
+            remote::peer_link::peer_state,
         ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1127,6 +1131,8 @@ mod tests {
             "open_path",
             "pane_resume_cwd",
             "pane_session_id",
+            "peer_act",
+            "peer_invoke",
             "popup_dismiss",
             "popup_log_ui",
             "popup_open_in_main",

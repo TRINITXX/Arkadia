@@ -88,13 +88,15 @@ struct TitleChanged {
 /// already refused to any other window, but Tauri checks app commands only
 /// when the app ships an ACL manifest, which Arkadia does not.
 ///
-/// The remote client's webview (`remote::client`) too: it only ever shows
-/// `about:blank` and is never navigated, so no page can run in it. Commands
-/// reach it from the remote server alone, after its own allowlist.
+/// The remote client's webviews (`remote::client`: the thin client's and the
+/// Mac peer link's) too: they only ever show `about:blank` and are never
+/// navigated, so no page can run in them. Commands reach them from the remote
+/// server alone, after its own allowlist.
 pub fn ipc_allowed(webview_label: &str) -> bool {
     webview_label == "main"
         || webview_label.starts_with("popup-")
         || webview_label == crate::remote::client::CLIENT_LABEL
+        || webview_label == crate::remote::client::PEER_LABEL
 }
 
 /// Wraps the app's command handler: a call from a webview `ipc_allowed`
@@ -697,6 +699,8 @@ mod tests {
         assert!(ipc_allowed("main"));
         assert!(ipc_allowed("popup-12"));
         assert!(ipc_allowed("client"));
+        assert!(ipc_allowed("peer"));
+        assert!(!ipc_allowed("peer-2"));
         assert!(!ipc_allowed("client-2"));
         assert!(!ipc_allowed("artifact-view-3"));
         assert!(!ipc_allowed("any-future-window"));

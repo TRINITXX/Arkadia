@@ -34,6 +34,36 @@ use crate::pane_viewers::PaneViewers;
 /// Label of the hidden webview the relayed commands run as.
 pub const CLIENT_LABEL: &str = "client";
 
+/// Label of the hidden webview the Mac's own Arkadia runs its commands as
+/// (its peer link, `peer_link`): its own panes shown, apart from the thin
+/// client's, so both sessions live side by side.
+pub const PEER_LABEL: &str = "peer";
+
+/// Which hidden webview a client session runs as, and which turn it takes:
+/// the thin client page (`client.html`) and the Mac's peer link each hold
+/// one session at a time, and never cut each other's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Client,
+    Peer,
+}
+
+impl Seat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Seat::Client => CLIENT_LABEL,
+            Seat::Peer => PEER_LABEL,
+        }
+    }
+
+    fn slot(self) -> &'static Mutex<Option<Holder>> {
+        match self {
+            Seat::Client => &CLIENT_SEAT,
+            Seat::Peer => &PEER_SEAT,
+        }
+    }
+}
+
 /// What that webview shows: nothing that could call a command.
 const BLANK: &str = "about:blank";
 
@@ -267,11 +297,7 @@ fn chat_command(command: &Value, snapshot: Option<&str>, client: u64) -> Result<
     let kind = command["type"]
         .as_str()
         .ok_or("chat command without a type")?;
-    let known = kind == "start"
-        || [CHAT_DOING, CHAT_READS, CHAT_SHARED]
-            .iter()
-            .any(|list| list.contains(&kind));
-    if !known {
+    if !chat_kind_allowed(kind) {
         return Err(format!(
             "chat command {kind}: only the desktop window sends it"
         ));
@@ -299,6 +325,15 @@ fn chat_command(command: &Value, snapshot: Option<&str>, client: u64) -> Result<
         }
     }
     Ok(serde_json::json!({ "accountId": pane.account, "command": command }))
+}
+
+/// Whether a chat pane may send a chat command of `kind` from another
+/// machine (a client device here, pc1 to the Mac's chats: `peer_link`).
+pub(super) fn chat_kind_allowed(kind: &str) -> bool {
+    kind == "start"
+        || [CHAT_DOING, CHAT_READS, CHAT_SHARED]
+            .iter()
+            .any(|list| list.contains(&kind))
 }
 
 /// What the relay reads of a chat pane in the snapshot.
@@ -363,7 +398,7 @@ struct FrameHead {
 
 /// The pane of a `terminal-render` payload. `RenderPayload` writes
 /// `session_id` first: a frame (~100 KB) is not read whole for it.
-fn frame_pane(payload: &str) -> Option<String> {
+pub(super) fn frame_pane(payload: &str) -> Option<String> {
     if let Some(rest) = payload.strip_prefix(r#"{"session_id":""#) {
         if let Some(id) = rest.split('"').next().filter(|id| !id.contains('\\')) {
             return Some(id.to_string());
@@ -462,17 +497,17 @@ fn reply_text(id: u64, response: InvokeResponse) -> String {
 /// never shown. Never while the main window is gone: it would keep a closing
 /// Arkadia alive (`close_with_main`). Off the main thread only (WebView2
 /// deadlocks otherwise).
-fn client_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+fn client_window(app: &AppHandle, seat: Seat) -> Result<WebviewWindow, String> {
     static BUILDING: Mutex<()> = Mutex::new(());
     let _one = BUILDING.lock();
-    if let Some(window) = app.get_webview_window(CLIENT_LABEL) {
+    if let Some(window) = app.get_webview_window(seat.label()) {
         return Ok(window);
     }
     if app.get_webview_window("main").is_none() {
         return Err("the desktop window is closed".into());
     }
     let blank: Url = BLANK.parse().map_err(|e| format!("{e}"))?;
-    let window = WebviewWindowBuilder::new(app, CLIENT_LABEL, WebviewUrl::External(blank))
+    let window = WebviewWindowBuilder::new(app, seat.label(), WebviewUrl::External(blank))
         .title("Arkadia client")
         .visible(false)
         .focused(false)
@@ -490,10 +525,12 @@ fn client_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(window)
 }
 
-/// `main` closed for good: the client webview goes too, as the popups do.
+/// `main` closed for good: the client webviews go too, as the popups do.
 pub fn close_with_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(CLIENT_LABEL) {
-        let _ = window.destroy();
+    for label in [CLIENT_LABEL, PEER_LABEL] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.destroy();
+        }
     }
 }
 
@@ -502,6 +539,7 @@ pub fn close_with_main(app: &AppHandle) {
 /// returns, so keystrokes keep their order; an async one only starts.
 pub(super) fn invoke(
     app: &AppHandle,
+    seat: Seat,
     snapshot: Option<Arc<str>>,
     client: u64,
     session: u64,
@@ -524,7 +562,7 @@ pub(super) fn invoke(
         Ok(args) => args,
         Err(e) => return refuse(e),
     };
-    let window = match client_window(app) {
+    let window = match client_window(app, seat) {
         Ok(window) => window,
         Err(e) => return refuse(e),
     };
@@ -546,7 +584,7 @@ pub(super) fn invoke(
     // Checked again here, not only when the message left the queue: building
     // the webview may have taken long enough for a newer session to start,
     // and this call (a `set_shown_panes`) would overwrite its panes.
-    if !is_current_session(session) {
+    if !is_current_session(seat, session) {
         return refuse("replaced by a newer client session".into());
     }
     let responder = out.clone();
@@ -633,18 +671,50 @@ impl Cut {
     }
 }
 
-/// The client session in use. One at a time: they all run as `CLIENT_LABEL`,
-/// so a second one's `set_shown_panes` would wipe the first's panes. A new
-/// client socket cuts the previous one: the last one wins (the Mac's page
-/// reloaded, or a socket left half-open by a network change).
-/// The client session in use: its turn, the page that opened it, its cut.
-static CURRENT: Mutex<Option<(u64, Option<String>, Cut)>> = Mutex::new(None);
+/// The client session in use on a seat: its turn, the page that opened it,
+/// its cut.
+type Holder = (u64, Option<String>, Cut);
 
-fn is_current_session(session: u64) -> bool {
-    CURRENT
+/// The session in use on each seat. One at a time per seat: they all run as
+/// the seat's webview, so a second one's `set_shown_panes` would wipe the
+/// first's panes. A new socket cuts the previous one of its seat only: the
+/// last one wins (the Mac's page reloaded, or a socket left half-open by a
+/// network change), and the thin client and the peer link never cut each
+/// other.
+static CLIENT_SEAT: Mutex<Option<Holder>> = Mutex::new(None);
+static PEER_SEAT: Mutex<Option<Holder>> = Mutex::new(None);
+
+fn is_current_session(seat: Seat, session: u64) -> bool {
+    seat.slot()
         .lock()
         .as_ref()
         .is_some_and(|(s, _, _)| *s == session)
+}
+
+/// Makes `session` the one in use on `seat`, `under_lock` run first (the
+/// seat's panes forgotten), and returns the session it replaces.
+fn claim(
+    seat: Seat,
+    session: u64,
+    page: Option<String>,
+    cut: Cut,
+    under_lock: impl FnOnce(),
+) -> Option<Holder> {
+    let mut current = seat.slot().lock();
+    under_lock();
+    current.replace((session, page, cut))
+}
+
+/// `session` leaves `seat`; `under_lock` runs if it still held it (a newer
+/// session's panes are left alone). Whether it held it.
+fn release(seat: Seat, session: u64, under_lock: impl FnOnce()) -> bool {
+    let mut current = seat.slot().lock();
+    if current.as_ref().is_some_and(|(s, _, _)| *s == session) {
+        *current = None;
+        under_lock();
+        return true;
+    }
+    false
 }
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
@@ -666,7 +736,8 @@ pub(super) fn page_id(raw: Option<String>) -> Option<String> {
 /// listener goes with it.
 pub(super) struct Relay {
     app: AppHandle,
-    /// Its turn in `CURRENT`.
+    seat: Seat,
+    /// Its turn on its seat.
     session: u64,
     /// Unbounded: an event the client missed (a chat's) cannot be rebuilt.
     events: mpsc::UnboundedSender<Message>,
@@ -681,17 +752,16 @@ impl Relay {
     /// (`Cut::replace`), and the client webview starts with no pane shown.
     pub fn new(
         app: AppHandle,
+        seat: Seat,
         events: mpsc::UnboundedSender<Message>,
         frames_out: mpsc::Sender<Message>,
         cut: Cut,
         page: Option<String>,
     ) -> Self {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        let previous = {
-            let mut current = CURRENT.lock();
-            crate::terminal::forget_window_panes(&app, CLIENT_LABEL);
-            current.replace((session, page.clone(), cut))
-        };
+        let previous = claim(seat, session, page.clone(), cut, || {
+            crate::terminal::forget_window_panes(&app, seat.label())
+        });
         if let Some((_, previous_page, previous)) = previous {
             crate::popup::log_line("[remote] a newer client session replaces the previous one");
             if replaced_by_other_page(previous_page.as_deref(), page.as_deref()) {
@@ -705,6 +775,7 @@ impl Relay {
         }
         Self {
             app,
+            seat,
             session,
             events,
             frames_out,
@@ -715,7 +786,7 @@ impl Relay {
 
     /// Whether no newer client session replaced this one.
     pub fn is_current(&self) -> bool {
-        is_current_session(self.session)
+        is_current_session(self.seat, self.session)
     }
 
     pub fn session(&self) -> u64 {
@@ -749,6 +820,7 @@ impl Relay {
     /// Frames of the panes the client webview shows only, coalesced per pane.
     /// The listener runs on the render thread: it only files the frame.
     fn listen_frames(&mut self) -> EventId {
+        let label = self.seat.label();
         let frames = Arc::new(Frames::default());
         let app = self.app.clone();
         let filed = frames.clone();
@@ -757,7 +829,7 @@ impl Relay {
             let Some(pane) = frame_pane(payload) else {
                 return;
             };
-            if !app.state::<PaneViewers>().shows(CLIENT_LABEL, &pane) {
+            if !app.state::<PaneViewers>().shows(label, &pane) {
                 return;
             }
             filed.pending.lock().push(pane, payload.into());
@@ -765,7 +837,7 @@ impl Relay {
         });
         let app = self.app.clone();
         let out = self.frames_out.clone();
-        self.frames = Some(tokio::spawn(send_frames(app, frames, out)));
+        self.frames = Some(tokio::spawn(send_frames(app, label, frames, out)));
         id
     }
 
@@ -790,24 +862,28 @@ impl Drop for Relay {
             task.abort();
         }
         // Replaced meanwhile: the panes shown are the newer session's.
-        let mut current = CURRENT.lock();
-        if current.as_ref().is_some_and(|(s, _, _)| *s == self.session) {
-            *current = None;
-            crate::terminal::forget_window_panes(&self.app, CLIENT_LABEL);
-        }
+        let (app, label) = (&self.app, self.seat.label());
+        release(self.seat, self.session, || {
+            crate::terminal::forget_window_panes(app, label)
+        });
     }
 }
 
 /// Sends the due frames, waiting on the queue when the link is slow: the
 /// frames that arrive meanwhile only replace the waiting ones.
-async fn send_frames(app: AppHandle, frames: Arc<Frames>, out: mpsc::Sender<Message>) {
+async fn send_frames(
+    app: AppHandle,
+    label: &'static str,
+    frames: Arc<Frames>,
+    out: mpsc::Sender<Message>,
+) {
     loop {
         let (due, next) = {
             let viewers = app.state::<PaneViewers>();
             frames
                 .pending
                 .lock()
-                .take_due(Instant::now(), |pane| viewers.shows(CLIENT_LABEL, pane))
+                .take_due(Instant::now(), |pane| viewers.shows(label, pane))
         };
         for frame in due {
             if out.send(event_message(FRAME_EVENT, &frame)).await.is_err() {
@@ -1223,6 +1299,46 @@ mod tests {
         assert!(!cut.replaced());
         cut.wait().await;
         assert!(writer.await.unwrap_err().is_cancelled());
+    }
+
+    /// The Mac's peer link and the thin client page each hold their own
+    /// seat: a new peer session replaces the previous peer one only.
+    #[tokio::test]
+    async fn the_peer_link_and_the_thin_client_never_cut_each_other() {
+        let (out, _rx) = mpsc::channel(4);
+        let writer = idle_writer();
+        let cut = || Cut::new(writer.abort_handle(), out.clone());
+        // Turns no Relay takes (they count up from 1).
+        let (client, peer, peer2) = (u64::MAX - 3, u64::MAX - 2, u64::MAX - 1);
+        let mut forgotten = Vec::new();
+        claim(Seat::Client, client, None, cut(), || {
+            forgotten.push("client")
+        });
+        let replaced = claim(Seat::Peer, peer, Some("mac".into()), cut(), || {
+            forgotten.push("peer")
+        });
+        assert!(
+            replaced.is_none(),
+            "the thin client's session is not the peer's"
+        );
+        assert!(is_current_session(Seat::Client, client));
+        assert!(is_current_session(Seat::Peer, peer));
+        assert!(!is_current_session(Seat::Peer, client));
+
+        let replaced = claim(Seat::Peer, peer2, Some("mac".into()), cut(), || {});
+        assert_eq!(replaced.map(|(s, _, _)| s), Some(peer));
+        assert!(
+            is_current_session(Seat::Client, client),
+            "still the thin client's"
+        );
+
+        // The replaced peer session leaving forgets nothing of the newer one.
+        assert!(!release(Seat::Peer, peer, || forgotten.push("stale")));
+        assert!(release(Seat::Peer, peer2, || forgotten.push("peer2")));
+        assert!(release(Seat::Client, client, || forgotten.push("client2")));
+        assert_eq!(forgotten, ["client", "peer", "peer2", "client2"]);
+        assert_ne!(Seat::Client.label(), Seat::Peer.label());
+        writer.abort();
     }
 
     #[test]

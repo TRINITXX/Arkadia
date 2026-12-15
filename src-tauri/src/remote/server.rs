@@ -19,9 +19,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
 use super::access::{self, decide, wake_relay, Access, RequestInfo, Role};
-use super::client::{self, Cut, Relay};
+use super::client::{self, Cut, Relay, Seat};
 use super::mac;
 use super::peer::is_tailscale_daemon;
+use super::peer_link;
 use super::phone::{save_push_token, FOLLOW};
 use super::upload;
 use super::{RemoteHub, PORT};
@@ -435,9 +436,17 @@ struct UploadQuery {
 
 /// `/ws?page=`: the client page's load id, which tells its own abandoned
 /// socket from another page's (`client::Relay::new`). The phone sends none.
+/// `peer=1`: the Mac's own Arkadia, linked as a peer (`peer_link`).
 #[derive(Deserialize)]
 struct WsQuery {
     page: Option<String>,
+    peer: Option<String>,
+}
+
+/// Only a client device opens a peer link: never a phone, nor the dev
+/// server's direct connection (a phone here).
+fn may_link(role: Role, peer: bool) -> bool {
+    !peer || role == Role::Client
 }
 
 async fn ws_route(
@@ -459,15 +468,20 @@ async fn ws_route(
         },
         None => Role::Phone,
     };
+    let peer = query.peer.as_deref() == Some("1");
+    if !may_link(role, peer) {
+        log_line("[remote] refused a peer link from a device that is no client");
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let who = device.map_or("local".to_string(), |ip| ip.to_string());
-    let kind = if role == Role::Client {
-        "client"
-    } else {
-        "phone"
+    let kind = match (role, peer) {
+        (Role::Client, true) => "peer",
+        (Role::Client, false) => "client",
+        (Role::Phone, _) => "phone",
     };
     ws.on_upgrade(move |socket| async move {
         log_line(&format!("[remote] {kind} connected ({who})"));
-        session(socket, ctx, device, role, client::page_id(query.page)).await;
+        session(socket, ctx, device, role, peer, client::page_id(query.page)).await;
         log_line(&format!("[remote] {kind} left ({who})"));
     })
 }
@@ -581,11 +595,41 @@ enum ClientMsg {
     Presence {
         present: bool,
     },
+    /// Peer links only: the Mac's own snapshot (`RemoteSnapshot`).
+    #[serde(rename = "peerState")]
+    PeerState {
+        state: serde_json::Value,
+    },
+    /// Peer links only: the Mac's answer to a `peerInvoke` or `peerAction`.
+    #[serde(rename = "peerReply")]
+    PeerReply {
+        id: u64,
+        #[serde(default)]
+        result: Option<serde_json::Value>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Peer links only: an event of the Mac (`peer_link::EVENTS`). Read
+    /// without parsing its payload when written as the Mac writes it
+    /// (`peer_link::split_event`).
+    #[serde(rename = "peerEvent")]
+    PeerEvent {
+        name: String,
+        payload: serde_json::Value,
+    },
 }
 
-/// Whether a device of `role` may send `msg`: the client messages need a
-/// client device, the rest is the phone's protocol.
-fn may_send(role: Role, msg: &ClientMsg) -> bool {
+/// Whether a device of `role` may send `msg` on its socket (`peer`: a peer
+/// link): the client messages need a client device, the peer messages a
+/// peer link, the rest is the phone's protocol.
+fn may_send(role: Role, peer: bool, msg: &ClientMsg) -> bool {
+    let peer_only = matches!(
+        msg,
+        ClientMsg::PeerState { .. } | ClientMsg::PeerReply { .. } | ClientMsg::PeerEvent { .. }
+    );
+    if peer_only {
+        return peer && role == Role::Client;
+    }
     let client_only = matches!(
         msg,
         ClientMsg::Invoke { .. }
@@ -637,6 +681,7 @@ async fn session(
     ctx: Ctx,
     device: Option<IpAddr>,
     role: Role,
+    peer: bool,
     page: Option<String>,
 ) {
     let (mut sink, mut stream) = socket.split();
@@ -681,9 +726,12 @@ async fn session(
     // `watch_pongs`, ends this one. A phone's is never cut so.
     let cut = Cut::new(writer.abort_handle(), out.clone());
     // A client device's events share the chat queue: none may be dropped.
+    // A peer link runs on its own seat: the thin client page keeps its own.
+    let seat = if peer { Seat::Peer } else { Seat::Client };
     let mut relay = (role == Role::Client).then(|| {
         Relay::new(
             ctx.app.clone(),
+            seat,
             chat_out.clone(),
             frames_out.clone(),
             cut.clone(),
@@ -693,6 +741,10 @@ async fn session(
     let watchdog =
         (role == Role::Client).then(|| tokio::spawn(watch_pongs(last_alive.clone(), cut.clone())));
     ctx.hub.add_chat_outbox(client, chat_out);
+    if peer {
+        // The events pc1 hears from the Mac, and the Mac panes pc1 shows.
+        ctx.hub.peer.open(client, out.clone());
+    }
     let mut state_rx = ctx.hub.watch_state();
     state_rx.mark_changed();
     let mut frames: Option<tokio::task::JoinHandle<()>> = None;
@@ -709,6 +761,12 @@ async fn session(
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => continue,
                 };
+                if peer {
+                    if let Some((name, payload)) = peer_link::split_event(raw.as_str()) {
+                        peer_event(&ctx, client, name, payload);
+                        continue;
+                    }
+                }
                 let msg = match serde_json::from_str::<ClientMsg>(raw.as_str()) {
                     Ok(msg) => msg,
                     Err(e) => {
@@ -716,7 +774,7 @@ async fn session(
                         continue;
                     }
                 };
-                if !may_send(role, &msg) {
+                if !may_send(role, peer, &msg) {
                     let refusal = match &msg {
                         ClientMsg::Invoke { id, .. } => {
                             text(reply::<()>(*id, Err(CLIENT_ONLY.into())).to_string())
@@ -810,13 +868,16 @@ async fn session(
                         let snapshot = ctx.hub.snapshot();
                         let session = relay.as_ref().map_or(0, Relay::session);
                         let _ = tauri::async_runtime::spawn_blocking(move || {
-                            client::invoke(&app, snapshot, client, session, id, cmd, args, out)
+                            client::invoke(&app, seat, snapshot, client, session, id, cmd, args, out)
                         })
                         .await;
                     }
                     ClientMsg::Presence { present } => {
                         // A replaced session's page no longer speaks for the Mac.
-                        if relay.as_ref().is_some_and(Relay::is_current) {
+                        // The peer link's waits for the notification
+                        // sub-lot: `mac` keeps one socket's report and one
+                        // listener, the thin client page's for now.
+                        if !peer && relay.as_ref().is_some_and(Relay::is_current) {
                             mac::report(client, present);
                         }
                     }
@@ -827,7 +888,7 @@ async fn session(
                                 let _ = out.send(error(&e)).await;
                             }
                             // Only a page that hears it may silence the iPhone.
-                            Some(Ok(())) if event == mac::NOTIFICATION_EVENT => {
+                            Some(Ok(())) if !peer && event == mac::NOTIFICATION_EVENT => {
                                 mac::listening(client, true);
                             }
                             _ => {}
@@ -836,10 +897,32 @@ async fn session(
                     ClientMsg::Unlisten { event } => {
                         if let Some(r) = relay.as_mut() {
                             r.unlisten(&event);
-                            if event == mac::NOTIFICATION_EVENT {
+                            if !peer && event == mac::NOTIFICATION_EVENT {
                                 mac::listening(client, false);
                             }
                         }
+                    }
+                    ClientMsg::PeerState { state } => {
+                        let own = ctx.hub.snapshot();
+                        match ctx.hub.peer.receive_state(client, &state, own.as_deref()) {
+                            Ok(Some(payload)) => {
+                                let _ = ctx.app.emit_str_to("main", peer_link::STATE_EVENT, payload);
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                let _ = out.send(error(&e)).await;
+                            }
+                        }
+                    }
+                    ClientMsg::PeerReply { id, result, error } => {
+                        let answer = match error {
+                            Some(e) => Err(e),
+                            None => Ok(result.unwrap_or_default()),
+                        };
+                        ctx.hub.peer.receive_reply(client, id, answer);
+                    }
+                    ClientMsg::PeerEvent { name, payload } => {
+                        peer_event(&ctx, client, &name, &payload.to_string());
                     }
                     ClientMsg::Sessions { .. } | ClientMsg::Search { .. } => {
                         // A full scan can take seconds: off the socket loop.
@@ -883,6 +966,11 @@ async fn session(
     if let Some(task) = watchdog {
         task.abort();
     }
+    if peer {
+        if let Some(payload) = ctx.hub.peer.close(client) {
+            let _ = ctx.app.emit_str_to("main", peer_link::STATE_EVENT, payload);
+        }
+    }
     // Every relayed listener goes with the socket.
     drop(relay);
     if role == Role::Client {
@@ -917,6 +1005,13 @@ async fn watch_pongs(last_alive: Arc<Mutex<Instant>>, cut: Cut) {
             cut.cut();
             return;
         }
+    }
+}
+
+/// A Mac event for pc1's page, when it passes `PeerLink::receive_event`.
+fn peer_event(ctx: &Ctx, client: u64, name: &str, payload: &str) {
+    if let Some(event) = ctx.hub.peer.receive_event(client, name, payload) {
+        let _ = ctx.app.emit_str_to("main", peer_link::EVENT, event);
     }
 }
 
@@ -985,7 +1080,10 @@ fn run(app: &AppHandle, msg: ClientMsg) -> Result<(), String> {
         | ClientMsg::Invoke { .. }
         | ClientMsg::Listen { .. }
         | ClientMsg::Unlisten { .. }
-        | ClientMsg::Presence { .. } => Ok(()),
+        | ClientMsg::Presence { .. }
+        | ClientMsg::PeerState { .. }
+        | ClientMsg::PeerReply { .. }
+        | ClientMsg::PeerEvent { .. } => Ok(()),
         ClientMsg::Input { pane, data } => {
             FOLLOW.phone_input(&pane);
             terminal::write_input(pane, data.into_bytes(), sessions)
@@ -1093,12 +1191,41 @@ mod tests {
             msg(r#"{"t":"unlisten","event":"terminal-render"}"#),
         ];
         for m in &client_msgs {
-            assert!(!may_send(Role::Phone, m));
-            assert!(may_send(Role::Client, m));
+            assert!(!may_send(Role::Phone, false, m));
+            assert!(may_send(Role::Client, false, m));
+            assert!(
+                may_send(Role::Client, true, m),
+                "a peer link does all a client does"
+            );
         }
         let phone_msg = msg(r#"{"t":"input","pane":"a","data":"x"}"#);
-        assert!(may_send(Role::Phone, &phone_msg));
-        assert!(may_send(Role::Client, &phone_msg));
+        assert!(may_send(Role::Phone, false, &phone_msg));
+        assert!(may_send(Role::Client, false, &phone_msg));
+    }
+
+    /// The Mac's snapshot, answers and events come from a peer link alone:
+    /// never the phone, never the thin client page.
+    #[test]
+    fn only_a_peer_link_speaks_for_the_mac_s_own_arkadia() {
+        let peer_msgs = [
+            msg(r#"{"t":"peerState","state":{"active":[]}}"#),
+            msg(r#"{"t":"peerReply","id":1,"result":null}"#),
+            msg(r#"{"t":"peerReply","id":2,"error":"no"}"#),
+            msg(r#"{"t":"peerEvent","name":"terminal-closed","payload":"a"}"#),
+        ];
+        for m in &peer_msgs {
+            assert!(may_send(Role::Client, true, m));
+            assert!(!may_send(Role::Client, false, m), "the thin client page");
+            assert!(!may_send(Role::Phone, false, m));
+            assert!(!may_send(Role::Phone, true, m));
+        }
+        assert!(may_link(Role::Client, true));
+        assert!(may_link(Role::Client, false));
+        assert!(may_link(Role::Phone, false));
+        assert!(
+            !may_link(Role::Phone, true),
+            "a phone never links as a peer"
+        );
     }
 
     /// Lot 4's leftover: a button run from the Mac must not hand its pane to

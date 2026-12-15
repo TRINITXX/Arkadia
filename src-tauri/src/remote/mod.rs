@@ -12,6 +12,7 @@ pub(crate) mod access;
 pub(crate) mod client;
 pub(crate) mod mac;
 pub(crate) mod peer;
+pub(crate) mod peer_link;
 pub(crate) mod phone;
 pub(crate) mod presence;
 mod server;
@@ -66,6 +67,8 @@ pub struct RemoteHub {
     clients: Mutex<HashMap<u64, mpsc::Sender<Message>>>,
     chats: Mutex<HashMap<u64, PhoneChat>>,
     next_client: AtomicU64,
+    /// The Mac's own Arkadia, linked as a peer (`peer_link`).
+    pub(crate) peer: peer_link::PeerLink,
 }
 
 impl Default for RemoteHub {
@@ -76,6 +79,7 @@ impl Default for RemoteHub {
             clients: Mutex::default(),
             chats: Mutex::default(),
             next_client: AtomicU64::new(1),
+            peer: peer_link::PeerLink::default(),
         }
     }
 }

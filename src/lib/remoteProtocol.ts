@@ -46,7 +46,61 @@ export type ClientMsg =
   /** Client devices only: whether Alexis is in front of the Mac (its
    *  shell's `arkadia-mac-state`). While he is, pc1 notifies the Mac and
    *  never the iPhone (src-tauri `remote::mac`). */
-  | { t: "presence"; present: boolean };
+  | { t: "presence"; present: boolean }
+  /** Peer links only (`/ws?peer=1`, the Mac's own Arkadia): its snapshot,
+   *  the same shape as pc1's (src-tauri `remote::peer_link`). */
+  | { t: "peerState"; state: RemoteSnapshot }
+  /** Peer links only: the answer to pc1's `peerInvoke` or `peerAction`. */
+  | { t: "peerReply"; id: number; result?: unknown; error?: string }
+  /** Peer links only: an event of the Mac pc1 listens to (`peerListen`).
+   *  Written exactly so, keys in this order: pc1 reads a frame without
+   *  parsing it. */
+  | { t: "peerEvent"; name: PeerEventName; payload: unknown };
+
+/** Events pc1 hears from the Mac (src-tauri `peer_link::EVENTS`). */
+export type PeerEventName =
+  | "terminal-render"
+  | "terminal-closed"
+  | "terminal-cwd"
+  | "terminal-bell"
+  | "chat-event";
+
+/** Commands pc1 runs on a Mac pane (src-tauri `peer_link::COMMANDS`). */
+export type PeerCommand =
+  | "send_input"
+  | "resize_terminal"
+  | "scroll_terminal"
+  | "send_mouse_event"
+  | "request_render"
+  | "set_shown_panes"
+  | "chat_command";
+
+/** What pc1 sends a peer link, besides the client device's messages. */
+export type PeerServerMsg =
+  | {
+      t: "peerInvoke";
+      id: number;
+      cmd: PeerCommand;
+      args: Record<string, unknown>;
+    }
+  /** On a Mac tab only (src-tauri `peer_link::ACTIONS`). */
+  | { t: "peerAction"; id: number; action: { kind: "closeTab"; tabId: string } }
+  | { t: "peerListen"; event: PeerEventName }
+  | { t: "peerUnlisten"; event: PeerEventName };
+
+/** pc1's page: the `peer-state` event and `peer_state` getter. `state` is
+ *  the Mac's last snapshot, kept while it is away (its tabs then grey). */
+export interface PeerStatePayload {
+  connected: boolean;
+  state: RemoteSnapshot | null;
+}
+
+/** pc1's page: the `peer-event` event, a Mac event that passed pc1's
+ *  filter (frames of the Mac panes it shows, lines of the Mac's chats). */
+export interface PeerEventPayload {
+  name: PeerEventName;
+  payload: unknown;
+}
 
 export type FileSource = "photos" | "downloads";
 

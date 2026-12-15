@@ -1,0 +1,70 @@
+# Protocole pc1 ↔ Mac (lot 7)
+
+Les deux Arkadia se joignent par un seul WebSocket, ouvert par le Mac vers pc1. Plan du chantier : `docs/portage-mac.md`, « Lot 7 ». Code de pc1 : `src-tauri/src/remote/peer_link.rs`, `server.rs`, `client.rs`. Types : `src/lib/remoteProtocol.ts`.
+
+## Le lien
+
+- Le Rust de l'appli du Mac ouvre `wss://<nom de pc1>/ws?peer=1&page=<id>` par `tailscale serve`, avec `Origin: https://<nom de pc1>`. Contrôles inchangés (`access::decide`) : connexion du démon Tailscale, appareil de `clientDevices`, Host et Origin de pc1. `peer=1` venu d'un appareil qui n'est pas client (le téléphone, le serveur de dev) : 403 (`may_link`).
+- `page` : un id tiré à chaque lancement de l'appli du Mac (lettres, chiffres, tirets, 64 au plus). Sa propre socket abandonnée est coupée sans bruit ; une socket d'un autre lancement reçoit `{"t":"replaced"}` puis la fermeture 4001, et le Mac ne se reconnecte qu'après une attente (sinon deux appli se couperaient sans fin).
+- Une session pair à la fois, sur son propre siège (`client::Seat::Peer`, vue cachée `peer`) : elle remplace la session pair précédente, jamais celle du client léger (`client.html`, siège `client`). Les deux vivent ensemble jusqu'à la fin du chantier.
+- Vie de la socket : ping de pc1 toutes les 25 s, coupure après deux périodes sans message ni écriture prise (`watch_pongs`), rôle revérifié à chaque ping.
+
+## Mac vers pc1
+
+Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, `EVENTS`, `chat_command`, `may_act`) : `state` (cliché de pc1), `invoke` / `reply`, `listen` / `unlisten` / `event`, `action` (`newTab`, `closeTab`…). Ses `set_shown_panes` portent sur la vue `peer`, à part de la vue `client`. Sauf la présence : `presence` et l'écoute de `mac-notification` du lien sont acceptées mais sans effet tant que le client léger vit (`mac.rs` ne garde qu'un rapport et un écouteur) ; le sous-lot des notifications passera `mac.rs` à un état par socket.
+
+Messages propres au lien, refusés à toute autre socket (`may_send`) :
+
+| Message | Sens |
+|---|---|
+| `{"t":"peerState","state":<RemoteSnapshot>}` | Cliché du Mac, même forme que celui de pc1. Envoyé à chaque changement et à chaque ouverture du lien. 4 Mo au plus. |
+| `{"t":"peerReply","id":N,"result":…}` ou `{"t":"peerReply","id":N,"error":"…"}` | Réponse à un appel de pc1. |
+| `{"t":"peerEvent","name":"…","payload":<json>}` | Événement du Mac que pc1 écoute. Écrit exactement dans cet ordre de clés : pc1 lit une trame sans l'analyser (`split_event`). |
+
+## pc1 vers Mac
+
+| Message | Sens |
+|---|---|
+| `{"t":"peerListen","event":"…"}` / `peerUnlisten` | Événements que pc1 écoute (`peer_link::EVENTS`). Envoyés par pc1 à chaque ouverture du lien. |
+| `{"t":"peerInvoke","id":N,"cmd":"…","args":{…}}` | Commande sur un volet du Mac, liste `peer_link::COMMANDS`. |
+| `{"t":"peerAction","id":N,"action":{"kind":"closeTab","tabId":"…"}}` | Action de la fenêtre du Mac sur un onglet du Mac, liste `peer_link::ACTIONS`. |
+
+Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réception (même code) :
+- Commandes : `send_input`, `resize_terminal`, `scroll_terminal`, `send_mouse_event`, `request_render`, `set_shown_panes`, `chat_command`. Toutes sur un volet du registre (ci-dessous). `set_shown_panes` ne garde que des volets du Mac (64 au plus). `chat_command` : types de `client::chat_kind_allowed`, jamais de `to`, sans `accountId` (le Mac prend le compte de son propre cliché).
+- Actions : `closeTab` seulement.
+- Événements : `terminal-render`, `terminal-closed`, `terminal-cwd`, `terminal-bell`, `chat-event`.
+
+## Ids
+
+- Volets : UUID v4 sur les deux machines (`terminal.rs`), jamais réécrits. Onglets : `tab-<n>-<6 caractères>`, collision possible : le Mac devrait préfixer les siens (`mac-`) dans la future page.
+- Projets : ids partagés (l'import du Mac garde ceux de pc1) ; la barre fusionne par id de projet.
+- Registre (`PeerLink::owns`) : les volets et onglets du dernier cliché du Mac, moins tout id que le cliché de pc1 porte aussi (il reste à pc1, journalisé). Gardé quand le Mac s'en va : un volet du Mac n'est jamais routé vers pc1.
+
+## Appels, délais, erreurs
+
+- Page de pc1 : `peer_invoke(cmd, args)` et `peer_act(action)` sont synchrones (l'ordre des touches tient) et rendent un `id` ; `peer_result(id)` attend la réponse. `peer_state()` rend `{connected, state}`. Fenêtre `main` seule.
+- Délai : 10 s par appel (`CALL_TIMEOUT`), compté depuis l'envoi. Au-delà : « the Mac did not answer in time », la réponse tardive est jetée. 256 appels en attente au plus. La page appelle `peer_result` pour chaque appel, touches comprises : une réponse jamais prise reste gardée jusqu'à son délai (1 024 au plus).
+- Erreurs immédiates : commande ou action hors liste, volet ou onglet hors registre, Mac absent (« the Mac is not connected »), file pleine (« the link to the Mac is busy », jamais d'attente sur le thread principal). Lien fermé ou remplacé : les appels en cours échouent (« the Mac left »).
+
+## Reconnexion et resynchronisation
+
+- Le Mac se reconnecte seul (attente croissante, 30 s au plus), et renvoie aussitôt son `peerState`.
+- pc1, à chaque ouverture : `peerListen` des événements, puis, si sa page montre des volets du Mac, `set_shown_panes` et un `request_render` par volet. La page reçoit `peer-state` (`connected: true`).
+- Fermeture : `peer-state` avec `connected: false` et le dernier cliché (onglets du Mac en gris sur pc1).
+
+## « Caché ne coûte rien »
+
+- Un volet du Mac que pc1 ne montre pas ne fait passer que le cliché (titre, badge), envoyé seulement s'il change.
+- `terminal-render` ne passe que pour les volets du dernier `set_shown_panes` de pc1 : filtré par le Mac (vue `peer`, `PaneViewers`) et de nouveau par pc1.
+- `chat-event` : le Mac n'envoie que les chats montrés par pc1 (sous-lot Mac) ; pc1 ne jette pas un événement de chat d'un volet du Mac (un chat se construit de tous ses événements), ni le `server_exit` d'un serveur de chat du Mac (sans `chatId` : la page devra le rapporter aux seuls chats du Mac). Une ligne adressée à un autre que pc1 (`to` autre que `peer`) ne passe jamais.
+- Risque : une trame est le `RenderPayload` complet en JSON (~116 Ko), jusqu'à 30 par seconde par volet montré, soit ~3,5 Mo/s par volet. Acceptable à la maison, lourd sur un lien lointain. À mesurer avant de changer (trames différentielles, compression).
+
+## Sous-lots suivants
+
+1. Lien Rust du Mac : socket sortante, reconnexion, `peerState` depuis son `remote_publish_state`, service des appels de pc1 par le relais existant (`client::Relay`, siège `peer`, `PaneViewers`), réponse en `peerReply`. `chat_command` de pc1 réécrit comme pour un client (`start` devient un rejeu adressé au lien, `to: "peer"`).
+2. Page : transport par volet (un volet de pc1 par `invoke`, un volet du Mac par `peer_invoke`), écoute de `peer-event`.
+3. Barre latérale : onglets mêlés, logos Windows / Apple, gris quand l'autre machine est absente.
+4. Notifications : popup d'une session de pc1 sur le Mac, pc1 muet.
+5. Relais iPhone : pc1 relaie au téléphone les volets du Mac (routage par `PeerLink::owns`), rien quand le Mac est absent.
+
+À régler hors de `remote/` avant le premier essai réel : `artifact_view::ipc_allowed` et `chrome_pairing::chrome_mac_report` ne connaissent que la vue `client`. Sans eux, les commandes relayées du siège `peer` sont refusées.
