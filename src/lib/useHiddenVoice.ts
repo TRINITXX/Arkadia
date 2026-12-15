@@ -69,8 +69,41 @@ const SPACE = [0x20];
 const DOWN = [0x1b, 0x5b, 0x42];
 const ESC = [0x1b];
 
+/**
+ * How the page reaches the hidden Claude Code. By default pc1's
+ * (`voice.rs`), whose frames come with every pane's. The Mac shell swaps in
+ * its own (`src/client/macVoice.ts`), heard by the Mac's microphone, before
+ * anything dictates (`setVoiceTransport`).
+ */
+export interface VoiceTransport {
+  /** The hidden pane's id, started if need be. */
+  pane(): Promise<string>;
+  send(paneId: string, bytes: number[]): Promise<void>;
+  /** The text its hook kept, once: null until it lands. */
+  take(paneId: string): Promise<string | null>;
+  /** Ends a hidden Claude Code stuck on a screen nobody answers. */
+  close(paneId: string): Promise<void>;
+  /** Keeps its frames coming to the frame store until the release. */
+  show(paneId: string): () => void;
+}
+
+const pc1Voice: VoiceTransport = {
+  pane: () => invoke<string>("voice_pane", { cols: COLS, rows: ROWS }),
+  send: (paneId, bytes) => invoke("send_input", { sessionId: paneId, bytes }),
+  take: (paneId) => invoke<string | null>("voice_take", { paneId }),
+  close: (paneId) => invoke("close_terminal", { sessionId: paneId }),
+  show: holdPaneShown,
+};
+
+let transport: VoiceTransport = pc1Voice;
+
+/** Set once, before the first dictation: panes of two transports never mix. */
+export function setVoiceTransport(next: VoiceTransport): void {
+  transport = next;
+}
+
 function send(paneId: string, bytes: number[]): Promise<void> {
-  return invoke("send_input", { sessionId: paneId, bytes });
+  return transport.send(paneId, bytes);
 }
 
 /**
@@ -149,7 +182,7 @@ function hiddenPane(): Promise<string> {
 let pendingPane: Promise<string> | null = null;
 
 async function readyPane(): Promise<string> {
-  const paneId = await invoke<string>("voice_pane", { cols: COLS, rows: ROWS });
+  const paneId = await transport.pane();
   if (paneId !== readyId) {
     if (readyId) releaseAdoptedPane(readyId);
     // Not always a fresh Claude Code: after a page reload it is the same one,
@@ -157,10 +190,10 @@ async function readyPane(): Promise<string> {
     readyId = paneId;
     adoptPane(paneId);
   }
-  const release = holdPaneShown(paneId);
+  const release = transport.show(paneId);
   try {
     if (!(await waitForPrompt(paneId))) {
-      await invoke("close_terminal", { sessionId: paneId }).catch(() => {});
+      await transport.close(paneId).catch(() => {});
       releaseAdoptedPane(paneId);
       readyId = null;
       throw new Error("Le Claude Code du vocal ne répond pas");
@@ -192,7 +225,7 @@ async function emptyPrompt(paneId: string): Promise<void> {
   // The screen has the last word: a restore later than `emptyAfterCapture`
   // waited for still shows.
   if (!promptMayHoldText && !promptFieldText(getFrame(paneId))) return;
-  const release = holdPaneShown(paneId);
+  const release = transport.show(paneId);
   try {
     if (!(await waitForDictationEnd(paneId))) {
       throw new Error("La dictée précédente n'a pas fini sa transcription");
@@ -246,7 +279,7 @@ function waitForField(
  * once the screen says so; else the next dictation empties it again.
  */
 export async function emptyAfterCapture(paneId: string): Promise<void> {
-  const release = holdPaneShown(paneId);
+  const release = transport.show(paneId);
   try {
     await waitForField(paneId, (text) => text !== "", RESTORE_WAIT_MS);
     await clearPrompt(paneId);
@@ -292,7 +325,7 @@ export async function dropIfUnheard(paneId: string): Promise<boolean> {
 async function takeCapture(paneId: string): Promise<string | null> {
   const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const text = await invoke<string | null>("voice_take", { paneId });
+    const text = await transport.take(paneId);
     if (text) return text;
     await new Promise((r) => setTimeout(r, CAPTURE_POLL_MS));
   }
@@ -487,7 +520,7 @@ export function useHiddenVoice(onText: (text: string) => void) {
       paneId = await hiddenPane();
       await emptyPrompt(paneId);
       // A text the hook kept that nobody took.
-      await invoke("voice_take", { paneId });
+      await transport.take(paneId);
     } catch (e) {
       busy = false;
       if (mountedRef.current) {
@@ -502,7 +535,7 @@ export function useHiddenVoice(onText: (text: string) => void) {
       return false;
     }
     paneRef.current = paneId;
-    releaseRef.current = holdPaneShown(paneId);
+    releaseRef.current = transport.show(paneId);
     promptMayHoldText = true;
     void send(paneId, START_SPACES).catch(() => {});
     repeatRef.current = window.setInterval(

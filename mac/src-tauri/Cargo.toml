@@ -16,7 +16,11 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-window-state = "2"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The hidden Claude Code of the dictation (`voice`): its PTY and its screen.
+portable-pty = "0.9"
+vt100 = "0.16"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

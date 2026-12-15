@@ -21,6 +21,7 @@ import { quotePathsForShell, refusedPathsNotice } from "@/lib/shellQuote";
 import type { RemotePane } from "@/lib/remoteSnapshot";
 import type { TerminalPalette } from "@/types";
 import { useClientTerminalMedia } from "@/client/useClientTerminalMedia";
+import { useMacTerminalDictation } from "@/client/useMacTerminalDictation";
 
 /** The lightbox's gallery: pc1's conversation is not read for arrows. */
 const NO_GALLERY: never[] = [];
@@ -40,7 +41,8 @@ function noop() {}
  * screenshot) is sent to pc1 and its path typed in quotes, as a dropped one
  * (`useClientDrop`): Claude on pc1 would read pc1's clipboard, not the Mac's.
  * A click on an image or video path opens it as on the desktop
- * (`useClientTerminalMedia`).
+ * (`useClientTerminalMedia`). In the Mac shell, Space held on Claude Code's
+ * prompt dictates with the Mac's microphone (`useMacTerminalDictation`).
  *
  * The terminal's own scrollbar takes no room: it would shrink the content area
  * when pc1 resizes the PTY past this pane, and the terminal's size observer
@@ -73,6 +75,7 @@ export function ClientTerminalPane({
   }, []);
 
   const media = useClientTerminalMedia(pane.id, pane.shellCwd ?? null);
+  const dictation = useMacTerminalDictation(pane.id, say);
 
   const paste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     // Text copied from Excel, Word or a web page may come with an image of
@@ -111,13 +114,14 @@ export function ClientTerminalPane({
   return (
     <div
       ref={ref}
-      className="h-full w-full [&>[data-pane-id]::-webkit-scrollbar]:hidden [&>[data-pane-id]]:[scrollbar-width:none]"
+      className="relative h-full w-full [&>[data-pane-id]::-webkit-scrollbar]:hidden [&>[data-pane-id]]:[scrollbar-width:none]"
       onPaste={paste}
       onClick={media.onClick}
       // Capture: before the terminal turns the letter into bytes. Not
       // prevented, so the browser still copies a selection or pastes.
       onKeyDownCapture={(e) => {
         if (isMacShortcut(e)) e.stopPropagation();
+        else dictation.onKeyDownCapture(e);
       }}
     >
       <Terminal
@@ -128,6 +132,11 @@ export function ClientTerminalPane({
         onActivate={onActivate}
         onContextMenu={noop}
       />
+      {dictation.label && (
+        <div className="pointer-events-none absolute bottom-3 left-1/2 max-w-[80%] -translate-x-1/2 truncate rounded-full bg-black/80 px-3 py-1 text-xs text-white">
+          {dictation.label}
+        </div>
+      )}
       {/* Portaled to the body, as the desktop terminal's, to sit above
           every pane. React still bubbles its clicks to this pane's
           `onClick`: `rowHitAt` finds no row of the terminal under them

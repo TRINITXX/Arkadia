@@ -4,8 +4,9 @@
 //! the start page (`ui/`), which checks that pc1 answers and loads
 //! `client.html` from pc1's remote server, or says pc1 is down and retries.
 //!
-//! pc1's page, and no other, reaches two commands: a native notification
-//! and the Dock badge (`notify`, opened by `capabilities/pc1.json` alone).
+//! pc1's page, and no other, reaches the app's commands: a native
+//! notification and the Dock badge (`notify`), and the Mac's dictation
+//! (`voice`), opened by `capabilities/pc1.json` alone.
 //! The app tells it whether Alexis is at the Mac (`presence`). The start
 //! page and any other page reach nothing; the plugins' commands are refused
 //! without a capability that lists them, and none does.
@@ -14,6 +15,7 @@ mod auth;
 mod menu;
 mod notify;
 mod presence;
+mod voice;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
@@ -52,6 +54,12 @@ pub fn start_url() -> Url {
 }
 
 fn main() {
+    // Started by the hidden `claude` as its prompt hook (`voice`): keep the
+    // dictation and block it, no window.
+    if let Some(dir) = voice::capture_dir_arg() {
+        voice::capture(&dir);
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -67,11 +75,17 @@ fn main() {
         )
         .manage(menu::Zoom::default())
         .manage(Gate::default())
+        .manage(voice::Voice::default())
         .menu(menu::build)
         .on_menu_event(menu::on_event)
         .invoke_handler(tauri::generate_handler![
             notify::mac_notify,
-            notify::mac_set_badge
+            notify::mac_set_badge,
+            voice::mac_voice_pane,
+            voice::mac_voice_keys,
+            voice::mac_voice_screen,
+            voice::mac_voice_take,
+            voice::mac_voice_close
         ])
         .on_window_event(|window, event| {
             // Closing the window quits, as the red button does in every app

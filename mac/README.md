@@ -17,9 +17,18 @@ Petite appli Tauri 2 pour macOS, à part de l'appli Windows (`src-tauri/`, `src/
 - Clic sur une notification : la fenêtre passe devant, la page reçoit `arkadia-mac-notification-click` (`detail.paneId`). Si l'appli était fermée, le clic l'ouvre (Touch ID) mais le volet n'est pas transmis.
 - Présence (`presence.rs`) : `arkadia-mac-state` (`detail.present`) à chaque changement, toutes les 60 s, à la fin de chaque chargement de la page de pc1 et 2 s après. Présent = fenêtre ouverte, capot ouvert (`AppleClamshellState`, lu toutes les 2 s), écran déverrouillé (`CGSSessionScreenIsLocked`, relu toutes les 2 s, et aussitôt sur `com.apple.screenIsLocked` / `screenIsUnlocked` quand Arkadia est au premier plan), Mac éveillé (NSWorkspace, mise en veille et réveil). Une session illisible compte comme verrouillée : l'iPhone continue de sonner. Appli quittée = absent (pc1 voit le lien se fermer).
 
+## Dictée avec le micro du Mac (`voice.rs`)
+
+Claude Code de pc1 n'entend que le micro de pc1. Dans l'appli, Espace maintenu sur l'invite de Claude Code d'un terminal, ou dans la saisie d'un chat, fait écouter un Claude Code caché du Mac, et le texte s'écrit dans l'invite du terminal (au curseur) ou dans le brouillon du chat de pc1. Dans Safari, rien ne change : c'est pc1 qui écoute.
+
+- Le Claude Code caché (`claude` de Homebrew ou de `~/.local/bin`) démarre à la première dictée ou à l'ouverture d'un chat, dans un PTY, dans `~/Library/Application Support/Arkadia/voice` (ses conversations restent hors des projets). Ses réglages : dictée maintenue sans envoi, et un hook `UserPromptSubmit` (l'appli elle-même, lancée avec `--voice-capture`) qui garde le texte dans un fichier et bloque l'invite : rien n'atteint le modèle.
+- La page le pilote comme pc1 pilote le sien (`useHiddenVoice`, transport `src/client/macVoice.ts`) : `mac_voice_pane`, `mac_voice_keys` (touches nommées seulement, 16 au plus par appel : espace, Entrée, flèche bas, Échap, Ctrl+E, K, U), `mac_voice_screen` (son écran, lu toutes les 50 ms tant que la dictée le regarde), `mac_voice_take`, `mac_voice_close`. Jamais d'octets, de chemin ni de commande venus de la page.
+- Micro : macOS le demande au nom d'Arkadia (`NSMicrophoneUsageDescription`, `src-tauri/Info.plist`), à la première dictée. Refusé : Réglages Système > Confidentialité et sécurité > Micro > Arkadia.
+- Dans un terminal, le premier appui sur Espace tape son espace sur pc1 ; dès la répétition de la touche, c'est une dictée : cet espace est effacé, et les répétitions ne partent jamais vers pc1.
+
 ## Ce que les pages peuvent atteindre
 
-- Deux commandes seulement, `mac_notify` et `mac_set_badge`, ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
+- Les commandes `mac_notify`, `mac_set_badge` et `mac_voice_*` (dictée), ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
 - `build.rs` déclare un manifeste applicatif : sans lui, Tauri laisserait toute page appeler les commandes de l'appli, quelle que soit son origine. Chaque commande revérifie la fenêtre et l'origine (`notify::guard`).
 - La page de départ (`ui/`, `tauri://localhost`) et toute autre page n'atteignent rien. Vérifié le 15/12/2026 avec une compilation de débogage : l'appel depuis `ui/` est refusé, celui de la page de pc1 passe.
 - La cale de `src/client/tauriShim.ts` envoie tout le reste à pc1.

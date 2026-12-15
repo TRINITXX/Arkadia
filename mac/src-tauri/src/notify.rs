@@ -29,7 +29,7 @@ pub fn is_pc1(url: &Url) -> bool {
 
 /// Refuses any caller but pc1's page in the main window. The capability
 /// already does; this holds if it is ever widened by mistake.
-fn guard(webview: &Webview) -> Result<(), String> {
+pub(crate) fn guard(webview: &Webview) -> Result<(), String> {
     let from_pc1 = webview.label() == MAIN && webview.url().is_ok_and(|url| is_pc1(&url));
     if from_pc1 {
         Ok(())
