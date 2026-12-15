@@ -12,6 +12,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { createInterface } from "node:readline";
+import { killGroup } from "./bash.ts";
 
 export interface JsonRpcError {
   code: number;
@@ -119,6 +120,7 @@ export class AcpClient {
     }
   >();
   private closed = false;
+  private groupSwept = false;
   readonly exited: Promise<void>;
 
   constructor(opts: AcpClientOptions) {
@@ -131,6 +133,9 @@ export class AcpClient {
         env: buildAcpEnv(process.env, opts.env),
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
+        // POSIX: a process group of its own, so close() reaches the whole tree
+        // (Windows has `taskkill /T`).
+        detached: process.platform !== "win32",
         windowsHide: true,
         windowsVerbatimArguments: launch.verbatim,
       });
@@ -289,8 +294,23 @@ export class AcpClient {
     });
   }
 
+  /**
+   * POSIX: SIGTERM to the child's process group, SIGKILL to what survived (its
+   * own children outlive it otherwise). Once: the group's id could be reused
+   * later. Nothing on Windows (`taskkill /T` in `close`).
+   */
+  private async sweepGroup(): Promise<void> {
+    const pid = this.child.pid;
+    if (process.platform === "win32" || !pid || this.groupSwept) return;
+    this.groupSwept = true;
+    await killGroup(pid);
+  }
+
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) {
+      await this.sweepGroup();
+      return;
+    }
     try {
       this.child.stdin.end();
     } catch {
@@ -298,9 +318,11 @@ export class AcpClient {
     }
     const grace = new Promise<void>((r) => setTimeout(r, 1_500));
     await Promise.race([this.exited, grace]);
-    if (!this.closed) {
+    if (process.platform !== "win32") {
+      await this.sweepGroup();
+    } else if (!this.closed) {
       try {
-        if (process.platform === "win32" && this.child.pid) {
+        if (this.child.pid) {
           execFileSync(
             "taskkill",
             ["/F", "/T", "/PID", String(this.child.pid)],
@@ -319,6 +341,8 @@ export class AcpClient {
           // Already exited.
         }
       }
+    }
+    if (!this.closed) {
       await Promise.race([
         this.exited,
         new Promise<void>((r) => setTimeout(r, 1_000)),

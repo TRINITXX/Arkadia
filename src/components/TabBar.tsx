@@ -19,7 +19,7 @@ import type { Tab } from "@/types";
 import type { AccountMark } from "@/lib/accounts";
 import { paneTabTitle } from "@/lib/paneTitle";
 import { AccountDot } from "./AccountDot";
-import { isMacOS } from "@/lib/platform";
+import { isMacOS, primaryShortcut } from "@/lib/platform";
 import { hostOf, isHostUnreachable } from "@/lib/hostUi";
 import { usePeerState } from "@/lib/paneTransport";
 import { HostLogo } from "./HostLogo";
@@ -124,7 +124,7 @@ export function TabBar({
           <button
             onClick={onSpawn}
             className="flex w-9 items-center justify-center text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
-            title="New tab (Ctrl+T)"
+            title={`New tab (${primaryShortcut("T")})`}
             aria-label="New tab"
           >
             +

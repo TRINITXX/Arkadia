@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { altClick, detectMacOS } from "@/lib/platform";
+import { altClick, detectMacOS, primaryShortcut } from "@/lib/platform";
 
 describe("detectMacOS", () => {
   it("is true for WKWebView on a Mac", () => {
@@ -50,5 +50,14 @@ describe("altClick", () => {
   it("is Cmd+click on macOS, where Ctrl+click is a right click", () => {
     expect(altClick({ ctrlKey: false, metaKey: true }, true)).toBe(true);
     expect(altClick({ ctrlKey: true, metaKey: false }, true)).toBe(false);
+  });
+});
+
+describe("primaryShortcut", () => {
+  it("says Cmd on the Mac, Ctrl elsewhere", () => {
+    expect(primaryShortcut("T", true)).toBe("⌘T");
+    expect(primaryShortcut("Entrée", true)).toBe("⌘ Entrée");
+    expect(primaryShortcut("T", false)).toBe("Ctrl+T");
+    expect(primaryShortcut("Entrée", false)).toBe("Ctrl+Entrée");
   });
 });

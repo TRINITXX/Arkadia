@@ -12,7 +12,7 @@ import { ChatModeToggle } from "@/components/chat/chat-mode-toggle";
 import { AccountsPanel } from "@/components/AccountsPanel";
 import { RemindersButton } from "@/components/RemindersButton";
 import { RemindersDot } from "@/components/RemindersDot";
-import { isMacOS } from "@/lib/platform";
+import { isMacOS, primaryShortcut } from "@/lib/platform";
 import { hostName } from "@/lib/hostUi";
 import { localHost, otherHost } from "@/lib/remoteTabs";
 import {
@@ -4623,7 +4623,7 @@ export function App() {
                 <div className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-zinc-500">
                   <span>no tab open</span>
                   <span className="text-xs text-zinc-600">
-                    Ctrl+T, or the + in the tab bar, to open one
+                    {primaryShortcut("T")}, or the + in the tab bar, to open one
                   </span>
                 </div>
               )}

@@ -20,6 +20,18 @@ export const isMacOS: boolean =
   typeof navigator !== "undefined" && detectMacOS(navigator);
 
 /**
+ * A shortcut's label where Cmd is its primary key on macOS and Ctrl elsewhere:
+ * « ⌘T » / « ⌘ Entrée » on the Mac, « Ctrl+T » / « Ctrl+Entrée » elsewhere.
+ * Only for shortcuts that really are Cmd there: Ctrl+B, Ctrl+Space and the
+ * composer's Ctrl+Enter stay Ctrl on the Mac and keep their plain label.
+ * A key of one character sits against the ⌘, a longer name (Entrée) after a space.
+ */
+export function primaryShortcut(key: string, mac: boolean = isMacOS): string {
+  if (!mac) return `Ctrl+${key}`;
+  return key.length > 1 ? `⌘ ${key}` : `⌘${key}`;
+}
+
+/**
  * Whether a click carries the "open another way" modifier: Cmd on macOS (where
  * Ctrl+click is a right click), Ctrl elsewhere.
  */

@@ -8,6 +8,7 @@ import {
 } from "@/lib/chat/chatSlash";
 import type { RewindMode } from "@/lib/chat/useSlashActions";
 import type { SlashMenu } from "@/lib/chat/useSlashMenu";
+import { primaryShortcut } from "@/lib/platform";
 
 const PANEL_TITLES = {
   resume: "Reprendre une conversation",
@@ -17,11 +18,13 @@ const PANEL_TITLES = {
 
 const PANEL_ICONS = { resume: History, rewind: Undo2, mcp: Plug };
 
+/** Cmd+Enter on the Mac, Ctrl+Enter elsewhere (`useSlashMenu` takes either). */
+const PRIMARY_ENTER = primaryShortcut("Entrée");
+
 const PANEL_KEYS = {
   resume: "Entrée : reprendre · Échap : fermer",
-  rewind:
-    "Entrée : revenir ici · Ctrl+Entrée : avec le code · Alt+Entrée : le code seul · Échap : fermer",
-  mcp: "Entrée : se connecter ou reconnecter · Ctrl+Entrée : couper ou rallumer · Échap : fermer",
+  rewind: `Entrée : revenir ici · ${PRIMARY_ENTER} : avec le code · Alt+Entrée : le code seul · Échap : fermer`,
+  mcp: `Entrée : se connecter ou reconnecter · ${PRIMARY_ENTER} : couper ou rallumer · Échap : fermer`,
 };
 
 /** /mcp's buttons: Enter's action on a server's row. */
@@ -32,7 +35,7 @@ const MCP_BUTTONS: Partial<Record<McpAction, string>> = {
 
 /** /rewind's other choices on the selected row, besides Enter's. */
 const REWIND_CHOICES: [RewindMode, string, string][] = [
-  ["both", "+ le code", "Revenir ici et remettre le code (Ctrl+Entrée)"],
+  ["both", "+ le code", `Revenir ici et remettre le code (${PRIMARY_ENTER})`],
   [
     "code",
     "code seul",
@@ -164,8 +167,8 @@ export function ChatSlashMenu({ menu }: { menu: SlashMenu }) {
                   className={`chat-mcp-switch${on ? " on" : ""}`}
                   title={
                     on
-                      ? "Couper ce serveur (Ctrl+Entrée)"
-                      : "Rallumer ce serveur (Ctrl+Entrée)"
+                      ? `Couper ce serveur (${PRIMARY_ENTER})`
+                      : `Rallumer ce serveur (${PRIMARY_ENTER})`
                   }
                   aria-label={on ? "Couper" : "Rallumer"}
                   onClick={(e) => {
