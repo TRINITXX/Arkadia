@@ -26,6 +26,14 @@ Choix d'Alexis (15/12, après l'essai) :
 - Projets : au premier lancement, le Mac copie la liste de pc1 avec les dossiers du Mac (`~/Projets/…`). Ensuite chaque machine garde sa liste.
 - Rappels : une seule liste, commune et visible sur les deux machines. Le Mac en crée et en gère aussi (lancer, demain, supprimer).
 - Hellos de quota et bascule automatique des comptes : pc1 seul.
+- Synchro (15/12 au soir) : 8 projets restent sur pc1 seul, non synchronisés (Achat revente, KalorApp, VL-Driver-Dispatch, Hacking, Revenus passifs, IA Locale, Remotion, Diablo-like-Brotolo).
+- Lot 7, les deux machines dans une seule barre (15/12 au soir) :
+  - Les onglets de pc1 et du Mac se mêlent dans la barre latérale, chacun avec le logo Windows ou Apple.
+  - En bas de la barre du Mac, l'interrupteur de la maquette A (`.screenshots/interrupteur-pc1-mac-a-bas-de-barre_v1.png`) sans le texte « Nouvelles sessions sur », ses deux boutons réduits aux logos Windows et Apple : il choisit où s'ouvrent les nouveaux onglets.
+  - Projets absents du Mac : logo Windows, toujours ouverts sur pc1.
+  - Le Mac affiche en direct tous les onglets ouverts sur pc1. En fermer un depuis le Mac le ferme sur pc1. Un onglet de pc1 caché sur le Mac ne reçoit que son état (badge, titre) : presque rien à calculer pour le Mac.
+  - Devant le Mac, la popup d'une session de pc1 s'affiche sur le Mac (logo Windows) et pc1 se tait.
+  - Sens inverse dans le même chantier : pc1 et l'iPhone voient les onglets du Mac (l'iPhone par pc1, donc pas quand pc1 est éteint). pc1 éteint : ses onglets restent en gris sur le Mac.
 - Chaque lot garde pc1 identique : le code propre au Mac passe par `cfg(target_os = "macos")` ou un test de plateforme côté page.
 
 Outil : `scripts/mac-check.sh` (copie l'arbre sur le Mac, `check`, `test`, `build`, `run`, `log`, `eval`, `shot`). `eval` passe par un pont de test des seules versions debug (`debug_bridge.rs`, 127.0.0.1:47690 sur le Mac) : il pilote la page Mac verrouillé, `shot` capture la fenêtre seule.
