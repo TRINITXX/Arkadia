@@ -21,6 +21,11 @@ serde_json = "1"
 # The hidden Claude Code of the dictation (`voice`): its PTY and its screen.
 portable-pty = "0.9"
 vt100 = "0.16"
+# pc1's terminal emulator, included from src-tauri (`sessions`): same
+# versions as pc1's Cargo.toml.
+termwiz = "0.23"
+unicode-width = "0.2"
+parking_lot = "0.12"
 # Claude in Chrome's storage, read from a copy (`claude_chrome`), as pc1 does.
 rusty-leveldb = "4.0.2"
 # Claude's Chrome shown in the page (`cdp`, `chrome_view`): CDP over a

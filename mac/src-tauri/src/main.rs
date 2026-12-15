@@ -8,7 +8,8 @@
 //! notification and the Dock badge (`notify`), the Mac's dictation
 //! (`voice`), Claude's own Chrome (`claude_chrome`) and its live view
 //! (`chrome_view`), opened by
-//! `capabilities/pc1.json` alone.
+//! `capabilities/pc1.json` alone. Its terminals may also run on the Mac
+//! itself (`sessions`), drawn by pc1's emulator, included from `src-tauri`.
 //! The app tells it whether Alexis is at the Mac (`presence`). The start
 //! page and any other page reach nothing; the plugins' commands are refused
 //! without a capability that lists them, and none does.
@@ -20,7 +21,18 @@ mod claude_chrome;
 mod menu;
 mod notify;
 mod presence;
+mod sessions;
 mod voice;
+
+// pc1's terminal emulator and its frames, shared with pc1 rather than copied
+// (`build-install.sh` copies them next to `mac/` in the build folder). Only
+// part of the emulator serves here.
+#[allow(dead_code)]
+#[path = "../../../src-tauri/src/render_payload.rs"]
+mod render_payload;
+#[allow(dead_code)]
+#[path = "../../../src-tauri/src/terminal_state.rs"]
+mod terminal_state;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
@@ -86,6 +98,7 @@ fn main() {
         .manage(menu::Zoom::default())
         .manage(Gate::default())
         .manage(voice::Voice::default())
+        .manage(sessions::Terms::default())
         .menu(menu::build)
         .on_menu_event(menu::on_event)
         .invoke_handler(tauri::generate_handler![
@@ -107,7 +120,15 @@ fn main() {
             chrome_view::mac_chrome_view_history,
             chrome_view::mac_chrome_view_input,
             chrome_view::mac_chrome_view_show_window,
-            chrome_view::mac_chrome_view_close
+            chrome_view::mac_chrome_view_close,
+            sessions::mac_term_spawn,
+            sessions::mac_term_input,
+            sessions::mac_term_resize,
+            sessions::mac_term_scroll,
+            sessions::mac_term_close,
+            sessions::mac_term_set_shown,
+            sessions::mac_term_list,
+            sessions::mac_term_frame
         ])
         .on_window_event(|window, event| {
             // Closing the window quits, as the red button does in every app
@@ -226,9 +247,11 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
             // The page that opened the Chrome views is gone.
             if payload.event() == PageLoadEvent::Started {
                 chrome_view::close_all();
+                sessions::page_loading();
             }
             if payload.event() == PageLoadEvent::Finished && notify::is_pc1(payload.url()) {
                 presence::page_loaded();
+                sessions::page_loaded();
             }
         })
         .on_new_window(|url, _features| {

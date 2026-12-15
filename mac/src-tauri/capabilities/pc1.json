@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "pc1",
-  "description": "pc1's client page, and nothing else, may post a notification, set the Dock badge, dictate with the Mac's microphone, start Claude's Chrome on the Mac and show it live",
+  "description": "pc1's client page, and nothing else, may post a notification, set the Dock badge, dictate with the Mac's microphone, start Claude's Chrome on the Mac and show it live, and run terminals on the Mac",
   "windows": ["main"],
   "local": false,
   "remote": {
@@ -26,6 +26,14 @@
     "allow-mac-chrome-view-history",
     "allow-mac-chrome-view-input",
     "allow-mac-chrome-view-show-window",
-    "allow-mac-chrome-view-close"
+    "allow-mac-chrome-view-close",
+    "allow-mac-term-spawn",
+    "allow-mac-term-input",
+    "allow-mac-term-resize",
+    "allow-mac-term-scroll",
+    "allow-mac-term-close",
+    "allow-mac-term-set-shown",
+    "allow-mac-term-list",
+    "allow-mac-term-frame"
   ]
 }

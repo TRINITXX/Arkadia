@@ -48,9 +48,18 @@ L'onglet « Chrome » du panneau de la page montre un onglet du Chrome de Claude
 - Un rechargement de la page de pc1 ou la fermeture de l'appli arrête toutes les vues. `_close`, un rechargement ou la fermeture arrêtent aussi une vue en cours d'ouverture, qui ne prend jamais sa place (image arrêtée, connexions fermées).
 - Essai réel, dans une fenêtre créée sans focus puis fermée (Chrome de Claude lancé sans fenêtre s'il ne tourne pas) : `cargo test real_chrome_view -- --ignored --nocapture`.
 
+## Terminaux du Mac (`sessions.rs`)
+
+Sessions locales du Mac (`docs/portage-mac.md`, lot 1 : moteur seul, sans interface). Claude Code ou un shell tournent sur le Mac, sans aller-retour par pc1.
+
+- `mac_term_spawn { dir, program, account, cols, rows }` : `program` vaut `claude` ou `shell`, toujours par un shell de connexion (`/bin/zsh -l`, puis `exec` du `claude` de Homebrew ou de `~/.local/bin`, passé en `$0`, jamais lu comme du code). `dir` : chemin absolu d'un dossier dans `~/Projets`, vérifié une fois résolu (liens suivis, `..` compris), jamais `~/Projets` lui-même. `account` : `main` (ou absent), lancé sans `CLAUDE_CONFIG_DIR` comme sur pc1, ou 8 chiffres hexadécimaux en minuscules d'un dossier existant de `~/.claude-accounts`. Toute variable héritée `CLAUDE*`, `ANTHROPIC_API_KEY` et `ANTHROPIC_AUTH_TOKEN` est retirée. Renvoie l'id `mac-<hex>`. 24 volets au plus.
+- `mac_term_input { paneId, bytes }` (64 Kio au plus par appel), `mac_term_resize`, `mac_term_scroll { paneId, delta }` (comme `scroll_terminal` de pc1 : historique, ou Page préc./suiv. sur l'écran alternatif), `mac_term_close` (SIGHUP si le programme tourne encore, jamais après sa fin ; session retirée de la liste), `mac_term_set_shown { paneIds }` (les volets que la page affiche, 64 ids au plus, inconnus ignorés : 30 trames/s pour eux, 2 pour les autres, comme sur pc1), `mac_term_list` (`id`, `dir`, `program`, `account`, `title`, `alive`, `created`, `ended`), `mac_term_frame { paneId }` (trame du moment, pour une page qui se recharge).
+- L'émulateur et les trames sont ceux de pc1 (`src-tauri/src/terminal_state.rs`, `render_payload.rs`, inclus par `#[path]`) : même JSON que `terminal-render`. Les trames vont à la seule page de pc1 dans la fenêtre principale, en événement DOM `arkadia-mac-term-render` (`detail` : la trame, `session_id` = id du volet), 30 par seconde au plus par volet affiché (`mac_term_set_shown`), 2 pour les autres, plus `arkadia-mac-term-closed` (`detail.paneId`) une fois à la fin du programme, même si un processus qu'il a laissé garde le terminal ouvert. Rien n'est calculé pendant qu'une page se charge.
+- Liste gardée dans `~/Library/Application Support/Arkadia/mac-sessions.json` (fichier temporaire puis renommage), à chaque ouverture, fin et fermeture ; 50 sessions finies au plus. Au lancement de l'appli, les sessions d'avant sont finies (leur PTY s'est fermé avec l'appli), sans relance.
+
 ## Ce que les pages peuvent atteindre
 
-- Les commandes `mac_notify`, `mac_set_badge`, `mac_voice_*` (dictée), `mac_chrome_*` et `mac_chrome_view_*` (Chrome de Claude), ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
+- Les commandes `mac_notify`, `mac_set_badge`, `mac_voice_*` (dictée), `mac_chrome_*` et `mac_chrome_view_*` (Chrome de Claude), `mac_term_*` (terminaux du Mac), ouvertes par une seule capacité (`src-tauri/capabilities/pc1.json`) : fenêtre `main`, origine `https://pc1.tailc880c9.ts.net` (`remote.urls`), `local: false`. Aucune permission de plugin, `core:` compris.
 - `build.rs` déclare un manifeste applicatif : sans lui, Tauri laisserait toute page appeler les commandes de l'appli, quelle que soit son origine. Chaque commande revérifie la fenêtre et l'origine (`notify::guard`).
 - La page de départ (`ui/`, `tauri://localhost`) et toute autre page n'atteignent rien. Vérifié le 15/12/2026 avec une compilation de débogage : l'appel depuis `ui/` est refusé, celui de la page de pc1 passe.
 - La cale de `src/client/tauriShim.ts` envoie tout le reste à pc1.
@@ -66,8 +75,11 @@ Le script vit ici (`build-install.sh`). Il copie `~/Projets/Claude Desktop/Arkad
 
 ```sh
 tar -C mac -cf - --exclude=target --exclude=gen . | ssh mac 'tar -C ~/builds/arkadia-mac/src -xf -'
+tar -C src-tauri/src -cf - render_payload.rs terminal_state.rs | ssh mac 'mkdir -p ~/builds/arkadia-mac/src-tauri/src && tar -C ~/builds/arkadia-mac/src-tauri/src -xf -'
 ssh mac '~/builds/bin/arkadia-mac-build.sh --no-sync'
 ```
+
+L'appli inclut deux fichiers de pc1 par `#[path]` (l'émulateur de terminal, `src-tauri/src/terminal_state.rs` et `render_payload.rs`) : le script les copie dans `~/builds/arkadia-mac/src-tauri/src`, où le même chemin relatif les trouve.
 
 Signature : identité auto-signée « Arkadia Local Signing », dans un trousseau à elle (`~/builds/arkadia-mac/signing`, mot de passe généré, sans rapport avec celui d'Alexis). Elle ne change pas d'une compilation à l'autre : macOS garde les autorisations de l'appli. Sans ce trousseau, le script signe ad hoc.
 

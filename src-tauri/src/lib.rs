@@ -35,6 +35,7 @@ mod pip_follow;
 mod popup;
 mod reminders;
 mod remote;
+mod render_payload;
 mod screenshots;
 mod session_preview;
 mod session_search;

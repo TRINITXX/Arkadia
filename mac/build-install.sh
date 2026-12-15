@@ -6,6 +6,9 @@
 # ~/builds/arkadia-mac/src first, so no build output lands in ~/Projets (it
 # syncs back to pc1). With --no-sync, builds what src already holds (pushed
 # there by pc1 with tar, when Syncthing has not caught up yet).
+# pc1's terminal emulator files the app includes by #[path]
+# (src-tauri/src/main.rs) are copied to ~/builds/arkadia-mac/src-tauri/src,
+# where the same relative path finds them.
 # With --open, opens the app once installed (Touch ID is asked).
 #
 # Signature: "Arkadia Local Signing", a self-signed identity in a keychain of
@@ -16,6 +19,9 @@ set -euo pipefail
 ORIGIN="$HOME/Projets/Claude Desktop/Arkadia/mac"
 WORK="$HOME/builds/arkadia-mac"
 SRC="$WORK/src"
+SHARED_FROM="$ORIGIN/../src-tauri/src"
+SHARED_TO="$WORK/src-tauri/src"
+SHARED=(render_payload.rs terminal_state.rs)
 SIGNING="$WORK/signing"
 KEYCHAIN="$SIGNING/arkadia-signing.keychain-db"
 IDENTITY="Arkadia Local Signing"
@@ -38,6 +44,10 @@ done
 mkdir -p "$SRC"
 if (( sync )); then
   rsync -a --delete --exclude target --exclude gen "$ORIGIN/" "$SRC/"
+  mkdir -p "$SHARED_TO"
+  for file in $SHARED; do
+    cp "$SHARED_FROM/$file" "$SHARED_TO/$file"
+  done
 fi
 
 cd "$SRC/src-tauri"

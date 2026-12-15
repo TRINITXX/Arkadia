@@ -251,8 +251,9 @@ fn settings_json(exe: &str, dir: &str) -> String {
 }
 
 /// Where Homebrew and Claude Code's own installer put `claude`. An app
-/// opened from the Finder has no shell PATH to search.
-fn claude_binary() -> Option<PathBuf> {
+/// opened from the Finder has no shell PATH to search. The Mac's own
+/// sessions run it too (`sessions`).
+pub(crate) fn claude_binary() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut candidates = vec![
         PathBuf::from("/opt/homebrew/bin/claude"),

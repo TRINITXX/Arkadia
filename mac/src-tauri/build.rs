@@ -24,6 +24,14 @@ fn main() {
             "mac_chrome_view_input",
             "mac_chrome_view_show_window",
             "mac_chrome_view_close",
+            "mac_term_spawn",
+            "mac_term_input",
+            "mac_term_resize",
+            "mac_term_scroll",
+            "mac_term_close",
+            "mac_term_set_shown",
+            "mac_term_list",
+            "mac_term_frame",
         ]),
     ))
     .expect("failed to run tauri-build");

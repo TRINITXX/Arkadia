@@ -227,6 +227,29 @@ impl TerminalState {
         self.cursor_visible
     }
 
+    /// What the terminal answers to the queries in `bytes`, a chunk the
+    /// program wrote, read before the chunk is applied: cursor position
+    /// (DSR 6), status (DSR 5), primary and secondary device attributes.
+    /// The parser answers none of them itself.
+    pub fn query_replies(&self, bytes: &[u8]) -> Vec<u8> {
+        let mut response = Vec::<u8>::new();
+        if contains_subseq(bytes, b"\x1b[6n") {
+            let (row, col) = self.cursor_position();
+            let s = format!("\x1b[{};{}R", row + 1, col + 1);
+            response.extend_from_slice(s.as_bytes());
+        }
+        if contains_subseq(bytes, b"\x1b[5n") {
+            response.extend_from_slice(b"\x1b[0n");
+        }
+        if contains_subseq(bytes, b"\x1b[c") || contains_subseq(bytes, b"\x1b[0c") {
+            response.extend_from_slice(b"\x1b[?1;2c");
+        }
+        if contains_subseq(bytes, b"\x1b[>c") || contains_subseq(bytes, b"\x1b[>0c") {
+            response.extend_from_slice(b"\x1b[>0;0;0c");
+        }
+        response
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -1331,6 +1354,13 @@ pub struct MessageMarker {
     pub kind: u8,
 }
 
+fn contains_subseq(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
 /// True when `fg` renders as the default/white-ish foreground — the color
 /// Claude Code uses for the bullet of assistant text. Tool/todo bullets are
 /// colored (green/orange/red…) and must not match. A true-colour bullet counts
@@ -2187,6 +2217,18 @@ pub fn encode_mouse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_the_cursor_status_and_device_queries() {
+        let mut t = TerminalState::new(5, 20);
+        t.advance_bytes(b"ab\r\ncd");
+        assert_eq!(t.query_replies(b"x\x1b[6ny"), b"\x1b[2;3R");
+        assert_eq!(
+            t.query_replies(b"\x1b[5n\x1b[c\x1b[>c"),
+            b"\x1b[0n\x1b[?1;2c\x1b[>0;0;0c"
+        );
+        assert!(t.query_replies(b"plain text").is_empty());
+    }
 
     #[test]
     fn encode_mouse_sgr_press_left() {
