@@ -37,7 +37,7 @@ Avancement (15/12 au soir) : faits et vérifiés sur le Mac : lot 1 (terminal zs
 - Rappels communs : fait le 15/12. Dossier synchronisé par Syncthing (dossier `a-arkadia-reminders`, envoi et réception des deux côtés, scan toutes les 10 s, `*.tmp` et `*.sync-conflict-*` ignorés), veilleur actif dans la version publiée du Mac (comme sur pc1, jamais en debug), `rappel.mjs` qui écrit dans le dossier du Mac. Un passage de série prend le nom `<id>_<heure due>` dans `done\` : la machine qui arrive après l'autre est refusée (« rappel déjà pris »). Reste ouvert : deux prises à moins de la latence de Syncthing (1 à 2 s, 10 s au pire) passent toutes les deux.
 - 6 reprise : Touch ID, dictée, volet Chrome, onglet iPhone, présence du Mac pour les notifications ; installation à la place de l'appli actuelle (permissions micro et notifications à redonner par Alexis).
 - 7 ouvrir les sessions de pc1 depuis le Mac.
-- Suivis : vérifier sur le Mac que le cadre des visuels n'atteint pas l'IPC (`frame_ipc_probe`, vérifié sous WebView2 seulement) ; `acpClient.ts close()` ne tue que l'enfant sur Mac ; test `linked_worktrees_share_the_main_repo_memory` en échec sur Mac (`/var` contre `/private/var`) ; touches mortes du clavier français à essayer ; `shot` échoue parfois juste après un lancement.
+- Suivis : (fait le 15/12 : le cadre des visuels n'atteint pas l'IPC sur le Mac, `frame_ipc_probe.mac.js`) ; `acpClient.ts close()` ne tue que l'enfant sur Mac ; test `linked_worktrees_share_the_main_repo_memory` en échec sur Mac (`/var` contre `/private/var`) ; touches mortes du clavier français à essayer ; `shot` échoue parfois juste après un lancement.
 
 ## Le principe
 

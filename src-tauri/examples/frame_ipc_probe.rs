@@ -13,6 +13,7 @@
 //! Wry adds every init script to subframes on Windows (`for_main_frame_only`
 //! is ignored there), so the frame may well hold Tauri's internals: this
 //! checks what it can do with them, in this Tauri and this WebView2.
+//! macOS (WKWebView): `frame_ipc_probe.mac.js`, run in the debug app.
 //!
 //! NOTE: tauri-build only embeds its Windows manifest for BINS (see
 //! `popup_probe.rs`):
