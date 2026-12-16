@@ -145,4 +145,39 @@ describe("planReattach", () => {
       expect(planReattach(snap, []).leftover).toBe(snap);
     });
   });
+
+  describe("a chat never typed in", () => {
+    /** The split tab, plus a tab holding one chat opened asleep. */
+    function withChat(chat: SnapshotPane["chat"]): SessionSnapshot {
+      const snap = split();
+      snap.tabs.push({
+        projectId: "proj",
+        tree: { kind: "leaf", pane: 0 },
+        activePane: 0,
+        panes: [{ ...pane("c", true), chat }],
+      });
+      return snap;
+    }
+
+    it("is never reopened by a restore: it would open an empty chat at launch", () => {
+      const snap = withChat({ cwd: "C:\\p", asleep: true });
+      expect(planReattach(snap, []).leftover?.tabs).toEqual([snap.tabs[0]]);
+      const alone = { savedAt: 1, tabs: [snap.tabs[1]] };
+      expect(planReattach(alone, []).leftover).toBeNull();
+    });
+
+    it("is reopened once it holds a conversation", () => {
+      const snap = withChat({ cwd: "C:\\p", asleep: true, resume: "s1" });
+      expect(planReattach(snap, []).leftover).toBe(snap);
+      const woken = withChat({ cwd: "C:\\p" });
+      expect(planReattach(woken, []).leftover).toBe(woken);
+    });
+
+    it("is reopened when it keeps a draft or continues the folder's conversation", () => {
+      const snap = withChat({ cwd: "C:\\p", asleep: true });
+      expect(planReattach(snap, [], (id) => id === "c").leftover).toBe(snap);
+      const cont = withChat({ cwd: "C:\\p", asleep: true, continue: true });
+      expect(planReattach(cont, []).leftover).toBe(cont);
+    });
+  });
 });

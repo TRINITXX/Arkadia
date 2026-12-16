@@ -225,7 +225,7 @@ import {
 import { publishedArtifact } from "@/lib/chat/chatArtifactOpen";
 import { isLiveEvent } from "@/lib/chat/chatNotify";
 import { sentUuid } from "@/lib/chat/phoneFeed";
-import { dropDraft, moveDraft } from "@/lib/chat/chatDrafts";
+import { dropDraft, getDraft, moveDraft } from "@/lib/chat/chatDrafts";
 import { chatHolds } from "@/lib/chat/chatHeld";
 import {
   attachLiveChat,
@@ -1486,7 +1486,10 @@ export function App() {
           return [] as string[];
         });
         if (cancelled) return;
-        const plan = planReattach(state.sessionSnapshot, liveIds);
+        const plan = planReattach(state.sessionSnapshot, liveIds, (id) => {
+          const draft = getDraft(id);
+          return draft.text.trim() !== "" || draft.images.length > 0;
+        });
         if (plan.tabs.length > 0) {
           const rebuilt: Tab[] = [];
           const activeByProject: Record<string, string> = {};

@@ -33,7 +33,8 @@ export interface ReattachPlan {
   tabs: ReattachedTab[];
   /** Snapshot tabs that kept nothing alive, left to the manual restore button
    *  (null when nothing is left to offer, so the button stops offering).
-   *  Never a tab opened for a command: see `namesACommand`. */
+   *  Never a tab opened for a command (`namesACommand`), nor one that only
+   *  holds a chat never used (`neverUsed`). */
   leftover: SessionSnapshot | null;
 }
 
@@ -123,11 +124,34 @@ function namesACommand(tab: SnapshotTab): boolean {
   return tab.panes.every((p) => !!p.label && !p.wasClaude);
 }
 
+/** Whether a pane id still holds a chat draft (text or images) on disk. */
+export type HoldsDraft = (paneId: string) => boolean;
+
+/**
+ * A tab whose every pane is a chat never typed in (`asleep`, no conversation
+ * to resume or continue, no draft kept): a restore would only open an empty
+ * chat by itself at launch, which Alexis does not want (17/12/2026).
+ */
+function neverUsed(tab: SnapshotTab, holdsDraft: HoldsDraft): boolean {
+  return tab.panes.every(
+    (p) =>
+      p.chat?.asleep === true &&
+      !p.chat.resume &&
+      !p.chat.continue &&
+      !holdsDraft(p.paneId),
+  );
+}
+
 /** The snapshot without the tabs a restore must not bring back (the same
  *  object when it drops none, null when it drops them all). */
-function restorable(snapshot: SessionSnapshot | null): SessionSnapshot | null {
+function restorable(
+  snapshot: SessionSnapshot | null,
+  holdsDraft: HoldsDraft,
+): SessionSnapshot | null {
   if (!snapshot) return null;
-  const tabs = snapshot.tabs.filter((tab) => !namesACommand(tab));
+  const tabs = snapshot.tabs.filter(
+    (tab) => !namesACommand(tab) && !neverUsed(tab, holdsDraft),
+  );
   if (tabs.length === snapshot.tabs.length) return snapshot;
   return tabs.length > 0 ? { savedAt: snapshot.savedAt, tabs } : null;
 }
@@ -139,9 +163,10 @@ function restorable(snapshot: SessionSnapshot | null): SessionSnapshot | null {
 export function planReattach(
   snapshot: SessionSnapshot | null,
   liveIds: readonly string[],
+  holdsDraft: HoldsDraft = () => false,
 ): ReattachPlan {
   if (!snapshot || liveIds.length === 0) {
-    return { tabs: [], leftover: restorable(snapshot) };
+    return { tabs: [], leftover: restorable(snapshot, holdsDraft) };
   }
   const live = new Set(liveIds);
   const tabs: ReattachedTab[] = [];
@@ -157,6 +182,7 @@ export function planReattach(
       orphaned.length > 0
         ? { savedAt: snapshot.savedAt, tabs: orphaned }
         : null,
+      holdsDraft,
     ),
   };
 }
