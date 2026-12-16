@@ -198,12 +198,39 @@ fn try_install() -> Result<(), String> {
 /// gets our inheritable handles, sockets included, and keeps them open.
 #[cfg(windows)]
 pub(crate) fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), String> {
+    spawn_clean_with(
+        exe,
+        args,
+        cwd,
+        windows::Win32::System::Threading::DETACHED_PROCESS,
+    )
+}
+
+/// `spawn_clean` for a console program (PowerShell): detached, it gets no
+/// console and never runs its script (measured 16/12/2026), so it gets a
+/// hidden console of its own instead.
+#[cfg(windows)]
+pub(crate) fn spawn_clean_console(exe: &Path, args: &str, cwd: &Path) -> Result<(), String> {
+    spawn_clean_with(
+        exe,
+        args,
+        cwd,
+        windows::Win32::System::Threading::CREATE_NO_WINDOW,
+    )
+}
+
+#[cfg(windows)]
+fn spawn_clean_with(
+    exe: &Path,
+    args: &str,
+    cwd: &Path,
+    console: windows::Win32::System::Threading::PROCESS_CREATION_FLAGS,
+) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
-        CreateProcessW, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, PROCESS_INFORMATION,
-        STARTUPINFOW,
+        CreateProcessW, CREATE_NEW_PROCESS_GROUP, PROCESS_INFORMATION, STARTUPINFOW,
     };
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let app = wide(exe.as_os_str());
@@ -223,7 +250,7 @@ pub(crate) fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), Stri
             None,
             None,
             false,
-            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            console | CREATE_NEW_PROCESS_GROUP,
             None,
             PCWSTR(dir.as_ptr()),
             &startup,

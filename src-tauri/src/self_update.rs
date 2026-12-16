@@ -170,15 +170,23 @@ fn start_helper(found: &Found) -> Result<(), String> {
         return Err("la nouvelle version a changé : elle reviendra une fois compilée".into());
     }
     let dir = exe.parent().ok_or("l'exécutable n'a pas de dossier")?;
-    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let powershell =
-        PathBuf::from(system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-    let args = format!(
-        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-        encode_powershell(&windows_helper_script(std::process::id(), exe))
-    );
+    let script = windows_helper_script(std::process::id(), exe);
     // No handle of ours goes with it (the phone server's socket among them).
-    crate::gate::spawn_clean(&powershell, &args, dir)
+    crate::gate::spawn_clean_console(&powershell_exe(), &powershell_args(&script), dir)
+}
+
+#[cfg(windows)]
+fn powershell_exe() -> PathBuf {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+}
+
+#[cfg(windows)]
+fn powershell_args(script: &str) -> String {
+    format!(
+        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
+        encode_powershell(script)
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -643,6 +651,32 @@ mod tests {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), script);
+    }
+
+    /// The helper's PowerShell, started as `start_helper` starts it, runs
+    /// its script: a detached one never did (16/12/2026, Arkadia quit for
+    /// the update and nothing reopened it).
+    #[cfg(windows)]
+    #[test]
+    fn the_helper_s_powershell_runs_once_started() {
+        // PowerShell runs elsewhere: a live cwd would keep the folder from going.
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("ran.txt");
+        let script = format!(
+            "Set-Content -LiteralPath '{}' 'ran'",
+            mark.display().to_string().replace('\'', "''")
+        );
+        crate::gate::spawn_clean_console(
+            &powershell_exe(),
+            &powershell_args(&script),
+            &std::env::temp_dir(),
+        )
+        .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !mark.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(mark.exists(), "the helper's PowerShell never ran");
     }
 
     /// `updates/ready/` as the builder stages it.
