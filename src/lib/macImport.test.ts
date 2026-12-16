@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  SHARED_SETTINGS,
+  copySettings,
   filterToolbarButtons,
   findArkadiaProcesses,
   isWindowsOnlyCommand,
@@ -267,6 +269,57 @@ describe("mergeStore", () => {
     const { store } = mergeStore({}, plan, {});
     expect(store.projects).toHaveLength(2);
     expect(store.workspaces).toHaveLength(1);
+  });
+});
+
+describe("copySettings", () => {
+  it("copies pc1's tastes and keeps what belongs to the Mac", () => {
+    const mac = {
+      autoRestoreSession: false,
+      backgroundId: "noir",
+      font: { family: "Maple Mono NF", size: 14 },
+      useWebGPU: false,
+      newTabHost: "mac",
+    };
+    const pc1 = {
+      autoRestoreSession: true,
+      backgroundId: "graphite",
+      font: { family: "Maple Mono NF", size: 10 },
+      useWebGPU: true,
+      newTabHost: "pc1",
+      limitState: { paused: true },
+    };
+    const { store, changed } = copySettings(mac, pc1);
+    expect(store).toEqual({
+      autoRestoreSession: true,
+      backgroundId: "graphite",
+      font: { family: "Maple Mono NF", size: 14 },
+      useWebGPU: false,
+      newTabHost: "mac",
+    });
+    expect(changed).toEqual(["autoRestoreSession", "backgroundId"]);
+  });
+
+  it("never shares what belongs to one machine", () => {
+    for (const key of [
+      "font",
+      "useWebGPU",
+      "autoSwitchOnLimit",
+      "newTabHost",
+      "sidepanelOpen",
+      "sessionSnapshot",
+      "limitState",
+      "projects",
+      "workspaces",
+      "activeProjectId",
+    ])
+      expect(SHARED_SETTINGS).not.toContain(key);
+  });
+
+  it("leaves a setting pc1 never saved", () => {
+    const { store, changed } = copySettings({ notifStyle: "compact" }, {});
+    expect(store).toEqual({ notifStyle: "compact" });
+    expect(changed).toEqual([]);
   });
 });
 

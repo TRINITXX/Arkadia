@@ -14,7 +14,10 @@
 //      src/lib/macProject.ts); only projects whose Mac folder exists;
 //   2. the accounts registry, only the accounts whose config dir
 //      (`~/.claude-accounts/<id>`) exists on the Mac, the main one always;
-//   3. prompt buttons, and the toolbar buttons that are not PowerShell's.
+//   3. prompt buttons, and the toolbar buttons that are not PowerShell's;
+//   4. Alexis's tastes (`SHARED_SETTINGS`: look, notifications, session
+//      restore at launch), pc1's value over the Mac's. What depends on the
+//      machine (font size for its screen, WebGPU, new-tab host) stays.
 // The Mac's own keys and entries stay. The Mac files are backed up first
 // (store.avant-import.json, accounts.avant-import.json; an existing backup is
 // kept: it is the state before the first import) and written whole through a
@@ -215,6 +218,43 @@ export function mergeStore(macStore, plan, imported) {
     keptProjects: plan.projects.length - newProjects.length - clashes.length,
     clashes,
   };
+}
+
+/**
+ * Store keys (src/store.ts) that are Alexis's tastes, the same on every
+ * machine. Left out on purpose: `font` (its size suits pc1's screen), `useWebGPU`
+ * (per GPU), `autoSwitchOnLimit` (account rotation runs on pc1 only), the legacy
+ * `popupEnabled` (read only when `notifStyle` is absent), and every
+ * state key (projects, tabs, open panel, quota, new-tab host).
+ */
+export const SHARED_SETTINGS = [
+  "autoRestoreSession",
+  "autoScrollReplyEnabled",
+  "backgroundId",
+  "customPalette",
+  "editorProtocol",
+  "messageFramesEnabled",
+  "navRailEnabled",
+  "notifFullscreen",
+  "notifStyle",
+  "notifWidth",
+  "paletteId",
+  "promptBarEnabled",
+  "scrollbackLines",
+  "toolDensity",
+];
+
+/** pc1's tastes copied over the Mac's store; keys pc1 lacks stay as they are. */
+export function copySettings(macStore, pc1Store) {
+  const store = { ...macStore };
+  const changed = [];
+  for (const key of SHARED_SETTINGS) {
+    if (!(key in pc1Store)) continue;
+    if (JSON.stringify(store[key]) === JSON.stringify(pc1Store[key])) continue;
+    store[key] = pc1Store[key];
+    changed.push(key);
+  }
+  return { store, changed };
 }
 
 /** The registry restricted to the accounts whose config dir exists on the Mac. */
@@ -419,6 +459,8 @@ function main() {
     promptButtons: prompts,
     toolbarButtons: toolbar.kept,
   });
+  const settings = copySettings(merged.store, store);
+  merged.store = settings.store;
   const macRegText = readRemote(host, `${ARKADIA_DIR}/accounts.json`);
   const macRegistry =
     macRegText === null
@@ -445,6 +487,9 @@ function main() {
   console.log(`  boutons de prompt : ${promptAdded} ajoutés`);
   console.log(
     `  boutons de barre : ${toolbarAdded} ajoutés (${toolbar.skipped.length} ignorés)`,
+  );
+  console.log(
+    `  réglages : ${settings.changed.length > 0 ? settings.changed.join(", ") : "déjà comme pc1"}`,
   );
   for (const s of plan.skipped)
     console.log(`  ignoré, projet « ${s.name} » : ${s.reason}`);
