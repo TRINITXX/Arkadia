@@ -3,8 +3,9 @@ import { createPortal } from "react-dom";
 import { RefreshCw } from "lucide-react";
 import { useMenuDismiss } from "@/lib/useMenuDismiss";
 import {
-  busyTitle,
-  updateClick,
+  popoverMode,
+  popoverTitle,
+  type PopoverMode,
   updateErrorText,
   updateLabel,
   updateTooltip,
@@ -26,10 +27,12 @@ const ORANGE_FILL = "bg-[#e2865f] text-[#1a0f0a] hover:bg-[#ea9772]";
 
 /**
  * The sidebar's « Mettre à jour », shown once this machine has built a newer
- * Arkadia. With no session working a click restarts at once; otherwise it
- * opens the sessions a restart would cut off, to restart now or once they
- * have finished (`useUpdateReady`). While that restart waits the button counts
- * the sessions left and its popover offers « Annuler ».
+ * Arkadia. A click never restarts by itself: it opens a confirmation (Alexis,
+ * 16/12/2026: a stray click closed Arkadia). With no session working it asks
+ * « Redémarrer maintenant » or « Annuler »; otherwise it lists the sessions a
+ * restart would cut off, to restart now or once they have finished
+ * (`useUpdateReady`). While that restart waits the button counts the
+ * sessions left and its popover offers « Annuler », which drops the wait.
  */
 export function UpdateButton({
   update,
@@ -37,14 +40,18 @@ export function UpdateButton({
   onActivateTab,
 }: UpdateButtonProps) {
   const { ready, status, busySessions, pending, error, apply, cancel } = update;
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  // Where the button was at the click, and the popover's mode then.
+  const [anchor, setAnchor] = useState<{
+    rect: DOMRect;
+    mode: PopoverMode;
+  } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setAnchor(null), []);
   const busyCount = busySessions.length;
-  // Nothing left to choose about: sessions all done and no restart waiting.
-  const choices = busyCount > 0 || pending === "whenIdle";
-  const open = ready && anchor !== null && choices;
+  const restarting = pending === "now";
+  const mode = popoverMode(pending, busyCount);
+  const open = ready && anchor !== null && anchor.mode === mode && !restarting;
   useMenuDismiss(open, popoverRef, buttonRef, close);
   // The popover sits where the button was at the click: a resized window
   // moves the button away from it.
@@ -53,22 +60,22 @@ export function UpdateButton({
     window.addEventListener("resize", close);
     return () => window.removeEventListener("resize", close);
   }, [open, close]);
+  // A mode change closes it: the last session ending must not turn
+  // « Redémarrer maintenant » into the button under the cursor.
   useEffect(() => {
-    if (!choices || !ready) setAnchor(null);
-  }, [choices, ready]);
+    setAnchor((a) =>
+      a && (restarting || !ready || a.mode !== mode) ? null : a,
+    );
+  }, [restarting, ready, mode]);
 
   if (!ready) return null;
 
   const onClick = () => {
-    if (updateClick(pending, busyCount) === "restart") {
-      apply(true);
-      return;
-    }
-    setAnchor(
-      open ? null : (buttonRef.current?.getBoundingClientRect() ?? null),
-    );
+    const rect = buttonRef.current?.getBoundingClientRect();
+    setAnchor(open || !rect ? null : { rect, mode });
   };
-  const restarting = pending === "now";
+  const busy = busyCount > 0;
+  const confirm = mode === "confirm";
   const projectName = (projectId: string) =>
     projects.find((p) => p.id === projectId)?.name ?? "";
 
@@ -105,19 +112,24 @@ export function UpdateButton({
           <div
             ref={popoverRef}
             role="dialog"
-            aria-label={busyTitle(busyCount)}
+            aria-label={popoverTitle(pending, busyCount)}
             className="fixed z-40 rounded border border-zinc-800 bg-zinc-950 p-2 shadow-xl"
             style={{
-              left: anchor.left,
-              bottom: window.innerHeight - anchor.top + 4,
-              width: Math.max(anchor.width, 280),
-              maxHeight: Math.max(120, anchor.top - 8),
+              left: anchor.rect.left,
+              bottom: window.innerHeight - anchor.rect.top + 4,
+              width: Math.max(anchor.rect.width, 280),
+              maxHeight: Math.max(120, anchor.rect.top - 8),
               overflowY: "auto",
             }}
           >
             <div className="mb-1.5 px-0.5 text-xs font-semibold text-zinc-100">
-              {busyTitle(busyCount)}
+              {popoverTitle(pending, busyCount)}
             </div>
+            {confirm && (
+              <div className="mb-1 px-0.5 text-[11px] leading-snug text-zinc-400">
+                Arkadia se ferme, puis se rouvre seul.
+              </div>
+            )}
             <div className="flex flex-col gap-1">
               {busySessions.map((session) => (
                 <button
@@ -140,7 +152,7 @@ export function UpdateButton({
               ))}
             </div>
             <div className="mt-2 flex flex-col gap-1">
-              {pending !== "whenIdle" && (
+              {busy && pending !== "whenIdle" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -158,22 +170,26 @@ export function UpdateButton({
                   apply(true);
                   close();
                 }}
-                className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-900"
+                className={
+                  !confirm
+                    ? "rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-900"
+                    : `rounded border border-[#e2865f] px-2 py-1.5 text-xs font-medium ${ORANGE_FILL}`
+                }
               >
                 Redémarrer maintenant
               </button>
-              {pending === "whenIdle" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    cancel();
-                    close();
-                  }}
-                  className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                >
-                  Annuler
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  // A waiting restart is dropped; otherwise only the
+                  // confirmation closes.
+                  if (pending === "whenIdle") cancel();
+                  close();
+                }}
+                className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                Annuler
+              </button>
             </div>
           </div>,
           document.body,

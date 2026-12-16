@@ -25,8 +25,9 @@ import type { Project, Tab, ToolbarButton } from "@/types";
  * clicks are simulated: `#ready` appears once the last is made). `?v=folded`:
  * the sidebar folded, the due reminders' dot on the toolbar's button that
  * unfolds it. The « Mettre à jour » button, its hook's result made up:
- * `?v=update` (nothing busy), `?v=update-busy` (the popover open on two busy
- * sessions), `?v=update-waiting` (a deferred restart waits, popover open),
+ * `?v=update` (nothing busy), `?v=update-confirm` (the confirmation every
+ * click opens, nothing busy), `?v=update-busy` (the popover open on two
+ * busy sessions), `?v=update-waiting` (a deferred restart waits, popover open),
  * `?v=update-error` (a refusal under the button). The sidebar folded shows
  * no bottom block, so the button has no folded form.
  */
@@ -383,6 +384,7 @@ const readyUpdate: UpdateReadyView = {
 };
 const UPDATE_VIEWS: Record<string, UpdateReadyView> = {
   update: readyUpdate,
+  "update-confirm": readyUpdate,
   "update-busy": { ...readyUpdate, busySessions: workingNow },
   "update-waiting": {
     ...readyUpdate,
@@ -395,8 +397,11 @@ const UPDATE_VIEWS: Record<string, UpdateReadyView> = {
   },
 };
 const updateView = variant ? UPDATE_VIEWS[variant] : undefined;
-/** These two open the popover, by a click on the button. */
-const opensPopover = variant === "update-busy" || variant === "update-waiting";
+/** These open the popover, by a click on the button. */
+const opensPopover =
+  variant === "update-confirm" ||
+  variant === "update-busy" ||
+  variant === "update-waiting";
 
 /** The toolbar over a folded sidebar: its first button unfolds it. */
 function FoldedPreview() {

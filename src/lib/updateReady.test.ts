@@ -4,10 +4,10 @@ import type { AgentStateValue } from "./agentState";
 import {
   applyDelay,
   busySessions,
-  busyTitle,
+  popoverMode,
+  popoverTitle,
   formatBuiltAt,
   IDLE_SETTLE_MS,
-  updateClick,
   updateErrorText,
   updateLabel,
   updateTooltip,
@@ -81,21 +81,6 @@ describe("applyDelay", () => {
   });
 });
 
-describe("updateClick", () => {
-  it("restarts at once when no session works", () => {
-    expect(updateClick(null, 0)).toBe("restart");
-  });
-
-  it("opens the choices while a session works", () => {
-    expect(updateClick(null, 2)).toBe("choose");
-  });
-
-  it("opens the choices again while a deferred restart waits", () => {
-    expect(updateClick("whenIdle", 1)).toBe("choose");
-    expect(updateClick("whenIdle", 0)).toBe("choose");
-  });
-});
-
 describe("updateLabel", () => {
   it("is the button's name until a restart is asked for", () => {
     expect(updateLabel(null, 0)).toBe("Mettre à jour");
@@ -113,11 +98,34 @@ describe("updateLabel", () => {
   });
 });
 
-describe("busyTitle", () => {
+describe("popoverMode", () => {
+  it("confirms when nothing works and nothing waits", () => {
+    expect(popoverMode(null, 0)).toBe("confirm");
+  });
+
+  it("offers the choices while a session works or a restart waits", () => {
+    expect(popoverMode(null, 2)).toBe("choose");
+    expect(popoverMode("whenIdle", 1)).toBe("choose");
+    expect(popoverMode("whenIdle", 0)).toBe("choose");
+  });
+});
+
+describe("popoverTitle", () => {
   it("agrees with the number of sessions", () => {
-    expect(busyTitle(1)).toBe("1 session travaille encore");
-    expect(busyTitle(2)).toBe("2 sessions travaillent encore");
-    expect(busyTitle(0)).toBe("Plus aucune session ne travaille");
+    expect(popoverTitle(null, 1)).toBe("1 session travaille encore");
+    expect(popoverTitle("whenIdle", 2)).toBe("2 sessions travaillent encore");
+  });
+
+  it("says the waiting restart is near once the sessions are done", () => {
+    expect(popoverTitle("whenIdle", 0)).toBe(
+      "Redémarrage dans quelques secondes",
+    );
+  });
+
+  it("asks for confirmation when nothing works", () => {
+    expect(popoverTitle(null, 0)).toBe(
+      "Redémarrer Arkadia pour la mise à jour ?",
+    );
   });
 });
 
@@ -137,10 +145,10 @@ describe("updateTooltip", () => {
   it("names the build date when known, then says what a click does", () => {
     const built = new Date(2026, 11, 16, 1, 5).toISOString();
     expect(updateTooltip(built)).toBe(
-      "Nouvelle version prête, compilée le 16/12 à 01 h 05\nLe clic ferme et rouvre Arkadia.",
+      "Nouvelle version prête, compilée le 16/12 à 01 h 05\nLe clic demande confirmation avant de redémarrer Arkadia.",
     );
     expect(updateTooltip(null)).toBe(
-      "Nouvelle version prête\nLe clic ferme et rouvre Arkadia.",
+      "Nouvelle version prête\nLe clic demande confirmation avant de redémarrer Arkadia.",
     );
   });
 });

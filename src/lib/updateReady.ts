@@ -101,17 +101,6 @@ export interface UpdateReadyView {
   cancel: () => void;
 }
 
-/** What a click on the button does: restart at once (nothing to cut off), or
- *  open the choices (sessions work, or a restart already waits for them). */
-export type UpdateClick = "restart" | "choose";
-
-export function updateClick(
-  pending: ApplyMode | null,
-  busyCount: number,
-): UpdateClick {
-  return pending === "whenIdle" || busyCount > 0 ? "choose" : "restart";
-}
-
 /** The button's text: its name, the restart under way, or the sessions the
  *  deferred restart still waits for. */
 export function updateLabel(pending: ApplyMode | null, busyCount: number) {
@@ -121,12 +110,35 @@ export function updateLabel(pending: ApplyMode | null, busyCount: number) {
   return pending ? "Redémarrage…" : "Mettre à jour";
 }
 
-/** The choices' title: « 2 sessions travaillent encore ». */
-export function busyTitle(busyCount: number): string {
-  if (busyCount === 0) return "Plus aucune session ne travaille";
-  return busyCount === 1
-    ? "1 session travaille encore"
-    : `${busyCount} sessions travaillent encore`;
+/** What the button's popover is about. A click never restarts by itself
+ *  (Alexis, 16/12/2026: a stray click must not close Arkadia): `confirm`
+ *  asks « Redémarrer maintenant » or « Annuler » with nothing at work;
+ *  `choose` lists the sessions at work, or a restart waits for them. The
+ *  popover keeps the mode it opened in: it closes when the mode changes, so
+ *  no button moves under the cursor. */
+export type PopoverMode = "confirm" | "choose";
+
+export function popoverMode(
+  pending: ApplyMode | null,
+  busyCount: number,
+): PopoverMode {
+  return pending === "whenIdle" || busyCount > 0 ? "choose" : "confirm";
+}
+
+/** The popover's title: « 2 sessions travaillent encore », the waiting
+ *  restart about to happen, or the confirmation. */
+export function popoverTitle(
+  pending: ApplyMode | null,
+  busyCount: number,
+): string {
+  if (busyCount > 0) {
+    return busyCount === 1
+      ? "1 session travaille encore"
+      : `${busyCount} sessions travaillent encore`;
+  }
+  return pending === "whenIdle"
+    ? "Redémarrage dans quelques secondes"
+    : "Redémarrer Arkadia pour la mise à jour ?";
 }
 
 /** `builtAt` (UTC, `YYYY-MM-DDTHH:MM:SSZ`) in local time: « 16/12 à 01 h 05 ».
@@ -142,7 +154,7 @@ export function formatBuiltAt(builtAt: string | null): string | null {
 /** The button's tooltip. */
 export function updateTooltip(builtAt: string | null): string {
   const built = formatBuiltAt(builtAt);
-  return `Nouvelle version prête${built ? `, compilée le ${built}` : ""}\nLe clic ferme et rouvre Arkadia.`;
+  return `Nouvelle version prête${built ? `, compilée le ${built}` : ""}\nLe clic demande confirmation avant de redémarrer Arkadia.`;
 }
 
 /** The refusal of `update_apply` (Rust's text, in English) under a French
