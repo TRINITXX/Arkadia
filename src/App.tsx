@@ -269,6 +269,7 @@ import {
   materializeTree,
   type SessionSnapshot,
 } from "@/lib/sessionSnapshot";
+import { chatTrace, traceSession } from "@/lib/sessionTrace";
 import { planReattach } from "@/lib/paneReattach";
 import { quotePathsForShell, refusedPathsNotice } from "@/lib/shellQuote";
 import {
@@ -1523,6 +1524,13 @@ export function App() {
           state.autoRestoreSession &&
           !liveIdsFailed &&
           liveIds.length === 0;
+        traceSession(
+          `load: ${state.sessionSnapshot?.tabs.length ?? 0} tab(s) saved, ` +
+            `${liveIdsFailed ? "live panes unknown" : `${liveIds.length} live pane(s)`}, ` +
+            `${plan.tabs.length} reattached, ${plan.leftover?.tabs.length ?? 0} to restore, ` +
+            `auto-restore ${autoRestorePending.current ? "on" : "off"}, ` +
+            `project shown ${state.activeProjectId ?? "none"}`,
+        );
         setLoaded(true);
       })
       .catch((e) => {
@@ -1696,6 +1704,7 @@ export function App() {
         return sessionId;
       } catch (e) {
         setError(String(e));
+        traceSession(`spawn failed in ${cwd}: ${String(e)}`);
         return null;
       }
     },
@@ -1770,7 +1779,10 @@ export function App() {
     const taken = new Set<string>();
     for (const st of snap.tabs) {
       const project = projects.find((p) => p.id === st.projectId);
-      if (!project) continue;
+      if (!project) {
+        traceSession(`restore: tab of ${st.projectId} skipped, no project`);
+        continue;
+      }
       const newIds: string[] = [];
       const chats: (PaneChat | undefined)[] = [];
       for (const p of st.panes) {
@@ -1790,6 +1802,11 @@ export function App() {
           p.cwd ?? project.path,
           init,
           p.accountId,
+        );
+        traceSession(
+          `restore: ${project.name} pane ${p.paneId} (${chatTrace(p.chat)}) ` +
+            `-> ${paneId ?? "spawn failed"} (${chatTrace(chat)}) ` +
+            `on ${p.accountId ?? "main"}`,
         );
         if (!paneId) break;
         newIds.push(paneId);
@@ -3054,6 +3071,13 @@ export function App() {
         forgetDictationPane(paneId);
         const tabId = paneToTab.current.get(paneId);
         if (!tabId) return;
+        // Every asked-for close leaves `paneToTab` first: this end came from
+        // the shell. `tabsRef` follows the commit, so a tab added this tick
+        // (a restore) has no state there yet.
+        const pane = tabsRef.current.find((t) => t.id === tabId)?.panes[paneId];
+        traceSession(
+          `pane ${paneId} closed by its shell's end (${pane ? chatTrace(pane.chat) : "not in state yet"})`,
+        );
         void closePaneRef.current(tabId, paneId);
       }),
       ...subscribeAlso<CwdPayload>("terminal-cwd", (payload) => {
@@ -3376,12 +3400,16 @@ export function App() {
       }
       const spawned = await spawnTabFor(project);
       const chats = chatResumeRef.current;
-      if (opts.chat && spawned && chats)
+      if (opts.chat && spawned && chats) {
         chats.start(
           spawned.paneId,
           { cwd: project.path, asleep: true },
           spawned.chatAccount,
         );
+        traceSession(
+          `${project.name}: new tab, pane ${spawned.paneId} opened as a chat asleep`,
+        );
+      }
     },
     [
       newTabHost,
@@ -4133,12 +4161,16 @@ export function App() {
           // Claude Code until the first letter, the pane's shell idle under
           // it for a later switch (the user's choice of 02/11/2026). The old
           // web page reads terminals only: its shell, as before.
-          if (action.chat === true)
+          if (action.chat === true) {
             startChat(
               spawned.paneId,
               { cwd: project.path, asleep: true },
               spawned.chatAccount,
             );
+            traceSession(
+              `${project.name}: tab asked by remote client ${client}, new pane ${spawned.paneId} (chat asleep)`,
+            );
+          }
           markProjectInput(project.id);
           return { tabId: spawned.tabId };
         }
