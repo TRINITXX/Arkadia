@@ -969,16 +969,6 @@ async fn session(
                             Some(Ok(())) if event == mac::NOTIFICATION_EVENT => {
                                 mac::listening(client, peer, true);
                             }
-                            // The unified Mac keeps Claude's Chrome there for
-                            // pc1: pairing may follow its presence (only the
-                            // peer seat hears it, `client::PEER_EVENTS`).
-                            Some(Ok(())) if peer && event == crate::chrome_pairing::LINK_SETUP_EVENT => {
-                                mac::chrome_listening(client, true);
-                            }
-                            // A new link: it hears where each account is wanted.
-                            Some(Ok(())) if peer && event == crate::chrome_pairing::LINK_PAIRING_EVENT => {
-                                crate::chrome_pairing::link_listening();
-                            }
                             _ => {}
                         }
                     }
@@ -987,9 +977,6 @@ async fn session(
                             r.unlisten(&event);
                             if event == mac::NOTIFICATION_EVENT {
                                 mac::listening(client, peer, false);
-                            }
-                            if peer && event == crate::chrome_pairing::LINK_SETUP_EVENT {
-                                mac::chrome_listening(client, false);
                             }
                         }
                     }

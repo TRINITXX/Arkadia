@@ -279,7 +279,7 @@ pub fn run() {
                 chrome_view::spawn(app_handle.clone());
                 // Each account's Claude in Chrome pairing, on the browser Alexis
                 // uses (`chrome_pairing`). The daily build only.
-                chrome_pairing::spawn_at_startup(app_handle.clone());
+                chrome_pairing::spawn_at_startup();
                 // The API credits' balance, read from the Console every 30 min
                 // once signed in there (`credits`).
                 credits::spawn_poller(app_handle.clone());
@@ -405,7 +405,6 @@ pub fn run() {
             chrome_profile::chrome_profiles_list,
             chrome_profile::chrome_pairing_get,
             chrome_profile::chrome_pairing_set,
-            chrome_pairing::chrome_mac_report,
             reminders::reminders_list,
             reminders::reminders_history,
             reminders::reminder_claim,
@@ -495,12 +494,6 @@ pub fn run() {
             self_update::update_apply,
             // macOS only: Claude's own Chrome (`mac_chrome`). Absent
             // elsewhere, so a call there fails as an unknown command.
-            #[cfg(target_os = "macos")]
-            mac_chrome::profiles::mac_chrome_profiles,
-            #[cfg(target_os = "macos")]
-            mac_chrome::profiles::mac_chrome_start,
-            #[cfg(target_os = "macos")]
-            mac_chrome::profiles::mac_chrome_setup,
             #[cfg(target_os = "macos")]
             mac_chrome::view::mac_chrome_view_open,
             #[cfg(target_os = "macos")]

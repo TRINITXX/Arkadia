@@ -5,7 +5,11 @@
 //! on the extension's page for its sign-in. Asked by `chrome_view_prepare`
 //! (a terminal's hook, a chat's server, through `chrome-inbox`), which
 //! answers with the profile's browser: the pane's Chrome tab is marked with
-//! it and shows it live.
+//! it and shows it live. Before answering, the account is paired with that
+//! browser (`chrome_pairing::pair_own_account`), only when the profile's
+//! browser id is known: a session of the Mac takes the Mac's Chrome, never
+//! pc1's (16/12/2026). A profile with no id yet (extension not signed in)
+//! writes no pairing; the next request pairs.
 
 use std::time::{Duration, Instant};
 
@@ -93,6 +97,19 @@ pub(crate) async fn prepare(account: &str, on_start: impl FnOnce()) -> Ready {
     };
     match plan(&uuid, list) {
         Plan::Start { dir, device } => {
+            // The Mac's sessions take the Mac's Chrome (16/12/2026): the
+            // account is paired with its profile's browser before the
+            // session's first Chrome call, when that browser's id is known
+            // (`device`): else nothing is written, and the next request
+            // pairs.
+            if let (Some(device), Some(file)) =
+                (device.clone(), crate::accounts::claude_json_of(account))
+            {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    crate::chrome_pairing::pair_own_account(&file, &device)
+                })
+                .await;
+            }
             if let Some(device) = &device {
                 if view::loaded(device).await {
                     return Ready {

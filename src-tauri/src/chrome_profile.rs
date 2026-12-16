@@ -173,7 +173,8 @@ pub(crate) fn profile_dir_for_account(account: &str) -> Option<String> {
 }
 
 /// The profile display name paired with `email` in the table, as written:
-/// the name its profile gets on the Mac (`chrome_pairing`, lot 9c).
+/// the name its profile gets on the Mac (`mac_chrome::session`, lot 9c).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn paired_name_for_email(email: &str) -> Option<String> {
     profile_name(&read_json(pairing_file()?)?, email)
 }

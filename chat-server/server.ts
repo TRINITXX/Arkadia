@@ -409,7 +409,8 @@ async function reportChromeCallRan(
  * (`needsPc1Window`), and writes the marker anew. Never waits past
  * `deadline` (the hook's budget).
  * Arkadia's answer, null when none was asked for or none came: where Claude
- * should browse, the Mac's Chrome included (`followChromeDevice`). `paired`:
+ * should browse (`followChromeDevice`): pc1's Chrome for a chat of pc1, the
+ * Mac's for a chat of the Mac (16/12/2026). `paired`:
  * the answering Arkadia keeps the accounts' pairing (its `pairing` marker),
  * the only one whose `target` means anything; an older one gets no
  * `engaged`, and its answer moves nothing.
@@ -562,8 +563,10 @@ async function sessionChrome(
 }
 
 /**
- * Moves a chat to the browser Arkadia names (`deviceId`, the Mac's or
- * pc1's), before the call that asked: its session read the account's
+ * Moves a chat to the browser Arkadia names (`deviceId`: its own machine's,
+ * pc1's for a chat of pc1, the Mac's for a chat of the Mac; the switch still
+ * serves a chat of pc1 left on the Mac's Chrome before 16/12/2026), before
+ * the call that asked: its session read the account's
  * pairing at its first Chrome call only. Left alone while its Chrome was
  * used in the last 2 min (`browserToSelect`, against the hook's start
  * `startedAt`). Never throws. `selectChromeBrowser` also rewrites the

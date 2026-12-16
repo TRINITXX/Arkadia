@@ -58,10 +58,6 @@ struct Socket {
     listening: bool,
     /// The unified app's peer link, which says it took each notification.
     peer: bool,
-    /// The peer link hears `chrome_pairing::LINK_SETUP_EVENT`: it sets
-    /// Claude's Chrome of the Mac up for pc1 (an older unified app never
-    /// does, and pairing stays off it).
-    chrome: bool,
 }
 
 /// Who, in front of the Mac, hears the PC's notifications now.
@@ -77,21 +73,6 @@ pub struct Present {
 impl Present {
     pub fn any(self) -> bool {
         self.thin || self.peer
-    }
-}
-
-/// Who, in front of the Mac, keeps Claude's Chrome there for pc1
-/// (`chrome_pairing`): the thin client page, or the unified app's peer link
-/// once it hears `chrome_pairing::LINK_SETUP_EVENT`.
-#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
-pub struct ForChrome {
-    pub thin: bool,
-    pub link: bool,
-}
-
-impl ForChrome {
-    pub fn any(self) -> bool {
-        self.thin || self.link
     }
 }
 
@@ -138,15 +119,6 @@ impl MacPresence {
         self.sockets.entry(client).or_default().peer = true;
     }
 
-    /// The peer link `client` starts or stops hearing
-    /// `chrome_pairing::LINK_SETUP_EVENT`. A thin client's socket never
-    /// counts for it.
-    pub fn chrome(&mut self, client: u64, on: bool) {
-        if let Some(socket) = self.sockets.get_mut(&client).filter(|s| s.peer) {
-            socket.chrome = on;
-        }
-    }
-
     /// In front of the Mac by one live socket's fresh report, whose page
     /// hears the notification.
     pub fn is_present(&self, now: Instant) -> bool {
@@ -165,36 +137,21 @@ impl MacPresence {
         }
         present
     }
-
-    /// `present`, for Claude in Chrome's pairing (`ForChrome`).
-    pub fn for_chrome(&self, now: Instant) -> ForChrome {
-        let mut present = ForChrome::default();
-        for socket in self.sockets.values().filter(|s| s.is_present(now)) {
-            if !socket.peer {
-                present.thin = true;
-            } else if socket.chrome {
-                present.link = true;
-            }
-        }
-        present
-    }
 }
 
 static MAC: LazyLock<Mutex<MacPresence>> = LazyLock::new(Default::default);
 
 /// Applies `change` to socket `client` (`peer`: the peer link's), and logs
-/// a new verdict. Each account's Claude in Chrome pairing follows
-/// `chrome_present` (`chrome_pairing`, lot 9). A report that only expires
-/// (`PRESENCE_TTL`) is caught at the account's next Chrome request.
+/// a new verdict.
 fn update(client: u64, peer: bool, change: impl FnOnce(&mut MacPresence, Instant)) {
     let mut mac = MAC.lock();
     let now = Instant::now();
-    let (before, chrome_before) = (mac.present(now), mac.for_chrome(now));
+    let before = mac.present(now);
     if peer {
         mac.link(client);
     }
     change(&mut mac, now);
-    let (after, chrome_after) = (mac.present(now), mac.for_chrome(now));
+    let after = mac.present(now);
     drop(mac);
     if before.any() != after.any() {
         log_line(if after.any() {
@@ -202,9 +159,6 @@ fn update(client: u64, peer: bool, change: impl FnOnce(&mut MacPresence, Instant
         } else {
             "[mac] away: today's rule rings the iPhone"
         });
-    }
-    if chrome_before.any() != chrome_after.any() {
-        crate::chrome_pairing::presence_changed();
     }
 }
 
@@ -229,19 +183,6 @@ pub fn left(client: u64) {
     update(client, false, |mac, now| {
         mac.left(client, now);
     });
-}
-
-/// The peer link `client` starts or stops hearing
-/// `chrome_pairing::LINK_SETUP_EVENT`.
-pub fn chrome_listening(client: u64, on: bool) {
-    update(client, true, |mac, _| mac.chrome(client, on));
-}
-
-/// Whether Alexis is in front of the Mac, for Claude in Chrome pairing
-/// (`chrome_pairing`): by the thin client's word, or the unified app's
-/// peer link that keeps Claude's Chrome there (`ForChrome`).
-pub fn chrome_present() -> ForChrome {
-    MAC.lock().for_chrome(Instant::now())
 }
 
 /// Where a pane's finish or question rings besides the PC.
@@ -558,50 +499,6 @@ mod tests {
         mac.listening(2, true, t);
         assert!(!mac.listening(1, false, t));
         assert!(mac.is_present(t));
-    }
-
-    #[test]
-    fn pairing_follows_the_peer_link_once_it_keeps_the_mac_s_chrome() {
-        let mut mac = MacPresence::default();
-        let t = Instant::now();
-        let (thin, link) = (1, 2);
-        mac.link(link);
-        mac.listening(link, true, t);
-        mac.report(link, true, t);
-        // An older unified app: present for notifications, not for Chrome.
-        assert!(mac.is_present(t));
-        assert_eq!(mac.for_chrome(t), ForChrome::default());
-        mac.chrome(link, true);
-        assert_eq!(
-            mac.for_chrome(t),
-            ForChrome {
-                thin: false,
-                link: true
-            }
-        );
-        // Away at the Mac: neither.
-        mac.report(link, false, t);
-        assert!(!mac.for_chrome(t).any());
-        mac.report(link, true, t);
-        // Gone stale, or closed: away.
-        assert!(!mac.for_chrome(t + PRESENCE_TTL).any());
-        mac.chrome(link, false);
-        assert!(!mac.for_chrome(t).any());
-        mac.chrome(link, true);
-        mac.left(link, t);
-        assert!(!mac.for_chrome(t).any());
-        // The thin client counts as before; its socket never takes the
-        // link's flag.
-        mac.listening(thin, true, t);
-        mac.report(thin, true, t);
-        mac.chrome(thin, true);
-        assert_eq!(
-            mac.for_chrome(t),
-            ForChrome {
-                thin: true,
-                link: false
-            }
-        );
     }
 
     const PEER: Present = Present {

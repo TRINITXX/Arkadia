@@ -1112,11 +1112,14 @@ export function App() {
             .then((shown) => {
               chromeProfiles.current.set(paneId, shown.profile);
               const chat = Boolean(tab.panes[paneId]?.chat);
-              // The Mac's Chrome (Alexis at the Mac, 15/12/2026): pc1
-              // opened no window. The chip is not set from here: a chat's
-              // server says where its session really is (`chrome_browser`),
-              // its tab with it; a terminal has no chip, its tab says « Mac »
-              // from Arkadia's answer, `macDeviceId` (lot 9d).
+              // The Mac's Chrome (15/12/2026): no pc1 window opened. Since
+              // 16/12/2026 this is a session of the Mac, on the Mac (or its
+              // relay to pc1), or a pc1 session still engaged there; on
+              // pc1 `deviceId` names pc1's browser only. The chip is not set
+              // from here: a chat's server says where its session really is
+              // (`chrome_browser`), its tab with it; a terminal has no chip,
+              // its tab says « Mac » from Arkadia's answer, `macDeviceId`
+              // (lot 9d).
               if (shown.target === "mac") {
                 if (!chat && isChromeDevice(shown.macDeviceId)) {
                   markChromeMac(paneId, shown.macDeviceId, true);

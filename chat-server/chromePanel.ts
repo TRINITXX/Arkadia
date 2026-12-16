@@ -79,12 +79,16 @@ export function inboxPaired(inbox: string, readyPid: number): boolean {
  * `chrome_view.rs`). `target` and `deviceId` came with the Mac's Chrome
  * (15/12/2026): `target` "pc1" iff Arkadia prepared the pane's window on
  * pc1, "mac" when it prepared none there. `deviceId` is the browser the
- * account wants, whatever the target: the Mac's while Alexis is at the Mac,
- * pc1's when he is away (on "mac" too, a terminal engaged there once he
- * left); a chat switches to it (`browserToSelect`). An older Arkadia leaves
- * both out. The answer also carries `macDeviceId` on "mac" (lot 9d): the
- * account's Mac browser, which marks the page's Chrome tab; never a browser
- * to switch to, it is not read here.
+ * account wants, whatever the target. Since 16/12/2026 a session of pc1
+ * takes pc1's Chrome (the answer of a pc1 Arkadia names pc1's browser, and
+ * "mac" only for a session still engaged on the Mac's Chrome, which the chat
+ * then moves back); a session of the Mac takes the Mac's (the Mac's Arkadia
+ * answers "mac" with its profile's browser). A chat switches to `deviceId`
+ * (`browserToSelect`), which serves the Mac's chats on the Mac as well. An
+ * older Arkadia leaves both out. The answer also carries `macDeviceId` on
+ * "mac" (lot 9d), from the Mac's Arkadia only: the session's browser in the
+ * Mac's Chrome, which marks the page's Chrome tab; never a browser to switch
+ * to, it is not read here.
  */
 export interface ChromeAnswer {
   profileStarted: boolean;
@@ -165,10 +169,13 @@ export function recentChromeCall(
  * The browser a chat's running session should move to before its Chrome
  * call, or null to leave it where it is. Claude Code reads the account's
  * pairing only at a session's first Chrome call (measured 15/12/2026): a
- * chat already engaged needs `selectChromeBrowser` to follow Alexis to the
- * Mac or back. Only to a connected browser that is not already the
- * session's, and only when the chat's previous Chrome call (`lastCallAt`)
- * is absent or older than `CHROME_SWITCH_IDLE_MS`.
+ * chat already engaged needs `selectChromeBrowser` to move. Since
+ * 16/12/2026 the browser Arkadia names is the machine's own (a chat of pc1
+ * wants pc1's Chrome, a chat of the Mac the Mac's), so it moves a chat only
+ * when the pairing changed under it, or back from the Mac's Chrome it was
+ * engaged in before that day. Only to a connected browser that is not
+ * already the session's, and only when the chat's previous Chrome call
+ * (`lastCallAt`) is absent or older than `CHROME_SWITCH_IDLE_MS`.
  */
 export function browserToSelect(
   wanted: string | undefined,

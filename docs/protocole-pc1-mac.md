@@ -11,14 +11,9 @@ Les deux Arkadia se joignent par un seul WebSocket, ouvert par le Mac vers pc1. 
 
 ## Mac vers pc1
 
-Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, `EVENTS`, `chat_command`, `may_act`) : `state` (cliché de pc1), `invoke` / `reply`, `listen` / `unlisten` / `event`, `action` (`newTab`, `closeTab`…). Ses `set_shown_panes` portent sur la vue `peer`, à part de la vue `client`. La présence aussi : `presence` (à chaque changement, toutes les 60 s et à chaque ouverture, `mac_presence.rs`) et l'écoute de `mac-notification` du lien comptent à côté de celles du client léger, `mac.rs` gardant un état par socket. Elle pilote aussi l'appairage de Claude in Chrome (lot 9, `chrome_pairing`), mais seulement une fois que le lien écoute `chrome-mac-setup-link` : un Mac unifié plus ancien n'y compte pas (`mac::chrome_present`, `ForChrome`).
+Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, `EVENTS`, `chat_command`, `may_act`) : `state` (cliché de pc1), `invoke` / `reply`, `listen` / `unlisten` / `event`, `action` (`newTab`, `closeTab`…). Ses `set_shown_panes` portent sur la vue `peer`, à part de la vue `client`. La présence aussi : `presence` (à chaque changement, toutes les 60 s et à chaque ouverture, `mac_presence.rs`) et l'écoute de `mac-notification` du lien comptent à côté de celles du client léger, `mac.rs` gardant un état par socket.
 
-Chrome de Claude du Mac (lot 9), à côté du client léger qui garde ses messages :
-- À l'ouverture, après `mac-notification`, le lien écoute `chrome-mac-setup-link` et `chrome-pairing-link`. Ces deux événements ne sont ouverts qu'au siège `peer` (`client::PEER_EVENTS`), jamais au client léger ni au téléphone.
-- Rapport : tant qu'Alexis est devant le Mac, une veille par socket (`peer_chrome.rs`) démarre les profils connectés sans fenêtre, les relit toutes les 60 s et envoie la liste quand elle change, par le même `invoke` que le client léger : `chrome_mac_report` `{profiles:[{accountUuid, deviceId}]}`, que pc1 accepte de la vue `peer` comme de la vue `client`. Ses ids partent de 2^48 (`peer_chrome::owns`) : la réponse de pc1 va à la veille, jamais à la page.
-- `chrome-mac-setup-link` `{email, name}` : pc1 demande le profil d'un compte, au lien seulement quand le client léger n'est pas là (un seul des deux crée un profil). Le Mac le crée ou l'ouvre (`profiles::setup`), le relit toutes les 10 s pendant 10 min et le signale dès qu'il est connecté.
-- `chrome-pairing-link` `[{accountUuid, deviceId}]` : après chaque passe sur tous les comptes, le navigateur que pc1 veut pour chacun (16 au plus). Le Mac l'écrit dans le `pairedDeviceId` de ses propres comptes de même `accountUuid`, sous le verrou de Claude Code, par un seul travailleur pour toute la vie du lien : dans l'ordre, le dernier reçu remplaçant ceux qui attendent. Le lien qui écoute cet événement déclenche une passe.
-- Rien de tout cela avant Touch ID.
+Chrome de Claude du Mac (lot 9) : plus rien ne passe par le lien depuis le 16/12/2026. Une session de pc1 prend toujours le Chrome de pc1, une session du Mac celui du Mac, que le Mac apparie lui-même (`docs/portage-mac.md`, « Lot 9 »). Les événements `chrome-mac-setup-link` et `chrome-pairing-link`, la commande `chrome_mac_report` et la veille `peer_chrome.rs` n'existent plus, et la présence du Mac ne compte plus pour Chrome.
 
 Messages propres au lien, refusés à toute autre socket (`may_send`) :
 
@@ -96,4 +91,4 @@ Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réceptio
      - Les images d'un chat du Mac ne s'affichent pas sur l'iPhone.
      - « Reprendre » (`chatOpen` avec `restart`) ne relance pas un chat du Mac terminé : il n'est que rejoué.
 
-`artifact_view::ipc_allowed` et `chrome_pairing::chrome_mac_report` acceptent la vue `peer` comme la vue `client` : les commandes relayées du siège `peer` passent.
+`artifact_view::ipc_allowed` accepte la vue `peer` comme la vue `client` : les commandes relayées du siège `peer` passent.

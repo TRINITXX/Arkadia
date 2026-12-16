@@ -13,7 +13,6 @@ pub(crate) mod client;
 pub(crate) mod mac;
 pub(crate) mod mac_presence;
 pub(crate) mod peer;
-pub(crate) mod peer_chrome;
 pub(crate) mod peer_client;
 pub(crate) mod peer_link;
 pub(crate) mod phone;
@@ -419,7 +418,9 @@ pub fn spawn(app: AppHandle, hub: Arc<RemoteHub>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{keep_to_self, publish_state, RemoteHub};
+    #[cfg(windows)]
+    use super::keep_to_self;
+    use super::{publish_state, RemoteHub};
     use axum::extract::ws::Message;
     use std::sync::Arc;
     use tokio::sync::mpsc;

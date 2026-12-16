@@ -1,9 +1,9 @@
 //! Claude's own Chrome on the Mac (lot 9c of `docs/portage-mac.md`): a
 //! Chrome apart from Alexis's, in `~/Library/Application Support/Arkadia/
 //! Chrome`, one profile per Claude account, never a window in front but for
-//! a profile's first sign-in. pc1 decides which browser each account's
-//! Claude in Chrome drives; these commands tell it what the Mac has and
-//! start what it asks for.
+//! a profile's first sign-in. A session of this Mac gets its account's
+//! profile started, or made (`session`), and the Mac pairs its own accounts
+//! with it (`chrome_pairing::pair_own_account`).
 //!
 //! Measured on 15/12/2026 (Chrome 159, macOS 27.2): started with
 //! `--no-startup-window`, Chrome opens no window and stays behind, and the
@@ -35,10 +35,6 @@ use std::time::{Duration, Instant};
 
 use rusty_leveldb::{Options, DB};
 use serde::Serialize;
-use tauri::Webview;
-
-use super::guard;
-
 /// Claude in Chrome's extension id.
 pub(crate) const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
 const DEVICE_KEY: &[u8] = b"bridgeDeviceId";
@@ -526,11 +522,11 @@ fn may_open(opened: &mut HashMap<String, Instant>, email: &str, now: Instant) ->
     true
 }
 
-// ─── Commands ───────────────────────────────────────────────────────
+// ─── Profile view ───────────────────────────────────────────────────
 
-// Declared with the peer link's watch, which pc1 builds and tests too
-// (`remote::peer_chrome`).
-pub use crate::remote::peer_chrome::{ProfileView, ProfilesView};
+// Declared with the pairing, which pc1 builds and tests too
+// (`chrome_pairing::own_devices`).
+pub use crate::chrome_pairing::ProfileView;
 
 impl ProfileView {
     fn new(dir: String, ids: Option<Ids>) -> Self {
@@ -543,12 +539,6 @@ impl ProfileView {
             unread,
         }
     }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StartView {
-    pub loaded: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -570,67 +560,6 @@ pub(crate) fn profiles(ud: &Path) -> Vec<ProfileView> {
             ProfileView::new(dir, ids)
         })
         .collect()
-}
-
-/// The profiles `mac_chrome_start` loads: signed in, as read now or last.
-/// An unread one with nothing known has no account: skipped.
-fn signed_in(profiles: Vec<ProfileView>) -> Vec<String> {
-    profiles
-        .into_iter()
-        .filter(|p| p.account_uuid.is_some())
-        .map(|p| p.dir)
-        .collect()
-}
-
-/// Whether Claude's Chrome runs, and its profiles' ids.
-// Off the main thread: it starts a child per profile.
-#[tauri::command(async)]
-pub fn mac_chrome_profiles(webview: Webview) -> Result<ProfilesView, String> {
-    guard(&webview)?;
-    read_state()
-}
-
-/// `mac_chrome_profiles` for the app itself (`remote::peer_chrome`).
-pub(crate) fn read_state() -> Result<ProfilesView, String> {
-    let ud = user_data_dir()?;
-    Ok(ProfilesView {
-        running: running(&ud),
-        profiles: profiles(&ud),
-    })
-}
-
-/// Loads every signed-in profile, windowless; the first starts Chrome if
-/// it is not running. A profile already loaded is left as it is.
-#[tauri::command(async)]
-pub fn mac_chrome_start(webview: Webview) -> Result<StartView, String> {
-    guard(&webview)?;
-    start_signed_in().map(|loaded| StartView { loaded })
-}
-
-/// `mac_chrome_start` for the app itself (the peer link's watch of Claude's
-/// Chrome, `remote::peer_chrome`): the profiles loaded.
-pub(crate) fn start_signed_in() -> Result<Vec<String>, String> {
-    let ud = user_data_dir()?;
-    let mut loaded = Vec::new();
-    for dir in signed_in(profiles(&ud)) {
-        launch(&ud, &dir, None)?;
-        loaded.push(dir);
-    }
-    Ok(loaded)
-}
-
-/// The profile of the account `email`, made if the Mac has none (named
-/// `name`). Signed in: loaded, windowless. Not yet: opened on the
-/// extension's page (a window in front), once per 30 min.
-/// Unread and unknown: neither, `opened: false`.
-#[tauri::command(async)]
-pub fn mac_chrome_setup(
-    webview: Webview,
-    email: String,
-    name: String,
-) -> Result<SetupView, String> {
-    guard(&webview)?;
-    setup(&email, &name)
 }
 
 /// The profile folder of `key` (a lowercased email) in the table
@@ -666,8 +595,11 @@ fn profile_for(
     }
 }
 
-/// `mac_chrome_setup` for the app itself: the page's command, and a
-/// session of this Mac whose account has no profile yet (`session`).
+/// The profile of the account `email`, made if the Mac has none (named
+/// `name`), for a session of this Mac whose account has no profile yet
+/// (`session`). Signed in: loaded, windowless. Not yet: opened on the
+/// extension's page (a window in front), once per 30 min. Unread and
+/// unknown: neither, `opened: false`.
 pub(crate) fn setup(email: &str, name: &str) -> Result<SetupView, String> {
     // The table and the profiles are shared with the daily app; its locks
     // hold within one process only (as `chrome_pairing`, the Lab writes none).
@@ -1100,15 +1032,21 @@ mod tests {
             ProfileView::new("Profile 2".into(), None),
             ProfileView::new("Profile 3".into(), Some(Ids::default())),
         ];
+        let seen: Vec<_> = views
+            .iter()
+            .map(|v| {
+                let ids = (v.account_uuid.as_deref(), v.device_id.as_deref());
+                (v.dir.as_str(), ids, v.unread)
+            })
+            .collect();
         assert_eq!(
-            serde_json::to_value(&views).unwrap(),
-            serde_json::json!([
-                { "dir": "Profile 1", "accountUuid": ACCOUNT, "deviceId": DEVICE, "unread": false },
-                { "dir": "Profile 2", "accountUuid": null, "deviceId": null, "unread": true },
-                { "dir": "Profile 3", "accountUuid": null, "deviceId": null, "unread": false },
-            ])
+            seen,
+            [
+                ("Profile 1", (Some(ACCOUNT), Some(DEVICE)), false),
+                ("Profile 2", (None, None), true),
+                ("Profile 3", (None, None), false),
+            ]
         );
-        assert_eq!(signed_in(views), ["Profile 1"]);
 
         assert_eq!(step_for(Some(&signed)), Step::Load);
         assert_eq!(step_for(Some(&Ids::default())), Step::SignIn);
