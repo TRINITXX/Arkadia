@@ -270,6 +270,7 @@ import {
   type SessionSnapshot,
 } from "@/lib/sessionSnapshot";
 import { chatTrace, traceSession } from "@/lib/sessionTrace";
+import { shouldOpenFirstTab } from "@/lib/firstTab";
 import { planReattach } from "@/lib/paneReattach";
 import { quotePathsForShell, refusedPathsNotice } from "@/lib/shellQuote";
 import {
@@ -3424,11 +3425,15 @@ export function App() {
   // ─── Auto-spawn first tab when activating an empty project ────
 
   // Tracks the previously-active project so we only auto-spawn on a project
-  // *switch* (or launch), never on tab-list changes for the same project. That
-  // way closing a project's last tab leaves it empty instead of re-spawning.
+  // *switch*, never on tab-list changes for the same project. That way
+  // closing a project's last tab leaves it empty instead of re-spawning.
+  // Never at launch either (`shouldOpenFirstTab`).
   const prevActiveProjectIdRef = useRef<string | null>(null);
+  const firstTabLaunchSeenRef = useRef(false);
   useEffect(() => {
     if (!loaded) return;
+    const atLaunch = !firstTabLaunchSeenRef.current;
+    firstTabLaunchSeenRef.current = true;
     if (!shownProject) {
       prevActiveProjectIdRef.current = null;
       return;
@@ -3443,11 +3448,12 @@ export function App() {
         !isTabAway(t, remote.connected, LOCAL_HOST),
     );
     if (reachable.length === 0) {
-      // Only when we just switched to (or launched into) this project — not
-      // when the user has just closed its last tab (same project → no spawn).
       if (
-        projectChanged &&
-        !autoRestoringProjectIds.current.has(shownProject.id)
+        shouldOpenFirstTab({
+          atLaunch,
+          projectChanged,
+          restoring: autoRestoringProjectIds.current.has(shownProject.id),
+        })
       )
         void openNewTab(shownProject, { chat: true, quiet: true });
     } else if (!activeTabIdByProject[shownProject.id]) {
