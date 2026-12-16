@@ -4,6 +4,12 @@
 //! (`voice`) and the panes' `BROWSER` (`artifact_inbox`) name this link
 //! instead (15/11/2026). Their modes (`--voice-capture`, a URL to forward)
 //! stay the same from one build to the next.
+//!
+//! Never on macOS: a hard link to the app's binary outside its bundle
+//! becomes the path macOS reports for the running Arkadia, and privacy
+//! checks (TCC) then fail to read its code requirements: the microphone was
+//! denied without asking (16/12/2026). The Mac swaps whole bundles, nothing
+//! moves the binary under a running helper there.
 
 use std::path::{Path, PathBuf};
 
@@ -12,8 +18,13 @@ use parking_lot::Mutex;
 /// This exe for helpers to start: its link in `%LOCALAPPDATA%\Arkadia\bin`,
 /// one per instance (the Lab's apart), else the exe itself. Release builds
 /// only: a `tauri dev` copy is no Lab and must not replace the daily link.
+/// macOS: the exe itself, always.
 pub fn helper_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    if cfg!(target_os = "macos") {
+        drop_mac_link();
+        return Some(exe);
+    }
     if cfg!(debug_assertions) {
         return Some(exe);
     }
@@ -32,6 +43,22 @@ pub fn helper_exe() -> Option<PathBuf> {
         }
         _ => Some(exe),
     }
+}
+
+/// The link an earlier Mac build made (`Application Support/Arkadia/bin`),
+/// removed once: while it exists, macOS may keep naming the app by it.
+/// Release only: a debug build shares the folder with the installed app.
+fn drop_mac_link() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        if let Some(dir) = dirs::data_local_dir().map(|d| d.join("Arkadia").join("bin")) {
+            let _ = std::fs::remove_file(dir.join("arkadia.exe"));
+            let _ = std::fs::remove_dir(&dir);
+        }
+    });
 }
 
 /// `link` as a hard link (else a copy) of `exe`: refreshed when the exe
@@ -87,6 +114,13 @@ mod tests {
         assert_eq!(stable_exe(&exe, &link), link);
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "build 2, longer");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link outside the bundle made macOS deny the microphone silently.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_names_its_own_binary() {
+        assert_eq!(helper_exe(), std::env::current_exe().ok());
     }
 
     #[test]
