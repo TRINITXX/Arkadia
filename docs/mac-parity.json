@@ -1,0 +1,170 @@
+{
+  "chat-server/acpClient.ts": {
+    "count": 3,
+    "mac": "Antigravity agent: cmd.exe/taskkill on Windows, a process group swept on macOS."
+  },
+  "chat-server/antigravity.ts": {
+    "count": 2,
+    "mac": "Self tree kill: taskkill on Windows, process group on macOS."
+  },
+  "chat-server/bash.ts": {
+    "count": 2,
+    "mac": "`!` commands: Git Bash on Windows, zsh on macOS; tree kill per platform."
+  },
+  "chat-server/platform.ts": {
+    "count": 2,
+    "mac": "Platform module: each Windows branch has its darwin twin (claude binary, data folder, open)."
+  },
+  "chat-server/reap.ts": {
+    "count": 3,
+    "mac": "Child reaping: taskkill on Windows, ps + process groups on macOS."
+  },
+  "chat-server/server.ts": {
+    "count": 1,
+    "mac": "Teardown tree kill: taskkill on Windows, process group on macOS."
+  },
+  "crates/mcp-lazy/src/job.rs": {
+    "count": 2,
+    "mac": "MCP children die with the proxy: Job Object on Windows, a keeper's process group on macOS."
+  },
+  "src-tauri/src/accounts.rs": {
+    "count": 7,
+    "mac": "Accounts: credentials file on Windows, Keychain via /usr/bin/security on macOS. Quota hellos stay pc1-only by design."
+  },
+  "src-tauri/src/antigravity.rs": {
+    "count": 1,
+    "mac": "Antigravity binary path per platform."
+  },
+  "src-tauri/src/artifact_inbox.rs": {
+    "count": 2,
+    "mac": "8.3 short paths on Windows only; macOS paths need none."
+  },
+  "src-tauri/src/artifact_snip.rs": {
+    "count": 2,
+    "mac": "Region capture of an artifact: Windows only; dropped on the Mac by Alexis (17/12/2026), its button hidden there."
+  },
+  "src-tauri/src/artifact_view.rs": {
+    "count": 1,
+    "mac": "Each account's artifact window keeps its own session: WebView data folder on Windows, WKWebView data store on macOS."
+  },
+  "src-tauri/src/chat.rs": {
+    "count": 2,
+    "mac": "CREATE_NO_WINDOW flag only: macOS opens no console."
+  },
+  "src-tauri/src/chrome_mirror.rs": {
+    "count": 19,
+    "mac": "« Chrome de pc1 »: films pc1's Chrome for the Mac. pc1-only by design (the Mac shows it)."
+  },
+  "src-tauri/src/chrome_pairing.rs": {
+    "count": 1,
+    "mac": "Pairing at startup: reconcile on Windows, pair_own_accounts on macOS."
+  },
+  "src-tauri/src/chrome_profile.rs": {
+    "count": 4,
+    "mac": "Account's Chrome profile: chrome.exe and its Local State on Windows, the Mac's Chrome app and Local State on macOS."
+  },
+  "src-tauri/src/chrome_tab_groups.rs": {
+    "count": 1,
+    "mac": "Claude's Chrome tidy before launch: chrome_view on Windows, mac_chrome/profiles.rs on macOS."
+  },
+  "src-tauri/src/chrome_view.rs": {
+    "count": 41,
+    "mac": "Real Chrome window glued to the panel on Windows; macOS shows Claude's Chrome by screencast (mac_chrome/)."
+  },
+  "src-tauri/src/credits.rs": {
+    "count": 3,
+    "mac": "Console login: own data folder and Edge agent on Windows, own data store and Safari agent on macOS."
+  },
+  "src-tauri/src/debug_bridge.rs": {
+    "count": 1,
+    "mac": "Debug-only test bridge: window numbers read on macOS only."
+  },
+  "src-tauri/src/dictation_mute.rs": {
+    "count": 8,
+    "mac": "Chrome muted during dictation: Windows audio sessions; not ported to the Mac, Alexis's choice (17/12/2026)."
+  },
+  "src-tauri/src/gate.rs": {
+    "count": 16,
+    "mac": "Phone gate: pc1-only by design (the phone server runs on pc1); on macOS install() only removes a gate left by an older build."
+  },
+  "src-tauri/src/lib.rs": {
+    "count": 4,
+    "mac": "Window reopen, run_detached (pwsh vs zsh): each has its macOS branch."
+  },
+  "src-tauri/src/local_model.rs": {
+    "count": 10,
+    "mac": "Local model server stop: taskkill/Job Object on Windows, a keeper's process group on macOS."
+  },
+  "src-tauri/src/login_path.rs": {
+    "count": 1,
+    "mac": "Login shell PATH: macOS only need (Finder starts apps without Homebrew in PATH)."
+  },
+  "src-tauri/src/mic_wake.rs": {
+    "count": 9,
+    "mac": "Bluetooth mic kept awake: not needed on the Mac (its mic was measured fast, 15/12/2026)."
+  },
+  "src-tauri/src/photos.rs": {
+    "count": 1,
+    "mac": "Recent photos picker: iCloud Photos folder on Windows; on the Mac the insert-files button opens the Finder picker instead (Alexis, 17/12/2026)."
+  },
+  "src-tauri/src/pip_follow.rs": {
+    "count": 8,
+    "mac": "Twitch picture-in-picture follows Arkadia: Windows only, not ported to the Mac, Alexis's choice (17/12/2026)."
+  },
+  "src-tauri/src/popup.rs": {
+    "count": 22,
+    "mac": "Popups: Win32 windows on Windows, popup/macos.rs on macOS (Dock badge instead of taskbar dot)."
+  },
+  "src-tauri/src/remote/access.rs": {
+    "count": 1,
+    "mac": "CREATE_NO_WINDOW flag only."
+  },
+  "src-tauri/src/remote/mac_presence.rs": {
+    "count": 2,
+    "mac": "Mac presence: real on macOS (Touch ID state); a constant on Windows."
+  },
+  "src-tauri/src/remote/mod.rs": {
+    "count": 4,
+    "mac": "Socket handle inheritance: a Windows-only problem."
+  },
+  "src-tauri/src/remote/peer.rs": {
+    "count": 7,
+    "mac": "Peer process lookup by port: Windows IP Helper; macOS branch present."
+  },
+  "src-tauri/src/remote/peer_client.rs": {
+    "count": 1,
+    "mac": "Touch ID lock: macOS only need."
+  },
+  "src-tauri/src/remote/phone.rs": {
+    "count": 2,
+    "mac": "Phone server: pc1-only by design."
+  },
+  "src-tauri/src/remote/presence.rs": {
+    "count": 1,
+    "mac": "Livebox presence of the iPhone: pc1-only by design (phone notifications ring from pc1)."
+  },
+  "src-tauri/src/self_update.rs": {
+    "count": 9,
+    "mac": "« Mettre à jour »: Windows exe swap; macOS bundle swap (mac-release.sh)."
+  },
+  "src-tauri/src/terminal.rs": {
+    "count": 3,
+    "mac": "Shell: pwsh on Windows, the user's zsh on macOS."
+  },
+  "src-tauri/src/uiwatch.rs": {
+    "count": 1,
+    "mac": "Hidden-window probe: macOS only need (WKWebView slows a hidden window)."
+  },
+  "src/components/AccountsPanel.tsx": {
+    "count": 1,
+    "mac": "« Rotation automatique » hidden on the Mac: account rotation is pc1-only by design."
+  },
+  "src/components/ArtifactPanel.tsx": {
+    "count": 1,
+    "mac": "Region capture button hidden on the Mac: capture dropped there (Alexis, 17/12/2026)."
+  },
+  "src/components/TabBar.tsx": {
+    "count": 1,
+    "mac": "Windows window buttons; the Mac has native traffic lights."
+  }
+}
