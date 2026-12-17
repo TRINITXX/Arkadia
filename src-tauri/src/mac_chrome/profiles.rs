@@ -400,6 +400,25 @@ fn chrome_args(ud: &Path, dir: &str, url: Option<&str>) -> Vec<OsString> {
     args
 }
 
+/// Empties profile `dir`'s saved tab groups, gives it the panel's zoom and
+/// marks a crashed last run clean (`chrome_tab_groups`, as pc1 does before
+/// it starts a profile of Claude's Chrome): done while the profile is not
+/// loaded, the only moment Chrome does not hold its sync store. A loaded
+/// profile refuses the child (its `LOCK` is taken, flock and Chrome's fcntl
+/// lock exclude each other on macOS: probed 17/12/2026), so a launch that
+/// only joins a running Chrome is harmless. Never fails: it is logged.
+fn tidy_profile(ud: &Path, dir: &str) {
+    match crate::chrome_tab_groups::tidy_isolated(&ud.join(dir)) {
+        Ok(t) => {
+            let done = t.summary();
+            if !done.is_empty() {
+                log(&format!("{dir} before launch: {}", done.join(", ")));
+            }
+        }
+        Err(e) => log(&format!("{dir} left as is before launch: {e}")),
+    }
+}
+
 /// Starts Chrome's binary for profile `dir`. The Chrome it may start
 /// outlives the app: its own process group, no pipe of the app's, waited
 /// for on a thread of its own so that it leaves no zombie. A Chrome not yet
@@ -411,6 +430,7 @@ pub(crate) fn launch(ud: &Path, dir: &str, url: Option<&str>) -> Result<(), Stri
     }
     let _launching = LAUNCH.lock().map_err(|e| e.to_string())?;
     let was_running = running(ud);
+    tidy_profile(ud, dir);
     let mut command = Command::new(CHROME_BIN);
     command
         .args(chrome_args(ud, dir, url))

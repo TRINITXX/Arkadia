@@ -52,6 +52,29 @@ pub(crate) struct Tidied {
     pub crash_cleared: bool,
 }
 
+impl Tidied {
+    /// What was done, as the words of the log; empty when nothing was.
+    pub(crate) fn summary(&self) -> Vec<String> {
+        let mut done = Vec::new();
+        if self.groups + self.tabs > 0 {
+            done.push(format!(
+                "{} Claude groups and {} tabs deleted",
+                self.groups, self.tabs
+            ));
+        }
+        if self.sync_turned_off {
+            done.push("tab sync turned off".to_string());
+        }
+        if self.zoom_set {
+            done.push(format!("default zoom set to {PANEL_ZOOM_PERCENT} %"));
+        }
+        if self.crash_cleared {
+            done.push("last run marked clean, no restore bubble".to_string());
+        }
+        done
+    }
+}
+
 /// The profile folder when Arkadia was started as `tidy`'s child.
 pub fn tidy_arg() -> Option<PathBuf> {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
@@ -451,6 +474,25 @@ fn text_field(buf: &[u8], field: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_names_what_was_done_and_is_empty_when_nothing_was() {
+        assert!(Tidied::default().summary().is_empty());
+        let done = Tidied {
+            groups: 2,
+            tabs: 5,
+            zoom_set: true,
+            ..Tidied::default()
+        }
+        .summary();
+        assert_eq!(
+            done,
+            [
+                "2 Claude groups and 5 tabs deleted",
+                "default zoom set to 50 %"
+            ]
+        );
+    }
 
     fn len_field(field: u64, bytes: &[u8]) -> Vec<u8> {
         let mut out = vec![u8::try_from(field << 3 | 2).unwrap()];

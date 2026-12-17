@@ -1596,25 +1596,7 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
             .and_then(|path| crate::chrome_tab_groups::tidy_isolated(&path))
         {
             Ok(t) => {
-                let mut done = Vec::new();
-                if t.groups + t.tabs > 0 {
-                    done.push(format!(
-                        "{} Claude groups and {} tabs deleted",
-                        t.groups, t.tabs
-                    ));
-                }
-                if t.sync_turned_off {
-                    done.push("tab sync turned off".to_string());
-                }
-                if t.zoom_set {
-                    done.push(format!(
-                        "default zoom set to {} %",
-                        crate::chrome_tab_groups::PANEL_ZOOM_PERCENT
-                    ));
-                }
-                if t.crash_cleared {
-                    done.push("last run marked clean, no restore bubble".to_string());
-                }
+                let done = t.summary();
                 if !done.is_empty() {
                     log(&format!("profile {dir} before launch: {}", done.join(", ")));
                 }
