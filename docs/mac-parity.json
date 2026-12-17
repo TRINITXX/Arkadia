@@ -52,8 +52,8 @@
     "mac": "CREATE_NO_WINDOW flag only: macOS opens no console."
   },
   "src-tauri/src/chrome_mirror.rs": {
-    "count": 19,
-    "mac": "« Chrome de pc1 »: films pc1's Chrome for the Mac. pc1-only by design (the Mac shows it)."
+    "count": 20,
+    "mac": "« Chrome de pc1 »: films pc1's Chrome for the Mac, pc1-only by design. someone_at_pc1 (pc1 presence for the Mac): the Mac has its own, remote/mac_presence.rs."
   },
   "src-tauri/src/chrome_pairing.rs": {
     "count": 1,
