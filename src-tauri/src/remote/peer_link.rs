@@ -30,7 +30,7 @@ use tauri::State;
 use tokio::sync::{mpsc, oneshot};
 
 use super::client::{chat_kind_allowed, frame_pane, CHAT_DOING, CHAT_READS};
-use super::RemoteHub;
+use super::{client, RemoteHub};
 use crate::popup::log_line;
 
 /// The Mac's snapshot and link state, for pc1's page: `{ connected, state }`.
@@ -562,6 +562,19 @@ pub fn check_invoke(
         Some(_) => return Err("chat command for a phone without its number".into()),
     }
     Ok((checked, None))
+}
+
+/// The Mac's call on pc1's Chrome mirror (`client::PEER_COMMANDS`, never
+/// in `COMMANDS`: pc1 never runs them on the Mac). Its args as pc1 checks
+/// them again, on a pane of pc1's to open, type into or take back; closing
+/// names any pane, the one it stops may be gone.
+fn check_mirror(cmd: &str, args: &Value, panes: &HashSet<String>) -> Result<Value, String> {
+    let checked = client::check_mirror(cmd, args)?;
+    let pane = checked["paneId"].as_str().unwrap_or_default();
+    if cmd != "chrome_mirror_close" && !panes.contains(pane) {
+        return Err(format!("{cmd}: not a pane of pc1"));
+    }
+    Ok(checked)
 }
 
 /// The project ids of a snapshot, active and grouped. Shared by both
@@ -1174,7 +1187,9 @@ impl PeerLink {
     }
 
     fn route_event(&self, session: u64, name: &str, payload: &str) -> Option<Relayed> {
-        if !EVENTS.contains(&name) {
+        // pc1's Chrome mirror: the Mac's page alone hears it.
+        let mirror = self.side == Side::Mac && client::PEER_EVENTS.contains(&name);
+        if !EVENTS.contains(&name) && !mirror {
             return None;
         }
         // Read before the lock: a chat line can weigh hundreds of KB. One
@@ -1376,7 +1391,12 @@ impl PeerLink {
                         args.remove("phone");
                     }
                 }
-                let (mut args, shown) = check_invoke(&cmd, args, &inner.panes)?;
+                let mirror = client::PEER_COMMANDS.contains(&cmd.as_str());
+                let (mut args, shown) = if self.side == Side::Mac && mirror {
+                    (check_mirror(&cmd, &args, &inner.panes)?, None)
+                } else {
+                    check_invoke(&cmd, args, &inner.panes)?
+                };
                 // The page's panes, and what the Mac is told: the phones'
                 // too, after the page's.
                 let shown = shown.map(|page| {
@@ -2215,6 +2235,83 @@ mod tests {
             link.call(call, Instant::now()),
             Err("pc1 is not connected".into())
         );
+    }
+
+    /// pc1's Chrome mirror goes one way: the Mac's page opens it on a pane
+    /// of pc1's and hears its events; pc1 never runs it on the Mac.
+    #[test]
+    fn the_chrome_mirror_is_the_mac_s_call_on_pc1_alone() {
+        let open = |pane: &str| {
+            invoke(
+                "chrome_mirror_open",
+                json!({"paneId": pane, "width": 1280, "height": 800}),
+            )
+        };
+        let text = json!({"kind": "text", "text": "a"});
+        // The Mac's page, on pc1's pane.
+        let link = PeerLink::new(Side::Mac);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        texts(&mut rx);
+        let pc1: Value = serde_json::from_str(PC1_SNAPSHOT).unwrap();
+        link.receive_state(1, &pc1, None).unwrap();
+        let now = Instant::now();
+        for call in [
+            open(PC1_PANE),
+            invoke(
+                "chrome_mirror_input",
+                json!({"paneId": PC1_PANE, "input": text}),
+            ),
+            invoke("chrome_mirror_resume", json!({"paneId": PC1_PANE})),
+            invoke("chrome_mirror_close", json!({"paneId": PC1_PANE})),
+            // Closing one already gone from pc1's snapshot.
+            invoke("chrome_mirror_close", json!({"paneId": "gone-pane"})),
+        ] {
+            assert!(link.call(call, now).is_ok());
+        }
+        for call in [
+            open(MAC_PANE),
+            open("unknown-pane"),
+            invoke(
+                "chrome_mirror_input",
+                json!({"paneId": MAC_PANE, "input": text}),
+            ),
+            invoke("chrome_mirror_resume", json!({"paneId": MAC_PANE})),
+            // Checked as pc1 checks them: no extra field.
+            invoke(
+                "chrome_mirror_open",
+                json!({"paneId": PC1_PANE, "width": 1280, "height": 800, "x": 1}),
+            ),
+        ] {
+            assert!(link.call(call, now).is_err());
+        }
+        let sent = texts(&mut rx);
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent[0]["t"], "invoke");
+        assert_eq!(sent[0]["cmd"], "chrome_mirror_open");
+        assert_eq!(
+            sent[0]["args"],
+            json!({"paneId": PC1_PANE, "width": 1280, "height": 800})
+        );
+        // Its events reach the Mac's page.
+        let frame = format!(r#"{{"paneId":"{PC1_PANE}","data":"/9j/","width":2,"height":1}}"#);
+        for name in client::PEER_EVENTS {
+            assert!(link.receive_event(1, name, &frame).is_some(), "{name}");
+        }
+
+        // pc1 never calls them on the Mac, nor hears them from it.
+        let (on_pc1, mut rx) = connected(1);
+        assert!(on_pc1.call(open(MAC_PANE), now).is_err());
+        assert!(texts(&mut rx).is_empty());
+        let mac_panes: HashSet<String> = [MAC_PANE.to_owned()].into();
+        for cmd in client::PEER_COMMANDS {
+            let args = json!({"paneId": MAC_PANE});
+            assert!(check_invoke(cmd, args, &mac_panes).is_err(), "{cmd}");
+        }
+        let frame = format!(r#"{{"paneId":"{MAC_PANE}","data":"","width":2,"height":1}}"#);
+        for name in client::PEER_EVENTS {
+            assert!(on_pc1.receive_event(1, name, &frame).is_none(), "{name}");
+        }
     }
 
     #[test]

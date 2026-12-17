@@ -15,6 +15,11 @@ Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, 
 
 Chrome de Claude du Mac (lot 9) : plus rien ne passe par le lien depuis le 16/12/2026. Une session de pc1 prend toujours le Chrome de pc1, une session du Mac celui du Mac, que le Mac apparie lui-même (`docs/portage-mac.md`, « Lot 9 »). Les événements `chrome-mac-setup-link` et `chrome-pairing-link`, la commande `chrome_mac_report` et la veille `peer_chrome.rs` n'existent plus, et la présence du Mac ne compte plus pour Chrome.
 
+Chrome de pc1 filmé sur le Mac (lot 10, `docs/portage-mac.md`) : un sens seulement, du Mac vers pc1, sur le siège pair (`Seat::Peer`), jamais le client léger ni pc1 vers le Mac.
+- Commandes (`client::PEER_COMMANDS`, par `invoke`) : `chrome_mirror_open {paneId, width, height}` (taille CSS, 100 à 4000), `chrome_mirror_close {paneId}`, `chrome_mirror_input {paneId, input}`, `chrome_mirror_resume {paneId}`. Arguments reconstruits champ par champ, tout autre champ refusé (`client::check_mirror`) : vérifiés sur le Mac avant le départ (`PeerLink::send`, `Side::Mac`), puis de nouveau sur pc1. `open`, `input` et `resume` exigent un volet de pc1 (registre du Mac ; sur pc1, son propre cliché pour `open` et `resume`). Jamais dans `peer_link::COMMANDS` : le Mac refuse ces commandes en `peerInvoke`.
+- Événements (`client::PEER_EVENTS`) : `chrome-mirror-frame {paneId, data, width, height}` (JPEG en base64, `paneId` en premier), `chrome-mirror-state {paneId, state}`, `chrome-mirror-ready`, `chrome-mirror-gone`. Écoutés par le Mac dès l'ouverture (`peer_client::OPENING_LISTENS`), refusés au client léger (`Relay::listen`), donnés à la page du Mac en `peer-event` (`route_event`, `Side::Mac` seulement).
+- Voie des images : `terminal-render` et `chrome-mirror-frame` (`FRAME_EVENTS`) passent par la petite file des trames, jamais la file non bornée des événements. Une seule tâche d'envoi par session ; la dernière image de chaque couple (événement, volet) attend, au plus une toutes les 33 ms. Le filtre des volets montrés (`PaneViewers`) ne vaut que pour les terminaux : pc1 ne filme que tant que la vue du Mac le demande.
+
 Messages propres au lien, refusés à toute autre socket (`may_send`) :
 
 | Message | Sens |

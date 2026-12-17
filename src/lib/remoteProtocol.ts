@@ -102,6 +102,95 @@ export interface PeerEventPayload {
   payload: unknown;
 }
 
+/** pc1's Chrome mirror (src-tauri `client::PEER_COMMANDS`): the Mac's own
+ *  Arkadia calls it on a pane of pc1's, by its `invoke`. Never pc1 on the
+ *  Mac, never the client page. Apart from `PeerCommand`, which goes the
+ *  other way. */
+export type ChromeMirrorCommand =
+  | "chrome_mirror_open"
+  | "chrome_mirror_close"
+  | "chrome_mirror_input"
+  | "chrome_mirror_resume";
+
+/** Its events (src-tauri `client::PEER_EVENTS`), heard by the Mac alone.
+ *  Apart from `PeerEventName`, which goes the other way. */
+export type ChromeMirrorEventName =
+  | "chrome-mirror-frame"
+  | "chrome-mirror-state"
+  | "chrome-mirror-ready"
+  | "chrome-mirror-gone";
+
+/** `chrome_mirror_open`: the view's CSS size, 100 to 4000 each. Asked
+ *  again every 10 s while the view shows. */
+export interface ChromeMirrorOpenArgs {
+  paneId: string;
+  width: number;
+  height: number;
+}
+
+/** One input event of the Mac's view, as pc1 takes it (src-tauri
+ *  `client::mirror_input`, any other field refused): `x` and `y` fractions
+ *  (0 to 1) of the picture, `modifiers` CDP's bits (0 to 15), `clickCount`
+ *  0 to 3 (0 and `button: "none"` for a bare move), `dx` and `dy` within
+ *  ±10000, `code` and `key` 32 characters at most, `text` 2000. */
+export type ChromeMirrorInput =
+  | {
+      kind: "mouse";
+      type: "move" | "down" | "up";
+      x: number;
+      y: number;
+      button: "left" | "right" | "middle" | "none";
+      clickCount: number;
+      modifiers: number;
+    }
+  | {
+      kind: "wheel";
+      x: number;
+      y: number;
+      dx: number;
+      dy: number;
+      modifiers: number;
+    }
+  | {
+      kind: "key";
+      type: "down" | "up";
+      code: string;
+      key: string;
+      modifiers: number;
+    }
+  | { kind: "text"; text: string };
+
+/** `chrome_mirror_input`. */
+export interface ChromeMirrorInputArgs {
+  paneId: string;
+  input: ChromeMirrorInput;
+}
+
+/** `chrome-mirror-frame`: one picture of the window, a JPEG in base64.
+ *  `paneId` first (the relay reads it without parsing the picture). */
+export interface ChromeMirrorFrame {
+  paneId: string;
+  data: string;
+  width: number;
+  height: number;
+}
+
+/** Where the mirror stands: filmed, paused by someone at pc1, closed, or
+ *  refused (no Chrome window, Alexis away from the Mac, pc1 locked). */
+export type ChromeMirrorState =
+  | "live"
+  | "paused-local"
+  | "closed"
+  | "no-window"
+  | "mac-absent"
+  | "locked";
+
+/** `chrome-mirror-state`. */
+export interface ChromeMirrorStatePayload {
+  paneId: string;
+  state: ChromeMirrorState;
+}
+
 export type FileSource = "photos" | "downloads";
 
 /** One file of `files` (src-tauri `photos::FileEntry`). */

@@ -161,6 +161,46 @@ pub const EVENTS: &[&str] = &[
 const FRAME_EVENT: &str = "terminal-render";
 const CHAT_EVENT: &str = "chat-event";
 
+/// pc1's Chrome mirror (`chrome_mirror`, `docs/portage-mac.md` « Lot 10 »):
+/// pc1 films the Chrome window of one of its panes for the Mac's app, which
+/// types and clicks into it. Open to the peer seat alone (the Mac's own
+/// Arkadia), never the thin client page nor a phone (no `invoke` at all,
+/// `server::may_send`). Args checked and rebuilt by `check_mirror`.
+pub const PEER_COMMANDS: &[&str] = &[
+    "chrome_mirror_open",
+    "chrome_mirror_close",
+    "chrome_mirror_input",
+    "chrome_mirror_resume",
+];
+
+/// The mirror's events, heard by the peer seat alone. Its pictures go by
+/// the frame lane (`FRAME_EVENTS`), the latest of each pane only.
+pub const PEER_EVENTS: &[&str] = &[
+    MIRROR_FRAME_EVENT,
+    MIRROR_STATE_EVENT,
+    MIRROR_READY_EVENT,
+    MIRROR_GONE_EVENT,
+];
+
+pub(super) const MIRROR_FRAME_EVENT: &str = "chrome-mirror-frame";
+pub(super) const MIRROR_STATE_EVENT: &str = "chrome-mirror-state";
+pub(super) const MIRROR_READY_EVENT: &str = "chrome-mirror-ready";
+pub(super) const MIRROR_GONE_EVENT: &str = "chrome-mirror-gone";
+
+/// Events that carry a picture of one pane: a client gets the latest of each
+/// pane, paced by its small frame queue, never the unbounded event queue
+/// (a slow link would pile up megabytes of stale pictures).
+const FRAME_EVENTS: &[&str] = &[FRAME_EVENT, MIRROR_FRAME_EVENT];
+
+/// The mirror's limits, as the Mac's view may ask them: its CSS size, an
+/// id of pc1's (a UUID), one input event.
+const MIRROR_PANE_MAX: usize = 128;
+const MIRROR_SIZE: std::ops::RangeInclusive<u64> = 100..=4000;
+const MIRROR_WHEEL_MAX: f64 = 10_000.0;
+const MIRROR_KEY_MAX: usize = 32;
+const MIRROR_TEXT_MAX: usize = 2000;
+const MIRROR_MODIFIERS_MAX: u64 = 15;
+
 /// Floor between two frames of one pane sent to a client, as for the phone.
 const FRAME_GAP: Duration = Duration::from_millis(33);
 
@@ -215,13 +255,34 @@ const CHAT_SHARED: &[&str] = &["mcp_status", "refresh_branch"];
 
 /// Whether a client may run `cmd` with `args`, and the args it runs with.
 /// `snapshot` is the brain's latest one (`remote_publish_state`), `client`
-/// the socket's id in the hub.
+/// the socket's id in the hub, `seat` the session's (`PEER_COMMANDS` need
+/// the peer's).
 pub fn check_invoke(
     cmd: &str,
     args: &Value,
     snapshot: Option<&str>,
     client: u64,
+    seat: Seat,
 ) -> Result<Value, String> {
+    if PEER_COMMANDS.contains(&cmd) {
+        if seat != Seat::Peer {
+            return Err(format!("{cmd} is open to the Mac's app only"));
+        }
+        let checked = check_mirror(cmd, args)?;
+        // What starts or takes the mirror back is for a pane of pc1's
+        // window; input and close only reach the mirror already running.
+        if matches!(cmd, "chrome_mirror_open" | "chrome_mirror_resume") {
+            let pane = checked["paneId"].as_str().unwrap_or_default();
+            let own = snapshot
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .map(|s| super::peer_link::snapshot_ids(&s).0)
+                .unwrap_or_default();
+            if !own.contains(pane) {
+                return Err(format!("{cmd}: not a pane of pc1"));
+            }
+        }
+        return Ok(checked);
+    }
     if !COMMANDS.contains(&cmd) {
         return Err(format!("{cmd} is not open to a client"));
     }
@@ -244,6 +305,153 @@ pub fn check_invoke(
         }
         _ => Ok(args.clone()),
     }
+}
+
+/// A Chrome mirror command's args (`PEER_COMMANDS`), rebuilt from the listed
+/// fields only, each within its bounds; any other field is refused. Checked
+/// on the Mac before it leaves (`peer_link`) and again on pc1.
+pub(super) fn check_mirror(cmd: &str, args: &Value) -> Result<Value, String> {
+    let keys: &[&str] = match cmd {
+        "chrome_mirror_open" => &["paneId", "width", "height"],
+        "chrome_mirror_input" => &["paneId", "input"],
+        "chrome_mirror_close" | "chrome_mirror_resume" => &["paneId"],
+        _ => return Err(format!("{cmd} is not a Chrome mirror command")),
+    };
+    only_keys(args, keys).map_err(|e| format!("{cmd}: {e}"))?;
+    let pane = args["paneId"]
+        .as_str()
+        .filter(|p| mirror_pane_id(p))
+        .ok_or_else(|| format!("{cmd}: not a pane id"))?;
+    let mut checked = serde_json::json!({ "paneId": pane });
+    match cmd {
+        "chrome_mirror_open" => {
+            for side in ["width", "height"] {
+                let size = args[side]
+                    .as_u64()
+                    .filter(|n| MIRROR_SIZE.contains(n))
+                    .ok_or_else(|| format!("{cmd}: {side} out of bounds"))?;
+                checked[side] = Value::from(size);
+            }
+        }
+        "chrome_mirror_input" => {
+            checked["input"] = mirror_input(&args["input"]).map_err(|e| format!("{cmd}: {e}"))?;
+        }
+        _ => {}
+    }
+    Ok(checked)
+}
+
+/// An id of pc1's (a UUID): a few letters, digits, dashes, underscores.
+fn mirror_pane_id(id: &str) -> bool {
+    (1..=MIRROR_PANE_MAX).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether `value` is an object with no field outside `keys`.
+fn only_keys(value: &Value, keys: &[&str]) -> Result<(), String> {
+    let fields = value.as_object().ok_or("arguments are not an object")?;
+    match fields.keys().find(|k| !keys.contains(&k.as_str())) {
+        Some(extra) => Err(format!("unexpected field {extra}")),
+        None => Ok(()),
+    }
+}
+
+/// One input event of the Mac's view, rebuilt: `mouse` (`type` move, down or
+/// up, `x` and `y` fractions of the picture, `button` with `none` for a bare
+/// move, `clickCount` 0 for one, as `macChromeView.ts` sends them),
+/// `wheel` (`x`, `y`, `dx`, `dy`), `key` (`type` down or up, `code`, `key`),
+/// `text`; `modifiers` CDP's bits (0 to 15) on all but `text`.
+fn mirror_input(input: &Value) -> Result<Value, String> {
+    let kind = input["kind"].as_str().unwrap_or_default();
+    let keys: &[&str] = match kind {
+        "mouse" => &[
+            "kind",
+            "type",
+            "x",
+            "y",
+            "button",
+            "clickCount",
+            "modifiers",
+        ],
+        "wheel" => &["kind", "x", "y", "dx", "dy", "modifiers"],
+        "key" => &["kind", "type", "code", "key", "modifiers"],
+        "text" => &["kind", "text"],
+        _ => return Err(format!("input {kind:?} is not open")),
+    };
+    only_keys(input, keys).map_err(|e| format!("input {kind}: {e}"))?;
+    let bad = |field: &str| format!("input {kind}: bad {field}");
+    let mut out = serde_json::Map::new();
+    out.insert("kind".into(), Value::from(kind));
+    let real = |field: &str, min: f64, max: f64| {
+        input[field]
+            .as_f64()
+            .filter(|v| v.is_finite() && (min..=max).contains(v))
+            // As written: a whole number stays one.
+            .map(|_| input[field].clone())
+            .ok_or_else(|| bad(field))
+    };
+    let one_of = |field: &str, allowed: &[&str]| {
+        input[field]
+            .as_str()
+            .filter(|v| allowed.contains(v))
+            .map(Value::from)
+            .ok_or_else(|| bad(field))
+    };
+    let short = |field: &str, max: usize| {
+        input[field]
+            .as_str()
+            .filter(|v| v.chars().count() <= max)
+            .map(Value::from)
+            .ok_or_else(|| bad(field))
+    };
+    let whole = |field: &str, min: u64, max: u64| {
+        input[field]
+            .as_u64()
+            .filter(|v| (min..=max).contains(v))
+            .map(Value::from)
+            .ok_or_else(|| bad(field))
+    };
+    match kind {
+        "mouse" => {
+            out.insert("type".into(), one_of("type", &["move", "down", "up"])?);
+            out.insert("x".into(), real("x", 0.0, 1.0)?);
+            out.insert("y".into(), real("y", 0.0, 1.0)?);
+            out.insert(
+                "button".into(),
+                one_of("button", &["left", "right", "middle", "none"])?,
+            );
+            out.insert("clickCount".into(), whole("clickCount", 0, 3)?);
+        }
+        "wheel" => {
+            out.insert("x".into(), real("x", 0.0, 1.0)?);
+            out.insert("y".into(), real("y", 0.0, 1.0)?);
+            out.insert(
+                "dx".into(),
+                real("dx", -MIRROR_WHEEL_MAX, MIRROR_WHEEL_MAX)?,
+            );
+            out.insert(
+                "dy".into(),
+                real("dy", -MIRROR_WHEEL_MAX, MIRROR_WHEEL_MAX)?,
+            );
+        }
+        "key" => {
+            out.insert("type".into(), one_of("type", &["down", "up"])?);
+            out.insert("code".into(), short("code", MIRROR_KEY_MAX)?);
+            out.insert("key".into(), short("key", MIRROR_KEY_MAX)?);
+        }
+        _ => {
+            out.insert("text".into(), short("text", MIRROR_TEXT_MAX)?);
+        }
+    }
+    if kind != "text" {
+        out.insert(
+            "modifiers".into(),
+            whole("modifiers", 0, MIRROR_MODIFIERS_MAX)?,
+        );
+    }
+    Ok(Value::Object(out))
 }
 
 /// Whether `path` is exactly `<root>/<folder>/<name>.jsonl`, as the sessions
@@ -381,6 +589,12 @@ pub fn event_allowed(name: &str) -> bool {
     EVENTS.contains(&name)
 }
 
+/// Whether a session on `seat` may hear `name`: the listed events, and the
+/// Chrome mirror's on the peer seat alone.
+fn may_listen(seat: Seat, name: &str) -> bool {
+    event_allowed(name) || (seat == Seat::Peer && PEER_EVENTS.contains(&name))
+}
+
 /// Whether a `chat-event` payload (the chat server's line, as a JSON string)
 /// goes to a client. A line addressed to someone (`to`: a phone's replay, its
 /// own reads, or a `client:<n>` line for another socket) never does; an
@@ -414,12 +628,40 @@ pub(super) fn frame_pane(payload: &str) -> Option<String> {
         .map(|h| h.session_id)
 }
 
-/// The latest frame of each pane a client shows, sent at most once per
-/// `FRAME_GAP` per pane. A frame that arrives meanwhile replaces the waiting
-/// one: on a slow link the client skips pictures, never falls behind.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorHead {
+    pane_id: String,
+}
+
+/// The pane of a `chrome-mirror-frame` payload. pc1 writes `paneId` first:
+/// a picture (a JPEG in base64) is not read whole for it.
+fn mirror_pane(payload: &str) -> Option<String> {
+    if let Some(rest) = payload.strip_prefix(r#"{"paneId":""#) {
+        if let Some(id) = rest.split('"').next().filter(|id| !id.contains('\\')) {
+            return Some(id.to_string());
+        }
+    }
+    serde_json::from_str::<MirrorHead>(payload)
+        .ok()
+        .map(|h| h.pane_id)
+}
+
+/// The pane of a picture event (`FRAME_EVENTS`).
+fn picture_pane(name: &str, payload: &str) -> Option<String> {
+    if name == FRAME_EVENT {
+        frame_pane(payload)
+    } else {
+        mirror_pane(payload)
+    }
+}
+
+/// The latest picture of each event and pane a client gets, sent at most
+/// once per `FRAME_GAP` for each. One that arrives meanwhile replaces the
+/// waiting one: on a slow link the client skips pictures, never falls behind.
 #[derive(Default)]
 pub struct FrameCoalescer {
-    panes: HashMap<String, Slot>,
+    panes: HashMap<(&'static str, String), Slot>,
 }
 
 #[derive(Default)]
@@ -429,27 +671,33 @@ struct Slot {
 }
 
 impl FrameCoalescer {
-    pub fn push(&mut self, pane: String, frame: Arc<str>) {
-        self.panes.entry(pane).or_default().pending = Some(frame);
+    pub fn push(&mut self, name: &'static str, pane: String, frame: Arc<str>) {
+        self.panes.entry((name, pane)).or_default().pending = Some(frame);
     }
 
-    /// The frames due at `now` of the panes still `shown`, and when the next
-    /// waiting one falls due.
+    /// Drops what waits of event `name`: the client no longer hears it.
+    pub fn forget(&mut self, name: &str) {
+        self.panes.retain(|(n, _), _| *n != name);
+    }
+
+    /// The pictures due at `now`, with their event's name, of the panes
+    /// still `shown` (by event name and pane), and when the next waiting
+    /// one falls due.
     pub fn take_due(
         &mut self,
         now: Instant,
-        shown: impl Fn(&str) -> bool,
-    ) -> (Vec<Arc<str>>, Option<Instant>) {
-        self.panes.retain(|pane, _| shown(pane));
+        shown: impl Fn(&str, &str) -> bool,
+    ) -> (Vec<(&'static str, Arc<str>)>, Option<Instant>) {
+        self.panes.retain(|(name, pane), _| shown(name, pane));
         let mut due = Vec::new();
         let mut next: Option<Instant> = None;
-        for slot in self.panes.values_mut() {
+        for ((name, _), slot) in self.panes.iter_mut() {
             let Some(frame) = slot.pending.take() else {
                 continue;
             };
             let ready_at = slot.sent_at.map_or(now, |t| t + FRAME_GAP);
             if ready_at <= now {
-                due.push(frame);
+                due.push((*name, frame));
                 slot.sent_at = Some(now);
             } else {
                 slot.pending = Some(frame);
@@ -571,7 +819,7 @@ pub(super) fn invoke(
     } else {
         args
     };
-    match check_invoke(&cmd, &args, snapshot.as_deref(), client) {
+    match check_invoke(&cmd, &args, snapshot.as_deref(), client, seat) {
         Ok(args) => run_as(app, seat, session, REPLY, id, cmd, args, out),
         Err(e) => {
             let _ = out.blocking_send(Message::Text(refusal_text(REPLY, id, e).into()));
@@ -633,7 +881,7 @@ pub(super) fn run_as(
     );
 }
 
-/// The frames waiting for one client, and the wake of its sender.
+/// The pictures waiting for one client, and the wake of its sender.
 #[derive(Default)]
 struct Frames {
     pending: Mutex<FrameCoalescer>,
@@ -778,7 +1026,9 @@ pub(super) struct Relay {
     /// The session's small frame queue, whose back-pressure paces frames.
     frames_out: mpsc::Sender<Message>,
     listening: HashMap<String, EventId>,
-    frames: Option<tokio::task::JoinHandle<()>>,
+    /// The picture lane (`FRAME_EVENTS`), one sender for them all, while
+    /// any of them is heard.
+    frames: Option<(Arc<Frames>, tokio::task::JoinHandle<()>)>,
 }
 
 impl Relay {
@@ -828,14 +1078,16 @@ impl Relay {
     }
 
     pub fn listen(&mut self, event: &str) -> Result<(), String> {
-        if !event_allowed(event) {
+        if !may_listen(self.seat, event) {
             return Err(format!("{event} is not open to a client"));
         }
         if self.listening.contains_key(event) {
             return Ok(());
         }
-        let id = if event == FRAME_EVENT {
-            self.listen_frames()
+        // A picture never goes by the unbounded queue: a slow link would
+        // pile up megabytes of stale ones.
+        let id = if let Some(name) = FRAME_EVENTS.iter().find(|n| **n == event) {
+            self.listen_frames(name)
         } else {
             let out = self.events.clone();
             let name = event.to_string();
@@ -851,38 +1103,57 @@ impl Relay {
         Ok(())
     }
 
-    /// Frames of the panes the client webview shows only, coalesced per pane.
-    /// The listener runs on the render thread: it only files the frame.
-    fn listen_frames(&mut self) -> EventId {
+    /// Pictures of event `name` by the picture lane, coalesced per pane: a
+    /// terminal's only while the client webview shows its pane, the
+    /// mirror's always (pc1 films only while the Mac's view asks). The
+    /// listener runs on the emitting thread: it only files the picture.
+    fn listen_frames(&mut self, name: &'static str) -> EventId {
         let label = self.seat.label();
-        let frames = Arc::new(Frames::default());
+        let filed = self.frame_lane();
         let app = self.app.clone();
-        let filed = frames.clone();
-        let id = self.app.listen_any(FRAME_EVENT, move |e| {
+        self.app.listen_any(name, move |e| {
             let payload = e.payload();
-            let Some(pane) = frame_pane(payload) else {
+            let Some(pane) = picture_pane(name, payload) else {
                 return;
             };
-            if !app.state::<PaneViewers>().shows(label, &pane) {
+            if name == FRAME_EVENT && !app.state::<PaneViewers>().shows(label, &pane) {
                 return;
             }
-            filed.pending.lock().push(pane, payload.into());
+            filed.pending.lock().push(name, pane, payload.into());
             filed.wake.notify_one();
-        });
-        let app = self.app.clone();
-        let out = self.frames_out.clone();
-        self.frames = Some(tokio::spawn(send_frames(app, label, frames, out)));
-        id
+        })
+    }
+
+    /// The picture lane, its sender started on first use.
+    fn frame_lane(&mut self) -> Arc<Frames> {
+        if let Some((frames, _)) = &self.frames {
+            return frames.clone();
+        }
+        let frames = Arc::new(Frames::default());
+        let task = tokio::spawn(send_frames(
+            self.app.clone(),
+            self.seat.label(),
+            frames.clone(),
+            self.frames_out.clone(),
+        ));
+        self.frames = Some((frames.clone(), task));
+        frames
     }
 
     pub fn unlisten(&mut self, event: &str) {
         if let Some(id) = self.listening.remove(event) {
             self.app.unlisten(id);
         }
-        if event == FRAME_EVENT {
-            if let Some(task) = self.frames.take() {
-                task.abort();
+        if !FRAME_EVENTS.contains(&event) {
+            return;
+        }
+        let heard = FRAME_EVENTS.iter().any(|n| self.listening.contains_key(*n));
+        if heard {
+            if let Some((frames, _)) = &self.frames {
+                frames.pending.lock().forget(event);
             }
+        } else if let Some((_, task)) = self.frames.take() {
+            task.abort();
         }
     }
 }
@@ -892,7 +1163,7 @@ impl Drop for Relay {
         for (_, id) in self.listening.drain() {
             self.app.unlisten(id);
         }
-        if let Some(task) = self.frames.take() {
+        if let Some((_, task)) = self.frames.take() {
             task.abort();
         }
         // Replaced meanwhile: the panes shown are the newer session's.
@@ -903,8 +1174,8 @@ impl Drop for Relay {
     }
 }
 
-/// Sends the due frames, waiting on the queue when the link is slow: the
-/// frames that arrive meanwhile only replace the waiting ones.
+/// Sends the due pictures, waiting on the queue when the link is slow: the
+/// ones that arrive meanwhile only replace the waiting ones.
 async fn send_frames(
     app: AppHandle,
     label: &'static str,
@@ -917,10 +1188,12 @@ async fn send_frames(
             frames
                 .pending
                 .lock()
-                .take_due(Instant::now(), |pane| viewers.shows(label, pane))
+                .take_due(Instant::now(), |name, pane| {
+                    name != FRAME_EVENT || viewers.shows(label, pane)
+                })
         };
-        for frame in due {
-            if out.send(event_message(FRAME_EVENT, &frame)).await.is_err() {
+        for (name, frame) in due {
+            if out.send(event_message(name, &frame)).await.is_err() {
                 return;
             }
         }
@@ -955,11 +1228,17 @@ mod tests {
     #[test]
     fn runs_only_the_listed_commands() {
         let args = json!({"sessionId": "a"});
-        assert_eq!(check_invoke("send_input", &args, None, 1), Ok(args));
-        assert!(check_invoke("read_image_bytes", &json!({}), None, 1).is_ok());
+        assert_eq!(
+            check_invoke("send_input", &args, None, 1, Seat::Client),
+            Ok(args)
+        );
+        assert!(check_invoke("read_image_bytes", &json!({}), None, 1, Seat::Client).is_ok());
         // The « Comptes » menu of the Mac page: its credits and local model.
         for cmd in ["credits_refresh", "local_model_state", "local_model_stop"] {
-            assert!(check_invoke(cmd, &json!({}), None, 1).is_ok(), "{cmd}");
+            assert!(
+                check_invoke(cmd, &json!({}), None, 1, Seat::Client).is_ok(),
+                "{cmd}"
+            );
         }
         for refused in [
             "spawn_terminal",
@@ -984,7 +1263,7 @@ mod tests {
             "release_session_index",
         ] {
             assert!(
-                check_invoke(refused, &json!({}), None, 1).is_err(),
+                check_invoke(refused, &json!({}), None, 1, Seat::Client).is_err(),
                 "{refused}"
             );
         }
@@ -1011,6 +1290,7 @@ mod tests {
             &json!({ "accountId": "stale", "command": command }),
             snapshot,
             7,
+            Seat::Client,
         )
     }
 
@@ -1164,7 +1444,8 @@ mod tests {
 
     #[test]
     fn a_reminder_claim_never_launches() {
-        let claim = |args: Value| check_invoke("reminder_claim", &args, None, 1).is_ok();
+        let claim =
+            |args: Value| check_invoke("reminder_claim", &args, None, 1, Seat::Client).is_ok();
         assert!(claim(json!({"id": "r", "outcome": "dismissed"})));
         assert!(claim(json!({"id": "r", "outcome": "stopped"})));
         assert!(!claim(json!({"id": "r", "outcome": "launched"})));
@@ -1175,13 +1456,13 @@ mod tests {
     fn a_reminder_is_edited_but_never_launched_piecewise() {
         for cmd in ["reminder_set_at", "reminder_set_repeat", "reminder_requeue"] {
             assert!(
-                check_invoke(cmd, &json!({"id": "r"}), None, 1).is_ok(),
+                check_invoke(cmd, &json!({"id": "r"}), None, 1, Seat::Client).is_ok(),
                 "{cmd}"
             );
         }
         for cmd in ["reminder_unclaim", "reminder_note_pane"] {
             assert!(
-                check_invoke(cmd, &json!({"doneId": "r"}), None, 1).is_err(),
+                check_invoke(cmd, &json!({"doneId": "r"}), None, 1, Seat::Client).is_err(),
                 "{cmd}"
             );
         }
@@ -1223,15 +1504,129 @@ mod tests {
             assert!(!ok(&refused), "{refused}");
         }
         // Through the whitelist, on the real projects folder.
-        let preview =
-            |path: &str| check_invoke("session_preview", &json!({ "path": path }), None, 1);
+        let preview = |path: &str| {
+            check_invoke(
+                "session_preview",
+                &json!({ "path": path }),
+                None,
+                1,
+                Seat::Client,
+            )
+        };
         let real = crate::sessions::projects_root()
             .unwrap()
             .join("C--a")
             .join("0f1e.jsonl");
         assert!(preview(&real.to_string_lossy()).is_ok());
         assert!(preview(&format!("{root}{s}..{s}x")).is_err());
-        assert!(check_invoke("session_preview", &json!({}), None, 1).is_err());
+        assert!(check_invoke("session_preview", &json!({}), None, 1, Seat::Client).is_err());
+    }
+
+    /// pc1's Chrome mirror: the Mac's app only, a pane of pc1 to start it,
+    /// every field within its bounds, nothing else.
+    #[test]
+    fn the_chrome_mirror_is_the_peer_seat_s_alone_within_bounds() {
+        const PANE: &str = "term-1";
+        let peer = |cmd: &str, args: Value| check_invoke(cmd, &args, Some(SNAPSHOT), 1, Seat::Peer);
+        let open = json!({"paneId": PANE, "width": 1280, "height": 800});
+        assert_eq!(peer("chrome_mirror_open", open.clone()), Ok(open.clone()));
+        for cmd in PEER_COMMANDS {
+            let args = match *cmd {
+                "chrome_mirror_open" => open.clone(),
+                "chrome_mirror_input" => {
+                    json!({"paneId": PANE, "input": {"kind": "text", "text": "a"}})
+                }
+                _ => json!({"paneId": PANE}),
+            };
+            assert!(peer(cmd, args.clone()).is_ok(), "{cmd}");
+            // Never the thin client page.
+            let thin = check_invoke(cmd, &args, Some(SNAPSHOT), 1, Seat::Client);
+            assert!(thin.is_err(), "{cmd} on the client seat");
+        }
+        // Started or taken back on a pane of pc1 only.
+        let elsewhere = json!({"paneId": "mac-pane", "width": 1280, "height": 800});
+        assert!(peer("chrome_mirror_open", elsewhere).is_err());
+        assert!(peer("chrome_mirror_resume", json!({"paneId": "mac-pane"})).is_err());
+        assert!(check_invoke("chrome_mirror_open", &open, None, 1, Seat::Peer).is_err());
+        assert!(peer("chrome_mirror_close", json!({"paneId": "gone-pane"})).is_ok());
+        for refused in [
+            json!({"paneId": PANE, "width": 99, "height": 800}),
+            json!({"paneId": PANE, "width": 1280, "height": 4001}),
+            json!({"paneId": PANE, "width": 1280.5, "height": 800}),
+            json!({"paneId": PANE, "width": "1280", "height": 800}),
+            json!({"paneId": PANE, "width": 1280}),
+            json!({"paneId": PANE, "width": 1280, "height": 800, "x": 0}),
+            json!({"paneId": "a b", "width": 1280, "height": 800}),
+            json!({"paneId": "x".repeat(129), "width": 1280, "height": 800}),
+            json!({"paneId": "", "width": 1280, "height": 800}),
+            json!(null),
+        ] {
+            assert!(
+                check_mirror("chrome_mirror_open", &refused).is_err(),
+                "{refused}"
+            );
+        }
+        assert!(check_mirror(
+            "chrome_mirror_open",
+            &json!({"paneId": "x".repeat(128), "width": 100, "height": 4000})
+        )
+        .is_ok());
+
+        let input = |input: Value| {
+            check_mirror(
+                "chrome_mirror_input",
+                &json!({"paneId": PANE, "input": input}),
+            )
+        };
+        let accepted = [
+            json!({"kind": "mouse", "type": "down", "x": 0.0, "y": 1.0, "button": "left", "clickCount": 1, "modifiers": 0}),
+            json!({"kind": "mouse", "type": "move", "x": 0.5, "y": 0.25, "button": "middle", "clickCount": 3, "modifiers": 15}),
+            // A bare move, as the Mac's Chrome view sends it.
+            json!({"kind": "mouse", "type": "move", "x": 1, "y": 0, "button": "none", "clickCount": 0, "modifiers": 0}),
+            json!({"kind": "wheel", "x": 0.5, "y": 0.5, "dx": -10000, "dy": 120.5, "modifiers": 0}),
+            json!({"kind": "key", "type": "up", "code": "KeyA", "key": "a", "modifiers": 2}),
+            json!({"kind": "key", "type": "down", "code": "", "key": "é", "modifiers": 0}),
+            json!({"kind": "text", "text": "é".repeat(2000)}),
+        ];
+        for ok in accepted {
+            assert_eq!(input(ok.clone()), Ok(json!({"paneId": PANE, "input": ok})));
+        }
+        let mouse = json!({"kind": "mouse", "type": "down", "x": 0.5, "y": 0.5, "button": "left", "clickCount": 1, "modifiers": 0});
+        let with = |field: &str, v: Value| {
+            let mut m = mouse.clone();
+            m[field] = v;
+            m
+        };
+        let refused = [
+            with("type", json!("drag")),
+            with("x", json!(1.01)),
+            with("y", json!(-0.1)),
+            with("x", json!("0.5")),
+            with("button", json!("back")),
+            with("button", json!(null)),
+            with("clickCount", json!(4)),
+            with("modifiers", json!(16)),
+            with("modifiers", json!(-1)),
+            with("extra", json!(1)),
+            json!({"kind": "mouse", "type": "down", "x": 0.5, "y": 0.5, "button": "left", "modifiers": 0}),
+            json!({"kind": "wheel", "x": 0.5, "y": 0.5, "dx": 10000.5, "dy": 0, "modifiers": 0}),
+            json!({"kind": "wheel", "x": 0.5, "y": 0.5, "dx": 0, "dy": -20000, "modifiers": 0}),
+            json!({"kind": "key", "type": "press", "code": "KeyA", "key": "a", "modifiers": 0}),
+            json!({"kind": "key", "type": "down", "code": "K".repeat(33), "key": "a", "modifiers": 0}),
+            json!({"kind": "key", "type": "down", "code": "KeyA", "key": "a".repeat(33), "modifiers": 0}),
+            json!({"kind": "text", "text": "a".repeat(2001)}),
+            json!({"kind": "text", "text": "a", "modifiers": 0}),
+            json!({"kind": "text", "text": 5}),
+            json!({"kind": "find", "text": "a", "backwards": false}),
+            json!({"text": "a"}),
+            json!("a"),
+        ];
+        for bad in refused {
+            assert!(input(bad.clone()).is_err(), "{bad}");
+        }
+        // Never a command outside the list.
+        assert!(check_mirror("chrome_view_show", &json!({"paneId": PANE})).is_err());
+        assert!(check_invoke("chrome_view_show", &json!({}), None, 1, Seat::Peer).is_err());
     }
 
     #[test]
@@ -1276,31 +1671,107 @@ mod tests {
         );
 
         let mut c = FrameCoalescer::default();
-        let shown = |pane: &str| pane == "a";
+        let shown = |_: &str, pane: &str| pane == "a";
         let t0 = Instant::now();
-        c.push("a".into(), frame("a1"));
-        c.push("a".into(), frame("a2"));
-        c.push("hidden".into(), frame("h1"));
+        c.push(FRAME_EVENT, "a".into(), frame("a1"));
+        c.push(FRAME_EVENT, "a".into(), frame("a2"));
+        c.push(FRAME_EVENT, "hidden".into(), frame("h1"));
         let (due, next) = c.take_due(t0, shown);
         assert_eq!(
             due,
-            vec![frame("a2")],
+            vec![(FRAME_EVENT, frame("a2"))],
             "latest frame only, shown panes only"
         );
         assert_eq!(next, None);
 
         // Within the gap: held, then sent once it has passed.
-        c.push("a".into(), frame("a3"));
+        c.push(FRAME_EVENT, "a".into(), frame("a3"));
         let (due, next) = c.take_due(t0 + Duration::from_millis(10), shown);
         assert!(due.is_empty());
         assert_eq!(next, Some(t0 + FRAME_GAP));
         let (due, _) = c.take_due(t0 + FRAME_GAP, shown);
-        assert_eq!(due, vec![frame("a3")]);
+        assert_eq!(due, vec![(FRAME_EVENT, frame("a3"))]);
 
         // A pane no longer shown drops its waiting frame.
-        c.push("a".into(), frame("a4"));
-        let (due, next) = c.take_due(t0 + FRAME_GAP * 3, |_| false);
+        c.push(FRAME_EVENT, "a".into(), frame("a4"));
+        let (due, next) = c.take_due(t0 + FRAME_GAP * 3, |_, _| false);
         assert!(due.is_empty() && next.is_none());
+    }
+
+    /// A terminal's frame and the mirror's picture of the same pane each
+    /// keep their latest, and an event no longer heard drops what waits.
+    #[test]
+    fn pictures_are_coalesced_by_event_and_pane() {
+        let frame = |s: &str| -> Arc<str> { s.into() };
+        assert_eq!(
+            mirror_pane(r#"{"paneId":"p-1","data":"/9j/","width":2,"height":1}"#).as_deref(),
+            Some("p-1")
+        );
+        assert_eq!(
+            mirror_pane(r#"{"width":2,"paneId":"p-2","data":""}"#).as_deref(),
+            Some("p-2")
+        );
+        assert_eq!(mirror_pane(r#"{"data":""}"#), None);
+        assert_eq!(
+            picture_pane(MIRROR_FRAME_EVENT, r#"{"paneId":"p","data":""}"#).as_deref(),
+            Some("p")
+        );
+        assert_eq!(
+            picture_pane(FRAME_EVENT, r#"{"session_id":"t","cols":1}"#).as_deref(),
+            Some("t")
+        );
+
+        let mut c = FrameCoalescer::default();
+        let all = |_: &str, _: &str| true;
+        let t0 = Instant::now();
+        c.push(FRAME_EVENT, "p".into(), frame("t1"));
+        c.push(MIRROR_FRAME_EVENT, "p".into(), frame("m1"));
+        c.push(MIRROR_FRAME_EVENT, "p".into(), frame("m2"));
+        c.push(MIRROR_FRAME_EVENT, "q".into(), frame("q1"));
+        let (mut due, _) = c.take_due(t0, all);
+        due.sort();
+        let mut expected = vec![
+            (FRAME_EVENT, frame("t1")),
+            (MIRROR_FRAME_EVENT, frame("m2")),
+            (MIRROR_FRAME_EVENT, frame("q1")),
+        ];
+        expected.sort();
+        assert_eq!(due, expected);
+
+        // The mirror's pictures pass the terminal's pane filter (the lane's).
+        c.push(FRAME_EVENT, "p".into(), frame("t2"));
+        c.push(MIRROR_FRAME_EVENT, "p".into(), frame("m3"));
+        let lane = |name: &str, _: &str| name != FRAME_EVENT;
+        let (due, _) = c.take_due(t0 + FRAME_GAP, lane);
+        assert_eq!(due, vec![(MIRROR_FRAME_EVENT, frame("m3"))]);
+
+        // Forgotten: the mirror's waiting picture goes, the terminal's stays.
+        c.push(FRAME_EVENT, "p".into(), frame("t3"));
+        c.push(MIRROR_FRAME_EVENT, "p".into(), frame("m4"));
+        c.forget(MIRROR_FRAME_EVENT);
+        let (due, _) = c.take_due(t0 + FRAME_GAP * 3, all);
+        assert_eq!(due, vec![(FRAME_EVENT, frame("t3"))]);
+    }
+
+    /// The mirror's events reach the Mac's app alone, never the thin
+    /// client page; the listed events reach both.
+    #[test]
+    fn only_the_peer_seat_hears_the_chrome_mirror() {
+        for event in PEER_EVENTS {
+            assert!(may_listen(Seat::Peer, event), "{event}");
+            assert!(!may_listen(Seat::Client, event), "{event}");
+            assert!(!event_allowed(event), "{event}");
+        }
+        for event in EVENTS {
+            assert!(may_listen(Seat::Client, event), "{event}");
+            assert!(may_listen(Seat::Peer, event), "{event}");
+        }
+        assert!(!may_listen(Seat::Peer, "chrome-ready"));
+        assert!(!may_listen(Seat::Peer, "remote-action"));
+        // Every picture event is one a seat may hear.
+        for event in FRAME_EVENTS {
+            assert!(may_listen(Seat::Peer, event), "{event}");
+        }
     }
 
     #[test]

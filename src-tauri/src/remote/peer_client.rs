@@ -46,7 +46,10 @@ use tokio_tungstenite::tungstenite::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use super::client::{self, Cut, Relay, Seat};
+use super::client::{
+    self, Cut, Relay, Seat, MIRROR_FRAME_EVENT, MIRROR_GONE_EVENT, MIRROR_READY_EVENT,
+    MIRROR_STATE_EVENT,
+};
 use super::mac::NOTIFICATION_EVENT;
 use super::mac_presence;
 use super::peer_link::{self, snapshot_ids, Answer, Side};
@@ -88,8 +91,15 @@ const PEER_NOTIFIED: &str = "peerNotified";
 const LOCKED: &str = "the Mac is locked";
 /// What the Mac hears from pc1 as soon as the link opens, after pc1's own
 /// `peer_link::EVENTS` (`PeerLink::open`): pc1's notifications (pc1 counts
-/// the Mac present only once it hears them).
-pub(super) const OPENING_LISTENS: &[&str] = &[NOTIFICATION_EVENT];
+/// the Mac present only once it hears them), and its Chrome mirror's events
+/// (`client::PEER_EVENTS`, pc1's peer seat alone hears them).
+pub(super) const OPENING_LISTENS: &[&str] = &[
+    NOTIFICATION_EVENT,
+    MIRROR_FRAME_EVENT,
+    MIRROR_STATE_EVENT,
+    MIRROR_READY_EVENT,
+    MIRROR_GONE_EVENT,
+];
 
 /// Where pc1 is.
 #[derive(Debug, PartialEq)]
@@ -1083,7 +1093,7 @@ mod tests {
         // First: the events the Mac hears from pc1, pc1's notifications,
         // its own snapshot and whether Alexis is in front of it.
         let mut expected: Vec<&str> = peer_link::EVENTS.to_vec();
-        expected.push(NOTIFICATION_EVENT);
+        expected.extend(OPENING_LISTENS);
         // Presence before any listen.
         let first = next_json(&mut pc1).await;
         assert_eq!(first["t"], "presence", "presence leaves first");
