@@ -161,6 +161,11 @@ const hasQuestionRing = (s: AgentStateValue) =>
 const hasVisualRing = (s: AgentStateValue) =>
   (s.kind === "busy" || s.kind === "waiting") && !!s.visualPending;
 
+/** Claude waits for the user's answer: a ❓ question or a visual's choices
+ *  (green or red ring). The sidebar row turns orange (Alexis, 17/12/2026). */
+export const awaitsAnswer = (s: AgentStateValue): boolean =>
+  hasQuestionRing(s) || hasVisualRing(s);
+
 export function aggregate(states: AgentStateValue[]): AgentStateValue {
   // waiting outranks busy because it requires user action (AskUserQuestion,
   // ExitPlanMode) — it must be surfaced even when other agents are working.

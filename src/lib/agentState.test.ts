@@ -9,6 +9,7 @@ import {
   withOpenArtifact,
   withPendingQuestion,
   withPendingVisual,
+  awaitsAnswer,
   withSessionDone,
   type AgentStateValue,
 } from "@/lib/agentState";
@@ -222,6 +223,19 @@ describe("withOpenArtifact", () => {
     expect(withOpenArtifact(busy, false)).toBe(busy);
     const idle = { kind: "idle", session_id: "" } as const;
     expect(withOpenArtifact(idle, true)).toBe(idle);
+  });
+});
+
+describe("awaitsAnswer", () => {
+  it("is true for a question or a visual's choices, never a plain wait", () => {
+    expect(awaitsAnswer({ kind: "busy", questionPending: true })).toBe(true);
+    expect(
+      awaitsAnswer({ kind: "waiting", session_id: "", visualPending: true }),
+    ).toBe(true);
+    expect(awaitsAnswer({ kind: "waiting", session_id: "" })).toBe(false);
+    expect(
+      awaitsAnswer({ kind: "waiting", session_id: "", shellRunning: true }),
+    ).toBe(false);
   });
 });
 
