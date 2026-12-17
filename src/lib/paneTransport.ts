@@ -14,6 +14,8 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  ChromeMirrorCommand,
+  ChromeMirrorEventName,
   PeerCommand,
   PeerEventName,
   PeerEventPayload,
@@ -73,6 +75,15 @@ export function peerInvoke<T = unknown>(
   return callPeer<T>(() => invoke<number>("peer_invoke", { cmd, args }));
 }
 
+/** pc1's Chrome mirror, called by the Mac on a pane of pc1's (lot 10: the
+ *  Mac's link checks it as `client::check_mirror`, pc1 again). */
+export function peerMirrorInvoke<T = unknown>(
+  cmd: ChromeMirrorCommand,
+  args: Record<string, unknown>,
+): Promise<T> {
+  return callPeer<T>(() => invoke<number>("peer_invoke", { cmd, args }));
+}
+
 /** Closes a tab of the other machine (`peer_act`, `closeTab` only). */
 export function peerCloseTab(tabId: string): Promise<void> {
   return callPeer<unknown>(() =>
@@ -121,7 +132,11 @@ export function paneFire(
 
 type PeerHandler = (payload: unknown) => void;
 
-const peerHandlers = new Map<PeerEventName, Set<PeerHandler>>();
+/** What the page may hear of the other machine: pc1's Chrome mirror events
+ *  reach the Mac's page alone (`peer_link::route_event`). */
+type HeardEventName = PeerEventName | ChromeMirrorEventName;
+
+const peerHandlers = new Map<HeardEventName, Set<PeerHandler>>();
 
 /**
  * The other machine's events (`peer-event`): `terminal-render` and the
@@ -130,7 +145,7 @@ const peerHandlers = new Map<PeerEventName, Set<PeerHandler>>();
  * (`markRemote`, `startPeerLink`).
  */
 export function subscribePeerEvent(
-  name: PeerEventName,
+  name: HeardEventName,
   cb: PeerHandler,
 ): () => void {
   let set = peerHandlers.get(name);

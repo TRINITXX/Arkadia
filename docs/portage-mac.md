@@ -224,6 +224,9 @@ Réserve (`chrome_view.rs`, lot A1) : `pane_window(app, paneId)` donne la fenêt
 
 Lots : A moteur de pc1 (`chrome_mirror.rs`, réserve dans `chrome_view.rs`, présence lisible) ; B lien (commandes et événements dans les listes blanches, voie des images) ; C vue du Mac (onglet, image, saisie, pause) ; puis essai avec Alexis devant le Mac.
 
+Lot C fait le 17/12 : onglet « Chrome de pc1 » du panneau du Mac (`usePc1ChromeTabs.ts`, `pc1-chrome-view.tsx`, `pc1-chrome-screen.tsx`, `usePc1ChromeView.ts`, `pc1ChromeView.ts`), ajouté sans venir devant pour les fenêtres déjà ouvertes au branchement du lien (instantané de pc1). Aperçu sans l'appli : `npx vite`, puis http://localhost:1420/pc1-chrome-preview.html (grille, ou `?v=live|connecting|paused|locked|no-window|unreachable`).
+Suivis : Cmd+C dans la vue copie dans le presse-papiers de pc1, pas du Mac ; le globe de la barre d'outils ne connaît pas les volets de pc1 (il n'ouvre ni ne ferme leur onglet).
+
 ---
 
 # Annexe : inventaire du portage complet (écarté le 13/12/2026)

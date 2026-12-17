@@ -189,6 +189,7 @@ import {
   type ChromeTarget,
 } from "@/lib/chromePanes";
 import { useOpenCliPanel } from "@/lib/useOpenCliPanel";
+import { usePc1ChromeTabs } from "@/lib/usePc1ChromeTabs";
 import { useSimulatorPanel } from "@/lib/useSimulatorPanel";
 import {
   dropFrame,
@@ -1345,6 +1346,13 @@ export function App() {
     ];
     return () => stops.forEach((stop) => stop());
   }, [changeArtifacts]);
+  // macOS: pc1's sessions' Chrome windows, filmed in « Chrome de pc1 » tabs
+  // of pc1's tabs (lot 10).
+  usePc1ChromeTabs({
+    enabled: isMacOS,
+    remoteTabs: remote.tabs,
+    changeArtifacts,
+  });
   // Whatever closed a pane (its own close, its tab's, its project's), it
   // leaves `tabs`: its Chrome window closes then.
   useEffect(() => {

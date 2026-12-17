@@ -10,11 +10,13 @@ import {
 } from "lucide-react";
 import { ArtifactTabRow } from "@/components/artifact-tab-row";
 import { MAC_CHROME_TEXT, MacChromeView } from "@/components/mac-chrome-view";
+import { Pc1ChromeView } from "@/components/pc1-chrome-view";
 import {
   SIMULATOR_URL,
   isChrome,
   isMacChrome,
   isOpenCli,
+  isPc1Chrome,
   liveMacChrome,
   MAC_CHROME_NONE,
   isSimulator,
@@ -265,7 +267,8 @@ export function ArtifactPanel({
     }
     if (isMacOS && active.kind === "chrome") {
       // macOS: no Chrome window to lay on the body (`chrome_view` is
-      // Windows'): the body says so until a session browses here.
+      // Windows'): the body says so until a session browses here. A pc1
+      // pane's shows pc1's window filmed (`Pc1ChromeView`, lot 10).
       void invoke("artifact_view_hide_all").catch(() => {});
       void invoke("chrome_view_hide").catch(() => {});
       return;
@@ -556,15 +559,22 @@ export function ArtifactPanel({
                 ? liveMacDevice
                   ? null
                   : MAC_CHROME_TEXT
-                : isMacOS && active?.kind === "chrome"
-                  ? MAC_CHROME_NONE
-                  : isChrome(active)
-                    ? error
-                      ? `Impossible d'ouvrir Chrome : ${error}`
-                      : "Ouverture de Chrome…"
-                    : error
-                      ? `Impossible d'afficher l'artefact : ${error}`
-                      : "Chargement de l'artefact…"}
+                : isPc1Chrome(active)
+                  ? null
+                  : isMacOS && active?.kind === "chrome"
+                    ? MAC_CHROME_NONE
+                    : isChrome(active)
+                      ? error
+                        ? `Impossible d'ouvrir Chrome : ${error}`
+                        : "Ouverture de Chrome…"
+                      : error
+                        ? `Impossible d'afficher l'artefact : ${error}`
+                        : "Chargement de l'artefact…"}
+          {isMacOS && isPc1Chrome(active) && active?.paneId && (
+            <div className="absolute inset-0">
+              <Pc1ChromeView key={active.key} paneId={active.paneId} />
+            </div>
+          )}
           {liveMacDevice && active && (
             <div className="absolute inset-0">
               <MacChromeView

@@ -42,6 +42,9 @@ export interface ArtifactItem {
   /** A Chrome item whose Claude in Chrome drives the Mac's Chrome: that
    *  browser's id (a lowercase UUID). No pc1 window shows then. */
   macDevice?: string;
+  /** On the Mac, a Chrome item of a pc1 pane: pc1's window filmed in the
+   *  panel (lot 10 of `docs/portage-mac.md`), never a window of the Mac. */
+  pc1Mirror?: boolean;
   /** The pane whose Claude published the page, else the one it was opened
    *  from: a reply sent from the page goes to that pane's chat. */
   fromPaneId?: string;
@@ -55,6 +58,11 @@ export function isChrome(item: ArtifactItem | undefined): boolean {
 /** A pane's Chrome item whose Claude browses in the Mac's Chrome. */
 export function isMacChrome(item: ArtifactItem | undefined): boolean {
   return item?.kind === "chrome" && isChromeDevice(item.macDevice);
+}
+
+/** On the Mac, a pc1 pane's Chrome window filmed in the panel. */
+export function isPc1Chrome(item: ArtifactItem | undefined): boolean {
+  return item?.kind === "chrome" && item.pc1Mirror === true;
 }
 
 /** The Mac browser a Chrome item shows live in the panel: its `macDevice`
@@ -471,6 +479,44 @@ export function showChrome(
     note: null,
     ...(isChromeDevice(macDevice) ? { macDevice } : {}),
   });
+}
+
+/**
+ * On the Mac, pc1 pane `paneId`'s « Chrome de pc1 » tab in tab `tabId`'s
+ * panel (lot 10): it comes forward, added as the panel's last tab when it
+ * did not show it. Not `forward`: only added, the panel's tab on screen
+ * stays (none yet: this one), and one already there changes nothing.
+ */
+export function showPc1Chrome(
+  state: ArtifactsByTab,
+  tabId: string,
+  paneId: string,
+  forward = true,
+): ArtifactsByTab {
+  const added: ArtifactItem = {
+    key: chromeKey(paneId),
+    url: "",
+    // pc1's window: signed in to no Claude account of the Mac's.
+    accountId: "",
+    title: "Chrome de pc1",
+    nonce: 1,
+    kind: "chrome",
+    paneId,
+    note: null,
+    pc1Mirror: true,
+  };
+  if (forward) return showWindow(state, tabId, added);
+  const current = state[tabId];
+  const items = current?.items ?? [];
+  if (items.some((i) => i.key === added.key)) return state;
+  return {
+    ...state,
+    [tabId]: {
+      ...current,
+      items: [...items, added],
+      activeKey: items.length > 0 ? current!.activeKey : added.key,
+    },
+  };
 }
 
 /** Pane `paneId`'s Chrome item now browses in the Mac's Chrome, browser
