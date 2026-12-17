@@ -1078,7 +1078,8 @@ impl PeerLink {
         replayed
     }
 
-    /// The Mac's snapshot. Returns the `peer-state` payload when it changed.
+    /// The Mac's snapshot. Returns the `peer-state` payload when it changed,
+    /// or when it is a returning session's first (the page heard the drop).
     /// A pane or tab id pc1 has too (`own`, pc1's snapshot) stays pc1's:
     /// never in the registry, so nothing of pc1's is ever routed to the Mac.
     pub fn receive_state(

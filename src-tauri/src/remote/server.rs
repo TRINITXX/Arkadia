@@ -988,8 +988,9 @@ async fn session(
                                 super::refresh_phone_state_later(&ctx.hub);
                                 let _ = ctx.app.emit_str_to("main", peer_link::STATE_EVENT, payload);
                             }
-                            // The same snapshot after a return: shown to the
-                            // phone again (`PeerLink::phone_projects`).
+                            // The same snapshot again within a session (a
+                            // return answers `Some`): the phone's refresh is
+                            // cheap and kept.
                             Ok(None) => super::refresh_phone_state_later(&ctx.hub),
                             Err(e) => {
                                 let _ = out.send(error(&e)).await;

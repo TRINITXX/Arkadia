@@ -958,6 +958,7 @@ mod engine {
             Opening::Lately => {
                 let Some(hwnd) = window else {
                     // As `start` says it: another pane's mirror goes on.
+                    log(&format!("pane {}: refused, no Chrome window", short(pane_id)));
                     emit_state(app, pane_id, "no-window");
                     return Err("no-window".into());
                 };
