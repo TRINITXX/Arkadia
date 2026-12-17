@@ -10,7 +10,11 @@ import {
 } from "@/lib/artifactTabs";
 import { remoteTabOfPane } from "@/lib/hostTabs";
 import { subscribePeerEvent, usePeerState } from "@/lib/paneTransport";
-import { mirrorPaneOf, pc1ChromePanes } from "@/lib/pc1ChromeView";
+import {
+  closedDuringOutage,
+  mirrorPaneOf,
+  pc1ChromePanes,
+} from "@/lib/pc1ChromeView";
 import type { MirrorSubscribe } from "@/lib/usePc1ChromeView";
 import type { Tab } from "@/types";
 
@@ -22,7 +26,8 @@ import type { Tab } from "@/types";
  * panes; a pane whose tab is not known yet waits for `remoteTabs`. Its
  * window gone (`chrome-mirror-gone`), the tab leaves. pc1 announces no
  * window already open when the link comes (back): the first snapshot then
- * lists them (`pc1ChromePanes`), their tabs are added without coming forward.
+ * lists them (`pc1ChromePanes`), their tabs are added without coming forward,
+ * and the tabs of windows that closed while the link was down leave.
  */
 export function usePc1ChromeTabs({
   enabled,
@@ -47,6 +52,9 @@ export function usePc1ChromeTabs({
   const waiting = useRef(new Map<string, boolean>());
   // The next snapshot heard with the link up lists the windows open.
   const syncPending = useRef(true);
+  // The snapshot held when the link dropped: kept through the outage, it says
+  // nothing of the windows that closed meanwhile.
+  const staleState = useRef<unknown>(null);
 
   /** Pane `paneId`'s tab offered once; false while its pc1 tab is unknown. */
   const offerRef = useRef((paneId: string, forward: boolean): boolean => {
@@ -59,6 +67,19 @@ export function usePc1ChromeTabs({
       closed: [],
     }));
     return true;
+  });
+
+  /** Pane `paneId`'s window is gone: its « Chrome de pc1 » tab leaves. */
+  const dropRef = useRef((paneId: string) => {
+    waiting.current.delete(paneId);
+    offered.current.delete(paneId);
+    const key = chromeKey(paneId);
+    // Only pc1's filmed window: never a tab of the Mac's own.
+    changeRef.current((s) =>
+      isPc1Chrome(shownArtifact(s, key))
+        ? closeArtifactByKey(s, key)
+        : { state: s, closed: [] },
+    );
   });
 
   useEffect(() => {
@@ -84,30 +105,27 @@ export function usePc1ChromeTabs({
       }),
       subscribe("chrome-mirror-gone", (payload) => {
         const paneId = mirrorPaneOf(payload);
-        if (!paneId) return;
-        waiting.current.delete(paneId);
-        offered.current.delete(paneId);
-        const key = chromeKey(paneId);
-        // Only pc1's filmed window: never a tab of the Mac's own.
-        changeArtifacts((s) =>
-          isPc1Chrome(shownArtifact(s, key))
-            ? closeArtifactByKey(s, key)
-            : { state: s, closed: [] },
-        );
+        if (paneId) dropRef.current(paneId);
       }),
     ];
     return () => stops.forEach((stop) => stop());
-  }, [enabled, subscribe, changeArtifacts]);
+  }, [enabled, subscribe]);
 
   useEffect(() => {
     if (!enabled) return;
     if (!connected) {
+      if (!syncPending.current) staleState.current = state;
       syncPending.current = true;
       return;
     }
-    if (!state || !syncPending.current) return;
+    if (!state || !syncPending.current || state === staleState.current) return;
     syncPending.current = false;
-    for (const paneId of pc1ChromePanes(state.artifacts)) {
+    staleState.current = null;
+    const open = pc1ChromePanes(state.artifacts);
+    const known = [...offered.current, ...waiting.current.keys()];
+    for (const paneId of closedDuringOutage(known, open))
+      dropRef.current(paneId);
+    for (const paneId of open) {
       if (!offerRef.current(paneId, false) && !waiting.current.has(paneId))
         waiting.current.set(paneId, false);
     }

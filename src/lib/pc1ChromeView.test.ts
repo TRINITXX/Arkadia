@@ -15,6 +15,7 @@ import {
   mirrorKeyAction,
   mirrorOverlay,
   mirrorSize,
+  closedDuringOutage,
   pc1ChromePanes,
   type MirrorEvent,
   type MirrorFrame,
@@ -214,5 +215,15 @@ describe("pc1's Chrome tabs", () => {
     expect(isPc1Chrome(quiet.t1.items[1])).toBe(true);
     expect(showPc1Chrome(quiet, "t1", "a", false)).toBe(quiet);
     expect(showPc1Chrome(quiet, "t1", "a").t1.activeKey).toBe("chrome:a");
+  });
+});
+
+describe("closedDuringOutage", () => {
+  it("drops the tabs whose window closed while the link was down", () => {
+    expect(closedDuringOutage(["a", "b", "c", "b"], ["b", "d"])).toEqual([
+      "a",
+      "c",
+    ]);
+    expect(closedDuringOutage([], ["a"])).toEqual([]);
   });
 });

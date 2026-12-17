@@ -163,6 +163,19 @@ export function pc1ChromePanes(
   return panes;
 }
 
+/**
+ * The panes whose « Chrome de pc1 » tab must leave once the link is back: the
+ * ones offered or waiting that the fresh snapshot no longer lists (their
+ * `chrome-mirror-gone` was lost while the link was down).
+ */
+export function closedDuringOutage(
+  known: Iterable<string>,
+  open: readonly string[],
+): string[] {
+  const stillOpen = new Set(open);
+  return [...new Set(known)].filter((paneId) => !stillOpen.has(paneId));
+}
+
 /** A picture of pc1's window: the image to draw, its size in pixels. */
 export interface MirrorFrame {
   src: string;
