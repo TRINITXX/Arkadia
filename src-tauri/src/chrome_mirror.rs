@@ -2,7 +2,7 @@
 //!
 //! The Mac shows a pane's Chrome window of pc1 and types and clicks into it:
 //! pc1 reserves the window (`chrome_view::reserve`: unowned, above every
-//! window), lays it at the top-left of its main screen, films that part of
+//! window), lays it at the bottom-right of its main screen, films that part of
 //! the screen (`chrome-mirror-frame`) and plays the Mac's input back with
 //! `SendInput`. Someone at pc1 (input that is not ours) pauses it: the
 //! window goes back to its pane. Commands come from the Mac's peer link only
@@ -35,6 +35,18 @@ const INPUT_MARK: usize = 0x4152_4B4D;
 const WHEEL_DELTA: f64 = 120.0;
 #[cfg_attr(not(windows), allow(dead_code))]
 const PIXELS_PER_NOTCH: f64 = 100.0;
+/// A first `open` films only if nobody used pc1 for that long: else it
+/// starts paused, « Reprendre la main » films it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const LOCAL_QUIET_MS: u64 = 30_000;
+/// Our `SendInput` updates pc1's last input time too (`GetLastInputInfo`,
+/// measured 17/12): an input that soon after one of ours is ours.
+#[cfg_attr(not(windows), allow(dead_code))]
+const ECHO_MS: u64 = 300;
+/// The tick count moves by 10 to 16 ms: an input of ours may read up to a
+/// tick before we stamped it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const TICK_SLACK_MS: u64 = 20;
 
 #[cfg(not(windows))]
 const UNSUPPORTED: &str = "unsupported";
@@ -173,8 +185,10 @@ fn scale(dip: i32, dpi: u32) -> i32 {
 }
 
 /// Where the window goes on the main screen: its visible frame at the
-/// top-left of the work area `work`, `css` (the Mac view's size) × the
-/// screen's scale, within the work area. Returns the window rectangle
+/// bottom-right of the work area `work`, `css` (the Mac view's size) × the
+/// screen's scale, within the work area. Chrome keeps its menus, lists and
+/// passwords' list within the work area: by that corner they open upward
+/// or leftward, over the filmed rectangle. Returns the window rectangle
 /// (`SetWindowPos`, invisible borders included).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn placement(work: Rect, css: (u32, u32), dpi: u32, margins: Margins) -> Rect {
@@ -185,8 +199,8 @@ fn placement(work: Rect, css: (u32, u32), dpi: u32, margins: Margins) -> Rect {
     let width = side(css.0, work.width);
     let height = side(css.1, work.height);
     Rect {
-        x: work.x - margins.left,
-        y: work.y - margins.top,
+        x: work.right() - width - margins.left,
+        y: work.bottom() - height - margins.top,
         width: width + margins.left + margins.right,
         height: height + margins.top + margins.bottom,
     }
@@ -267,6 +281,129 @@ fn input_gate(mirror: Option<(&str, Phase)>, pane: &str) -> Result<(), &'static 
         Some((filmed, _)) if filmed != pane => Err("not the filmed pane"),
         Some((_, Phase::Paused)) => Err("paused"),
         Some((_, Phase::Live)) => Ok(()),
+    }
+}
+
+/// Whether input `pane` may be played now: `input_gate`, and nobody used
+/// pc1 since the mirror started (`local`, set by the hooks). Read before
+/// the filmed window is given the foreground, and again before
+/// `SendInput`: the input would go to what someone at pc1 just used.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn play_gate(mirror: Option<(&str, Phase)>, pane: &str, local: bool) -> Result<(), &'static str> {
+    if local {
+        return Err("someone at pc1");
+    }
+    input_gate(mirror, pane)
+}
+
+/// Whether someone used pc1 lately: its last input (`input_at`, ours
+/// included) less than `LOCAL_QUIET_MS` before `now`, and not the echo of
+/// our last injection (`injected_at`, 0: none). In ms of the same clock.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn recent_local_input(now: u64, input_at: u64, injected_at: u64) -> bool {
+    let echo = injected_at != 0
+        && input_at + TICK_SLACK_MS >= injected_at
+        && input_at <= injected_at + ECHO_MS;
+    now.saturating_sub(input_at) < LOCAL_QUIET_MS && !echo
+}
+
+/// What `open` does for its pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Opening {
+    /// Filmed already (its window): laid again at the asked size.
+    Relay(isize),
+    /// Paused by someone at pc1: only « Reprendre la main » films it.
+    Paused,
+    /// Someone used pc1 lately: paused from the start.
+    Lately,
+    Start,
+}
+
+/// What `open` does: `filmed`, the pane's mirror (phase, window), None if
+/// none is its; `paused`, a pause kept for the pane (`close` keeps it,
+/// `resume` alone ends it); `lately`, whether someone used pc1 lately
+/// (`recent_local_input`), asked only for a start.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn opening(filmed: Option<(Phase, isize)>, paused: bool, lately: impl FnOnce() -> bool) -> Opening {
+    match filmed {
+        Some((Phase::Live, hwnd)) => Opening::Relay(hwnd),
+        Some((Phase::Paused, _)) => Opening::Paused,
+        None if paused => Opening::Paused,
+        None if lately() => Opening::Lately,
+        None => Opening::Start,
+    }
+}
+
+/// The hooks' thread as the mirror's start sees it: one at most, even one
+/// that has not answered in time.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct HookSlot {
+    /// The thread that holds the hooks, 0: none.
+    thread: u32,
+    /// A thread started and has not answered yet (setting its hooks).
+    pending: bool,
+    /// Its start stopped waiting: it unhooks and ends once it answers.
+    abandoned: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl HookSlot {
+    const fn new() -> Self {
+        HookSlot {
+            thread: 0,
+            pending: false,
+            abandoned: false,
+        }
+    }
+
+    /// Before starting a thread. Ok(true): start one; Ok(false): the hooks
+    /// are on; Err: a thread started before never answered (no second one).
+    fn begin(&mut self) -> Result<bool, &'static str> {
+        if self.thread != 0 {
+            return Ok(false);
+        }
+        if self.pending {
+            return Err("hooks");
+        }
+        self.pending = true;
+        self.abandoned = false;
+        Ok(true)
+    }
+
+    /// The thread could not be started.
+    fn not_started(&mut self) {
+        self.pending = false;
+    }
+
+    /// Thread `id` answers, both hooks set or not (`hooked`). Whether it
+    /// keeps them; false: it unhooks and ends.
+    fn ready(&mut self, id: u32, hooked: bool) -> bool {
+        self.pending = false;
+        let keep = hooked && !self.abandoned;
+        self.abandoned = false;
+        if keep {
+            self.thread = id;
+        }
+        keep
+    }
+
+    /// The start's wait ended (an answer, or the delay): whether the hooks
+    /// are on. A thread still setting them is left to end by itself.
+    fn settle(&mut self) -> bool {
+        if self.thread != 0 {
+            return true;
+        }
+        if self.pending {
+            self.abandoned = true;
+        }
+        false
+    }
+
+    /// The hooks go off: the thread to stop, 0: none.
+    fn take(&mut self) -> u32 {
+        std::mem::take(&mut self.thread)
     }
 }
 
@@ -549,15 +686,16 @@ async fn blocking(
 #[cfg(windows)]
 mod engine {
     use super::{
-        fingerprint, input_gate, log, modifier_keys, on_caption_buttons, ours, picture_point,
-        placement, sent_size, short, text_strokes, to_absolute, virtual_key, wheel_units, Button,
-        Margins, MirrorFrame, MirrorInput, MirrorState, Phase, Press, Rect, Stroke, FRAME_MS,
-        IDLE_STOP_MS, INPUT_MARK, JPEG_QUALITY, VK_RETURN, VK_SHIFT,
+        fingerprint, input_gate, log, modifier_keys, on_caption_buttons, opening, ours,
+        picture_point, placement, play_gate, recent_local_input, sent_size, short, text_strokes,
+        to_absolute, virtual_key, wheel_units, Button, HookSlot, Margins, MirrorFrame, MirrorInput,
+        MirrorState, Opening, Phase, Press, Rect, Stroke, FRAME_MS, IDLE_STOP_MS, INPUT_MARK,
+        JPEG_QUALITY, VK_RETURN, VK_SHIFT,
     };
     use crate::chrome_view;
     use base64::Engine as _;
     use parking_lot::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{mpsc, Arc, OnceLock};
     use tauri::{AppHandle, Emitter};
     use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -570,25 +708,26 @@ mod engine {
         CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS,
         DESKTOP_READOBJECTS, UOI_NAME,
     };
-    use windows::Win32::System::SystemInformation::GetTickCount64;
+    use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-        KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-        MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-        MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+        GetLastInputInfo, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+        KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+        LASTINPUTINFO, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+        MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+        MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, PeekMessageW,
-        PostThreadMessageW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow,
-        UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, KBDLLHOOKSTRUCT,
-        LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SM_CXVIRTUALSCREEN,
-        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS,
-        SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, PeekMessageW,
+        PostMessageW, PostThreadMessageW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
+        ShowWindow, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, KBDLLHOOKSTRUCT,
+        LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SC_RESTORE,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL,
+        WH_MOUSE_LL, WM_QUIT, WM_SYSCOMMAND,
     };
 
     /// The mirror, filmed or paused. One at a time.
@@ -618,8 +757,14 @@ mod engine {
     static LAST_ASKED: AtomicU64 = AtomicU64::new(0);
     /// Set by the hooks: someone at pc1 used its mouse or keyboard.
     static LOCAL_INPUT: AtomicBool = AtomicBool::new(false);
-    /// The hooks' thread, 0: no hooks.
-    static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+    /// The hooks' thread (`hooks_on`).
+    static HOOKS: Mutex<HookSlot> = Mutex::new(HookSlot::new());
+    /// When we last injected input (`deliver`), in ms, 0: never.
+    static LAST_INJECTED: AtomicU64 = AtomicU64::new(0);
+    /// Panes paused by someone at pc1, with their view's size: kept past a
+    /// `close` (the Mac switching tabs, its window hidden), ended by
+    /// `resume` alone.
+    static PAUSED: Mutex<Vec<(String, (u32, u32))>> = Mutex::new(Vec::new());
     static INPUTS: OnceLock<mpsc::Sender<(String, MirrorInput)>> = OnceLock::new();
 
     fn now_ms() -> u64 {
@@ -629,6 +774,41 @@ mod engine {
 
     fn touch() {
         LAST_ASKED.store(now_ms(), Ordering::SeqCst);
+    }
+
+    fn hold_pause(pane_id: &str, css: (u32, u32)) {
+        let mut paused = PAUSED.lock();
+        paused.retain(|(id, _)| id != pane_id);
+        paused.push((pane_id.to_string(), css));
+    }
+
+    fn is_paused(pane_id: &str) -> bool {
+        PAUSED.lock().iter().any(|(id, _)| id == pane_id)
+    }
+
+    /// Ends pane `pane_id`'s pause: its view's size, if it was paused.
+    fn forget_pause(pane_id: &str) -> Option<(u32, u32)> {
+        let mut paused = PAUSED.lock();
+        let i = paused.iter().position(|(id, _)| id == pane_id)?;
+        Some(paused.remove(i).1)
+    }
+
+    /// Whether someone used pc1 lately (`recent_local_input`). Unread: as
+    /// if so, the mirror starts paused.
+    fn local_input_lately() -> bool {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: plain reads, `info` sized for the call.
+        let (read, tick) = unsafe { (GetLastInputInfo(&mut info).as_bool(), GetTickCount()) };
+        if !read {
+            return true;
+        }
+        let now = now_ms();
+        // Both counts are the same clock's, the short one wraps.
+        let input_at = now.saturating_sub(u64::from(tick.wrapping_sub(info.dwTime)));
+        recent_local_input(now, input_at, LAST_INJECTED.load(Ordering::SeqCst))
     }
 
     fn emit_state(app: &AppHandle, pane_id: &str, state: &str) {
@@ -695,10 +875,10 @@ mod engine {
             .as_ref()
             .filter(|m| m.pane_id == pane_id)
             .map(|m| (m.phase, m.hwnd));
-        match current {
+        match opening(current, is_paused(pane_id), local_input_lately) {
             // Asked again: the size alone, if it changed (or the window
             // moved).
-            Some((Phase::Live, hwnd)) => {
+            Opening::Relay(hwnd) => {
                 let dpi = lay(hwnd, css);
                 if let Some(m) = MIRROR.lock().as_mut() {
                     m.css = css;
@@ -707,12 +887,23 @@ mod engine {
                 emit_state(app, pane_id, "live");
                 Ok("live".into())
             }
-            // Only « Reprendre la main » takes it back.
-            Some((Phase::Paused, _)) => {
+            // Only « Reprendre la main » takes it back, even after a
+            // `close`. Nothing reserved meanwhile.
+            Opening::Paused => {
                 emit_state(app, pane_id, "paused-local");
                 Ok("paused-local".into())
             }
-            None => start(app, pane_id, css),
+            // Someone is at pc1, or was a moment ago: not taken from them.
+            Opening::Lately => {
+                hold_pause(pane_id, css);
+                log(&format!(
+                    "pane {}: paused at the start, someone used pc1 lately",
+                    short(pane_id)
+                ));
+                emit_state(app, pane_id, "paused-local");
+                Ok("paused-local".into())
+            }
+            Opening::Start => start(app, pane_id, css),
         }
     }
 
@@ -727,12 +918,13 @@ mod engine {
             .as_ref()
             .filter(|m| m.pane_id == pane_id)
             .map(|m| (m.phase, m.css));
-        match current {
-            Some((Phase::Live, _)) => {
-                emit_state(app, pane_id, "live");
-                Ok("live".into())
-            }
-            Some((Phase::Paused, css)) => start(app, pane_id, css),
+        if let Some((Phase::Live, _)) = current {
+            emit_state(app, pane_id, "live");
+            return Ok("live".into());
+        }
+        // Alexis's own call from the Mac: no check of pc1's last input.
+        match forget_pause(pane_id).or(current.map(|(_, css)| css)) {
+            Some(css) => start(app, pane_id, css),
             None => {
                 emit_state(app, pane_id, "closed");
                 Err("closed".into())
@@ -740,6 +932,7 @@ mod engine {
         }
     }
 
+    /// The Mac's view is hidden. A pause stays (`PAUSED`).
     pub(super) fn close(app: &AppHandle, pane_id: &str) -> Result<String, String> {
         let _ops = OPS.lock();
         let filmed = MIRROR.lock().as_ref().is_some_and(|m| m.pane_id == pane_id);
@@ -763,6 +956,7 @@ mod engine {
         }
         // Another pane's mirror ends: `reserve` gives its window back.
         let previous = MIRROR.lock().take();
+        let previous_live = previous.as_ref().is_some_and(|m| m.phase == Phase::Live);
         if let Some(old) = &previous {
             end_capture(old);
             if old.pane_id != pane_id {
@@ -774,11 +968,25 @@ mod engine {
                 emit_state(app, &old.pane_id, "closed");
             }
         }
+        // The hooks first: without them nobody at pc1 would pause the
+        // mirror, and it does not start (the Mac: « pc1 ne répond pas »).
+        // Neither the reserve nor the lay below injects input.
+        LOCAL_INPUT.store(false, Ordering::SeqCst);
+        if !hooks_on() {
+            // The reserve still holds the previous window, if filmed.
+            if previous_live {
+                chrome_view::unreserve(app);
+            }
+            log(&format!("pane {}: refused, hooks not set", short(pane_id)));
+            emit_state(app, pane_id, "hooks");
+            return Err("hooks".into());
+        }
         let hwnd = match chrome_view::reserve(app, pane_id) {
             Ok(hwnd) => hwnd,
             Err(e) => {
+                hooks_off();
                 // The reserve still holds the previous window, if filmed.
-                if previous.is_some_and(|m| m.phase == Phase::Live) {
+                if previous_live {
                     chrome_view::unreserve(app);
                 }
                 log(&format!("pane {}: refused, reserve: {e}", short(pane_id)));
@@ -787,8 +995,6 @@ mod engine {
             }
         };
         let dpi = lay(hwnd, css);
-        LOCAL_INPUT.store(false, Ordering::SeqCst);
-        hooks_on();
         let run = Arc::new(AtomicBool::new(true));
         *MIRROR.lock() = Some(Mirror {
             pane_id: pane_id.to_string(),
@@ -869,6 +1075,7 @@ mod engine {
             let mut guard = MIRROR.lock();
             let Some(m) = guard.as_mut() else { return };
             end_capture(m);
+            hold_pause(&m.pane_id, m.css);
             m.phase = Phase::Paused;
             m.run = None;
             m.shot = None;
@@ -976,7 +1183,7 @@ mod engine {
         }
     }
 
-    /// Lays the window at the top-left of the main screen's work area,
+    /// Lays the window at the bottom-right of the main screen's work area,
     /// `css` × its scale (`placement`), without activating it; untouched
     /// if already there. Returns the screen's dpi.
     fn lay(raw: isize, css: (u32, u32)) -> u32 {
@@ -987,7 +1194,25 @@ mod engine {
         // SAFETY: placement of a window that exists, async (never waits on
         // Chrome); it keeps its z-order (above every window, `reserve`).
         unsafe {
-            if IsIconic(h).as_bool() {
+            if IsZoomed(h).as_bool() {
+                // Maximized (a double click on the tab strip): Chrome
+                // restores it itself, as on a click of its button, never
+                // `SetWindowPlacement` from outside (`chrome_view::adopt`).
+                // Done on Chrome's thread: waited for a moment, laid after.
+                let _ = PostMessageW(
+                    Some(h),
+                    WM_SYSCOMMAND,
+                    WPARAM(SC_RESTORE as usize),
+                    LPARAM(0),
+                );
+                let until = now_ms() + 500;
+                while IsZoomed(h).as_bool() && now_ms() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                if IsZoomed(h).as_bool() {
+                    return dpi;
+                }
+            } else if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             }
             let (Some(outer), Some(frame)) = (window_rect(raw), frame_bounds(raw)) else {
@@ -1046,9 +1271,14 @@ mod engine {
                 return;
             }
             // Chrome may resize the window to the new screen's dpi after
-            // the move (`WM_DPICHANGED`): laid again once.
-            if !relaid && tick.saturating_sub(started) > 500 {
-                relaid = true;
+            // the move (`WM_DPICHANGED`): laid again once. Maximized (the
+            // Mac's double click on the tab strip): laid again at once.
+            // SAFETY: plain read.
+            let zoomed = unsafe { IsZoomed(hwnd(raw)) }.as_bool();
+            if zoomed || (!relaid && tick.saturating_sub(started) > 500) {
+                if !zoomed {
+                    relaid = true;
+                }
                 let css = MIRROR.lock().as_ref().map(|m| m.css);
                 if let Some(css) = css {
                     lay(raw, css);
@@ -1161,12 +1391,20 @@ mod engine {
 
     /// Hooks pc1's mouse and keyboard while a mirror is filmed, on a thread
     /// of their own that pumps its messages. The callbacks only set a flag:
-    /// a slow low-level hook slows the whole PC's mouse.
-    fn hooks_on() {
-        if HOOK_THREAD.load(Ordering::SeqCst) != 0 {
-            return;
+    /// a slow low-level hook slows the whole PC's mouse. Whether the hooks
+    /// are on: not set, or no answer within 2 s, the mirror does not start
+    /// (nobody at pc1 could pause it). A thread that answers late ends by
+    /// itself; none other starts meanwhile (`HookSlot`).
+    fn hooks_on() -> bool {
+        match HOOKS.lock().begin() {
+            Ok(false) => return true,
+            Ok(true) => {}
+            Err(_) => {
+                log("hooks: the last hooks' thread never answered, none started");
+                return false;
+            }
         }
-        let (ready, thread_id) = mpsc::channel();
+        let (ready, answered) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name("chrome-mirror-hooks".into())
             .spawn(move || {
@@ -1180,12 +1418,18 @@ mod engine {
                     let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0);
                     let keyboard =
                         SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0);
-                    if mouse.is_err() || keyboard.is_err() {
-                        log("hooks not set: someone at pc1 would not pause the mirror");
+                    let hooked = mouse.is_ok() && keyboard.is_ok();
+                    if !hooked {
+                        log("hooks not set: the mirror does not start");
                     }
-                    let _ = ready.send(GetCurrentThreadId());
-                    // 0: WM_QUIT, -1: an error.
-                    while !matches!(GetMessageW(&mut msg, None, 0, 0).0, 0 | -1) {}
+                    let keep = HOOKS.lock().ready(GetCurrentThreadId(), hooked);
+                    let _ = ready.send(());
+                    if keep {
+                        // 0: WM_QUIT, -1: an error.
+                        while !matches!(GetMessageW(&mut msg, None, 0, 0).0, 0 | -1) {}
+                    } else if hooked {
+                        log("hooks set after their start gave up: removed");
+                    }
                     if let Ok(h) = mouse {
                         let _ = UnhookWindowsHookEx(h);
                     }
@@ -1195,16 +1439,20 @@ mod engine {
                 }
             });
         if spawned.is_err() {
+            HOOKS.lock().not_started();
             log("hooks thread not started");
-            return;
+            return false;
         }
-        if let Ok(id) = thread_id.recv_timeout(std::time::Duration::from_secs(2)) {
-            HOOK_THREAD.store(id, Ordering::SeqCst);
+        let _ = answered.recv_timeout(std::time::Duration::from_secs(2));
+        let on = HOOKS.lock().settle();
+        if !on {
+            log("hooks not on (not set, or no answer within 2 s)");
         }
+        on
     }
 
     fn hooks_off() {
-        let id = HOOK_THREAD.swap(0, Ordering::SeqCst);
+        let id = HOOKS.lock().take();
         if id != 0 {
             // SAFETY: a posted message to the hooks' thread.
             unsafe {
@@ -1240,14 +1488,16 @@ mod engine {
             .map_err(|_| "no input thread".to_string())
     }
 
-    /// Plays one input, checked again here: a pause may have come since.
+    /// Plays one input, checked again here: a pause may have come since,
+    /// or someone at pc1 the hooks just saw (`LOCAL_INPUT`, read before the
+    /// window takes the foreground from what they use, and before sending).
     fn play(pane_id: &str, input: MirrorInput) {
         let typing = matches!(input, MirrorInput::Key { .. } | MirrorInput::Text { .. });
         if typing {
             let target = {
                 let guard = MIRROR.lock();
                 let gate = guard.as_ref().map(|m| (m.pane_id.as_str(), m.phase));
-                input_gate(gate, pane_id)
+                play_gate(gate, pane_id, LOCAL_INPUT.load(Ordering::SeqCst))
                     .ok()
                     .and(guard.as_ref().map(|m| m.hwnd))
             };
@@ -1263,8 +1513,12 @@ mod engine {
         // Held while sending: a pause waits for it, never comes in between.
         let mut guard = MIRROR.lock();
         let Some(m) = guard.as_mut() else { return };
-        if input_gate(Some((m.pane_id.as_str(), m.phase)), pane_id).is_err()
-            || LOCAL_INPUT.load(Ordering::SeqCst)
+        if play_gate(
+            Some((m.pane_id.as_str(), m.phase)),
+            pane_id,
+            LOCAL_INPUT.load(Ordering::SeqCst),
+        )
+        .is_err()
         {
             return;
         }
@@ -1580,6 +1834,8 @@ mod engine {
         if inputs.is_empty() {
             return;
         }
+        // Stamped first: pc1's last input time reads it right after.
+        LAST_INJECTED.store(now_ms(), Ordering::SeqCst);
         // SAFETY: a slice of initialized INPUTs, its element size given.
         unsafe {
             SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
@@ -1718,8 +1974,8 @@ mod tests {
         assert_eq!(
             placement(work, (1000, 700), 96, none),
             Rect {
-                x: 0,
-                y: 0,
+                x: 1560,
+                y: 700,
                 width: 1000,
                 height: 700
             }
@@ -1728,8 +1984,8 @@ mod tests {
         assert_eq!(
             placement(work, (1000, 700), 144, none),
             Rect {
-                x: 0,
-                y: 0,
+                x: 1060,
+                y: 350,
                 width: 1500,
                 height: 1050
             }
@@ -1745,7 +2001,7 @@ mod tests {
             }
         );
         // A taskbar on top, invisible borders around the visible frame:
-        // the frame itself lands at the work area's corner.
+        // the frame itself lands at the work area's bottom-right corner.
         let below_bar = Rect {
             x: 0,
             y: 48,
@@ -1761,12 +2017,41 @@ mod tests {
         assert_eq!(
             placement(below_bar, (800, 600), 96, borders),
             Rect {
-                x: -7,
-                y: 48,
+                x: 1113,
+                y: 480,
                 width: 814,
                 height: 607
             }
         );
+    }
+
+    #[test]
+    fn the_window_sits_at_the_work_area_s_bottom_right_so_menus_open_inside() {
+        // A taskbar on the left: the work area starts at x 60.
+        let work = Rect {
+            x: 60,
+            y: 0,
+            width: 1860,
+            height: 1080,
+        };
+        let borders = Margins {
+            left: 7,
+            top: 0,
+            right: 7,
+            bottom: 7,
+        };
+        let at = placement(work, (900, 500), 96, borders);
+        let frame = Rect {
+            x: at.x + borders.left,
+            y: at.y + borders.top,
+            width: at.width - borders.left - borders.right,
+            height: at.height - borders.top - borders.bottom,
+        };
+        // The visible frame ends at the work area's right and bottom
+        // edges: no room for a menu below nor right of it.
+        assert_eq!(frame.right(), work.right());
+        assert_eq!(frame.bottom(), work.bottom());
+        assert_eq!(frame.intersect(&work), Some(frame));
     }
 
     #[test]
@@ -1796,6 +2081,76 @@ mod tests {
         // Paused: pc1's foreground is someone else's.
         assert!(input_gate(Some(("pane-a", Phase::Paused)), "pane-a").is_err());
         assert!(input_gate(None, "pane-a").is_err());
+    }
+
+    #[test]
+    fn nothing_is_played_once_someone_used_pc1() {
+        assert_eq!(
+            play_gate(Some(("pane-a", Phase::Live)), "pane-a", false),
+            Ok(())
+        );
+        // The hooks saw someone: neither the focus nor the input.
+        assert!(play_gate(Some(("pane-a", Phase::Live)), "pane-a", true).is_err());
+        assert!(play_gate(Some(("pane-a", Phase::Live)), "pane-b", false).is_err());
+        assert!(play_gate(Some(("pane-a", Phase::Paused)), "pane-a", false).is_err());
+    }
+
+    #[test]
+    fn a_pause_outlasts_a_close_only_resume_ends_it() {
+        let never = || -> bool { panic!("pc1's last input read for no start") };
+        // Paused, then closed (the Mac switched tabs): no mirror left, the
+        // pause kept answers.
+        assert_eq!(opening(None, true, never), Opening::Paused);
+        assert_eq!(
+            opening(Some((Phase::Paused, 7)), true, never),
+            Opening::Paused
+        );
+        assert_eq!(
+            opening(Some((Phase::Live, 7)), false, never),
+            Opening::Relay(7)
+        );
+        // Resumed (no pause kept), nobody at pc1: filmed.
+        assert_eq!(opening(None, false, || false), Opening::Start);
+    }
+
+    #[test]
+    fn a_first_open_right_after_someone_used_pc1_starts_paused() {
+        assert_eq!(opening(None, false, || true), Opening::Lately);
+        let now = 1_000_000;
+        // Never injected: 29 s ago is lately, 30 s is not.
+        assert!(recent_local_input(now, now - 29_000, 0));
+        assert!(!recent_local_input(now, now - 30_000, 0));
+        // pc1's last input is our injection's echo, up to 300 ms after it
+        // (a tick before it, the clock's grain).
+        let injected = now - 5_000;
+        assert!(!recent_local_input(now, injected, injected));
+        assert!(!recent_local_input(now, injected + 300, injected));
+        assert!(!recent_local_input(now, injected - 15, injected));
+        // Later, or well before: someone's.
+        assert!(recent_local_input(now, injected + 301, injected));
+        assert!(recent_local_input(now, injected - 1_000, injected));
+    }
+
+    #[test]
+    fn hooks_that_never_answer_leave_no_second_thread() {
+        let mut slot = HookSlot::new();
+        assert_eq!(slot.begin(), Ok(true));
+        // No answer within the delay: not on, and no other thread starts.
+        assert!(!slot.settle());
+        assert!(slot.begin().is_err());
+        // It answers late: told to unhook and end; the next start may go.
+        assert!(!slot.ready(40, true));
+        assert_eq!(slot.take(), 0);
+        assert_eq!(slot.begin(), Ok(true));
+        assert!(slot.ready(44, true));
+        assert!(slot.settle());
+        assert_eq!(slot.begin(), Ok(false));
+        assert_eq!(slot.take(), 44);
+        // Hooks not set: not on, the next start may try again.
+        assert_eq!(slot.begin(), Ok(true));
+        assert!(!slot.ready(48, false));
+        assert!(!slot.settle());
+        assert_eq!(slot.begin(), Ok(true));
     }
 
     #[test]

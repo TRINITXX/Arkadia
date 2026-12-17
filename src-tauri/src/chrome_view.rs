@@ -806,6 +806,15 @@ fn foreground_back(taker: isize, last_other: isize, reserved: isize) -> Option<i
     (last_other != 0).then_some(last_other)
 }
 
+/// Whether a steer of window `hwnd` (profile `dir`) gives up while
+/// `reserved` (profile `reserved_dir`, None: unknown) is filmed for the
+/// Mac: another window of the same profile. The foreground goes back to the
+/// filmed window after the steer (or the launch), which becomes the
+/// profile's last-focused window again: Claude's group would land in it.
+fn steer_blocked(hwnd: isize, dir: &str, reserved: isize, reserved_dir: Option<&str>) -> bool {
+    reserved != 0 && reserved != hwnd && !matches!(reserved_dir, Some(d) if d != dir)
+}
+
 /// Where the foreground goes after a launch whose new window `raw` took it
 /// (`win::hand_back`): to the reserved window while one is, else to the
 /// window Alexis used last, else to the one in front before the launch.
@@ -1631,9 +1640,16 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
     if let Some(reference) = reference {
         win::make_most_recent(reference);
     }
+    // A failed launch: the parked window activated above would keep the
+    // foreground. Handed back only if it still has it: another window of
+    // the panel in front is one Alexis uses (his keyboard stays there).
+    let hand_back_failed = || {
+        if let Some(reference) = reference.filter(|r| win::foreground() == Some(*r)) {
+            win::hand_back(reference, before);
+        }
+    };
     if !crate::chrome_profile::launch_window(&dir, &title) {
-        // The parked window activated above would keep the foreground.
-        win::hand_back(reference.unwrap_or(0), before);
+        hand_back_failed();
         win::steering_done();
         log(&format!("launch {title}: Chrome could not be started"));
         return Err("Chrome could not be started".into());
@@ -1650,7 +1666,7 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
         if std::time::Instant::now() > deadline {
             // Same: no new window took the foreground, the parked one has it
             // (`catch_late` hands it back again if the window shows later).
-            win::hand_back(reference.unwrap_or(0), before);
+            hand_back_failed();
             win::steering_done();
             log(&format!(
                 "launch {title}: no window after {} s",
@@ -1850,6 +1866,27 @@ fn catch_late(dir: String, title: String, pane: Option<String>, before: Option<i
 /// Makes `win` its profile's last-focused window when that may be needed
 /// and Arkadia is in front. Returns whether Claude's group lands there.
 fn steer(state: &ChromeView, win: &Win, created: bool) -> bool {
+    // A window filmed for the Mac, read under the lock (a reserve is taken
+    // under it): of the same profile, it takes the foreground back after
+    // the steer and Claude's group would land in it (`steer_blocked`).
+    let Ok((reserve, reserve_dir)) = state.inner.lock().map(|inner| {
+        let reserve = RESERVED.load(Ordering::SeqCst);
+        let dir = inner
+            .windows
+            .values()
+            .find(|w| reserve != 0 && w.hwnd == reserve)
+            .map(|w| w.profile_dir.clone());
+        (reserve, dir)
+    }) else {
+        return false;
+    };
+    if steer_blocked(win.hwnd, &win.profile_dir, reserve, reserve_dir.as_deref()) {
+        log(&format!(
+            "steer {}: not steered, a window of the profile is filmed for the Mac",
+            win.profile_dir
+        ));
+        return false;
+    }
     // Chrome activates the window it launches (seen at every launch): it is
     // the profile's last focused one, Arkadia in front or not.
     if created {
@@ -1882,7 +1919,9 @@ fn steer(state: &ChromeView, win: &Win, created: bool) -> bool {
         || if reserved {
             win::bring_forward(win.hwnd)
         } else {
-            win::activate_briefly(win.hwnd)
+            // The foreground may come back to the filmed window only if it
+            // is of another profile (checked above).
+            win::activate_briefly(win.hwnd, reserve)
         };
     if !activated {
         log(&format!(
@@ -4053,13 +4092,18 @@ mod win {
     /// Activates the window an instant (it becomes its profile's last
     /// focused one), then gives the foreground back to the Arkadia window
     /// that had it. Never while another app is in front.
-    pub(super) fn activate_briefly(raw: isize) -> bool {
+    /// `reserve`: the window filmed for the Mac that may get the foreground
+    /// back, of another profile than `raw` (`super::steer_blocked`), 0: none.
+    pub(super) fn activate_briefly(raw: isize, reserve: isize) -> bool {
         // SAFETY: foreground changes allowed to the foreground process.
         unsafe {
             let before = GetForegroundWindow();
             // The window filmed for the Mac holds the foreground while it is
             // reserved (nobody at pc1): it gets it back like Arkadia would.
-            let reserved = before.0 as isize == super::RESERVED.load(Ordering::SeqCst);
+            // Reserved again since the caller checked its profile: not it.
+            let reserved = reserve != 0
+                && before.0 as isize == reserve
+                && reserve == super::RESERVED.load(Ordering::SeqCst);
             if before.0.is_null() || !(own_process(before) || reserved) {
                 return false;
             }
@@ -4891,7 +4935,7 @@ mod win {
         true
     }
     pub(super) fn close(_: isize) {}
-    pub(super) fn activate_briefly(_: isize) -> bool {
+    pub(super) fn activate_briefly(_: isize, _: isize) -> bool {
         false
     }
     pub(super) fn left_behind() -> Vec<super::LeftWindow> {
@@ -5481,5 +5525,18 @@ mod tests {
         assert_eq!(hand_back_target(7, 0, Some(60), 0), Some(60));
         assert_eq!(hand_back_target(7, 7, Some(7), 0), None);
         assert_eq!(hand_back_target(7, 50, Some(60), 1), Some(1));
+    }
+
+    #[test]
+    fn no_steer_beside_a_filmed_window_of_the_same_profile() {
+        // Nothing filmed, or the filmed window itself.
+        assert!(!steer_blocked(7, "Profile 1", 0, None));
+        assert!(!steer_blocked(7, "Profile 1", 7, Some("Profile 1")));
+        // Another profile's window is filmed: steered as before.
+        assert!(!steer_blocked(7, "Profile 1", 9, Some("Profile 2")));
+        // The same profile's, or a profile unknown: Claude's group would
+        // land in the filmed window.
+        assert!(steer_blocked(7, "Profile 1", 9, Some("Profile 1")));
+        assert!(steer_blocked(7, "Profile 1", 9, None));
     }
 }
