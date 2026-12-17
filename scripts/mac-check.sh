@@ -30,9 +30,14 @@
 # it here. The number comes from the bridge's /windows, else from CuaDriver's
 # list_windows (the layer-0 window of the app's pid with the largest width).
 #
-# The copy keeps its own node_modules and target. The debug app never touches
-# the Mac's installed Arkadia (other identifier), but shares
-# ~/Library/Application Support/Arkadia with it (distinct file names).
+# The copy keeps its own node_modules and target. The debug app is not a
+# separate install: it has the installed app's identifier (com.trinitx.arkadia),
+# so it shares its data. `store.json` (settings, projects, tabs to restore) is
+# the same file, in ~/Library/Application Support/com.trinitx.arkadia, and the
+# files in ~/Library/Application Support/Arkadia (accounts, credits, reminders,
+# Claude's Chrome...) keep the same names. What is kept apart: its dates in
+# `store.json` (`projectSyncDebug`), its server port and link file, and the
+# debug mark that stops it exchanging settings or projects with a release build.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
