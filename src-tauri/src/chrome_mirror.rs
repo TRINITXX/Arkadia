@@ -298,13 +298,32 @@ fn play_gate(mirror: Option<(&str, Phase)>, pane: &str, local: bool) -> Result<(
 
 /// Whether someone used pc1 lately: its last input (`input_at`, ours
 /// included) less than `LOCAL_QUIET_MS` before `now`, and not the echo of
-/// our last injection (`injected_at`, 0: none). In ms of the same clock.
+/// our last injection (`injected`: when it began, 0: never, and its last
+/// sign, the latest of `SendInput`'s return and of its events the hooks
+/// saw, a long paste's last one included). In ms of the same clock.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn recent_local_input(now: u64, input_at: u64, injected_at: u64) -> bool {
-    let echo = injected_at != 0
-        && input_at + TICK_SLACK_MS >= injected_at
-        && input_at <= injected_at + ECHO_MS;
+fn recent_local_input(now: u64, input_at: u64, injected: (u64, u64)) -> bool {
+    let (began, last) = injected;
+    let echo =
+        began != 0 && input_at + TICK_SLACK_MS >= began && input_at <= last.max(began) + ECHO_MS;
     now.saturating_sub(input_at) < LOCAL_QUIET_MS && !echo
+}
+
+/// Whether a pause kept for a pane (taken on its window `paused_on`) still
+/// holds: its window is still the pane's (`window`, None: none alive). A
+/// window closed, or another one opened since, forgets it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pause_holds(paused_on: isize, window: Option<isize>) -> bool {
+    window == Some(paused_on)
+}
+
+/// Whether a start pauses instead: the hooks saw someone at pc1
+/// (`detected`) while the previous mirror was filmed (`previous_live`),
+/// before its capture thread could pause it. `resumed`: Alexis's own
+/// « Reprendre la main » from the Mac, which takes it back anyway.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn start_paused(detected: bool, previous_live: bool, resumed: bool) -> bool {
+    detected && previous_live && !resumed
 }
 
 /// What `open` does for its pane.
@@ -322,7 +341,7 @@ enum Opening {
 
 /// What `open` does: `filmed`, the pane's mirror (phase, window), None if
 /// none is its; `paused`, a pause kept for the pane (`close` keeps it,
-/// `resume` alone ends it); `lately`, whether someone used pc1 lately
+/// `resume` ends it, and its window's end: `pause_holds`); `lately`, whether someone used pc1 lately
 /// (`recent_local_input`), asked only for a start.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn opening(filmed: Option<(Phase, isize)>, paused: bool, lately: impl FnOnce() -> bool) -> Opening {
@@ -687,10 +706,10 @@ async fn blocking(
 mod engine {
     use super::{
         fingerprint, input_gate, log, modifier_keys, on_caption_buttons, opening, ours,
-        picture_point, placement, play_gate, recent_local_input, sent_size, short, text_strokes,
-        to_absolute, virtual_key, wheel_units, Button, HookSlot, Margins, MirrorFrame, MirrorInput,
-        MirrorState, Opening, Phase, Press, Rect, Stroke, FRAME_MS, IDLE_STOP_MS, INPUT_MARK,
-        JPEG_QUALITY, VK_RETURN, VK_SHIFT,
+        pause_holds, picture_point, placement, play_gate, recent_local_input, sent_size, short,
+        start_paused, text_strokes, to_absolute, virtual_key, wheel_units, Button, HookSlot,
+        Margins, MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press, Rect, Stroke,
+        FRAME_MS, IDLE_STOP_MS, INPUT_MARK, JPEG_QUALITY, VK_RETURN, VK_SHIFT,
     };
     use crate::chrome_view;
     use base64::Engine as _;
@@ -759,12 +778,17 @@ mod engine {
     static LOCAL_INPUT: AtomicBool = AtomicBool::new(false);
     /// The hooks' thread (`hooks_on`).
     static HOOKS: Mutex<HookSlot> = Mutex::new(HookSlot::new());
-    /// When we last injected input (`deliver`), in ms, 0: never.
+    /// When our last injection began (`deliver`), in ms, 0: never.
+    static INJECTION_BEGAN: AtomicU64 = AtomicU64::new(0);
+    /// Our last injection's last sign, in ms: `SendInput`'s return, or the
+    /// latest of its events the hooks saw (a long paste ends well after it
+    /// began). Only grows.
     static LAST_INJECTED: AtomicU64 = AtomicU64::new(0);
-    /// Panes paused by someone at pc1, with their view's size: kept past a
-    /// `close` (the Mac switching tabs, its window hidden), ended by
-    /// `resume` alone.
-    static PAUSED: Mutex<Vec<(String, (u32, u32))>> = Mutex::new(Vec::new());
+    /// Panes paused by someone at pc1, with their view's size and their
+    /// window: kept past a `close` (the Mac switching tabs, its window
+    /// hidden), ended by `resume`, or by `open` once the window is gone or
+    /// replaced (`pause_holds`).
+    static PAUSED: Mutex<Vec<(String, (u32, u32), isize)>> = Mutex::new(Vec::new());
     static INPUTS: OnceLock<mpsc::Sender<(String, MirrorInput)>> = OnceLock::new();
 
     fn now_ms() -> u64 {
@@ -776,20 +800,33 @@ mod engine {
         LAST_ASKED.store(now_ms(), Ordering::SeqCst);
     }
 
-    fn hold_pause(pane_id: &str, css: (u32, u32)) {
-        let mut paused = PAUSED.lock();
-        paused.retain(|(id, _)| id != pane_id);
-        paused.push((pane_id.to_string(), css));
+    /// A tick of `GetTickCount` (an input's time) on `now_ms`'s clock.
+    fn tick_ms(tick: u32) -> u64 {
+        // SAFETY: plain read.
+        let current = unsafe { GetTickCount() };
+        // Both counts are the same clock's, the short one wraps.
+        now_ms().saturating_sub(u64::from(current.wrapping_sub(tick)))
     }
 
-    fn is_paused(pane_id: &str) -> bool {
-        PAUSED.lock().iter().any(|(id, _)| id == pane_id)
+    fn hold_pause(pane_id: &str, css: (u32, u32), hwnd: isize) {
+        let mut paused = PAUSED.lock();
+        paused.retain(|(id, _, _)| id != pane_id);
+        paused.push((pane_id.to_string(), css, hwnd));
+    }
+
+    /// The window pane `pane_id`'s pause was taken on, if it is paused.
+    fn paused_window(pane_id: &str) -> Option<isize> {
+        PAUSED
+            .lock()
+            .iter()
+            .find(|(id, _, _)| id == pane_id)
+            .map(|(_, _, hwnd)| *hwnd)
     }
 
     /// Ends pane `pane_id`'s pause: its view's size, if it was paused.
     fn forget_pause(pane_id: &str) -> Option<(u32, u32)> {
         let mut paused = PAUSED.lock();
-        let i = paused.iter().position(|(id, _)| id == pane_id)?;
+        let i = paused.iter().position(|(id, _, _)| id == pane_id)?;
         Some(paused.remove(i).1)
     }
 
@@ -800,15 +837,16 @@ mod engine {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
             dwTime: 0,
         };
-        // SAFETY: plain reads, `info` sized for the call.
-        let (read, tick) = unsafe { (GetLastInputInfo(&mut info).as_bool(), GetTickCount()) };
-        if !read {
+        // SAFETY: a plain read, `info` sized for the call.
+        if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
             return true;
         }
-        let now = now_ms();
-        // Both counts are the same clock's, the short one wraps.
-        let input_at = now.saturating_sub(u64::from(tick.wrapping_sub(info.dwTime)));
-        recent_local_input(now, input_at, LAST_INJECTED.load(Ordering::SeqCst))
+        let input_at = tick_ms(info.dwTime);
+        let injected = (
+            INJECTION_BEGAN.load(Ordering::SeqCst),
+            LAST_INJECTED.load(Ordering::SeqCst),
+        );
+        recent_local_input(now_ms(), input_at, injected)
     }
 
     fn emit_state(app: &AppHandle, pane_id: &str, state: &str) {
@@ -870,12 +908,33 @@ mod engine {
         if let Some(state) = refusal() {
             return refuse(app, pane_id, state);
         }
-        let current = MIRROR
+        // A pause is its window's: gone or replaced since, it is forgotten
+        // and the open goes on as any other (`lately` included).
+        let window = chrome_view::pane_window(app, pane_id);
+        let mut current = MIRROR
             .lock()
             .as_ref()
             .filter(|m| m.pane_id == pane_id)
             .map(|m| (m.phase, m.hwnd));
-        match opening(current, is_paused(pane_id), local_input_lately) {
+        if let Some((Phase::Paused, hwnd)) = current {
+            if !pause_holds(hwnd, window) {
+                stop(app, "its window closed while paused", Some(pane_id));
+                current = None;
+            }
+        }
+        let paused = match paused_window(pane_id) {
+            Some(hwnd) if pause_holds(hwnd, window) => true,
+            Some(_) => {
+                forget_pause(pane_id);
+                log(&format!(
+                    "pane {}: pause forgotten, its window closed",
+                    short(pane_id)
+                ));
+                false
+            }
+            None => false,
+        };
+        match opening(current, paused, local_input_lately) {
             // Asked again: the size alone, if it changed (or the window
             // moved).
             Opening::Relay(hwnd) => {
@@ -894,8 +953,12 @@ mod engine {
                 Ok("paused-local".into())
             }
             // Someone is at pc1, or was a moment ago: not taken from them.
+            // No window: `start` tells the Mac.
             Opening::Lately => {
-                hold_pause(pane_id, css);
+                let Some(hwnd) = window else {
+                    return start(app, pane_id, css, false);
+                };
+                hold_pause(pane_id, css, hwnd);
                 log(&format!(
                     "pane {}: paused at the start, someone used pc1 lately",
                     short(pane_id)
@@ -903,7 +966,7 @@ mod engine {
                 emit_state(app, pane_id, "paused-local");
                 Ok("paused-local".into())
             }
-            Opening::Start => start(app, pane_id, css),
+            Opening::Start => start(app, pane_id, css, false),
         }
     }
 
@@ -924,7 +987,7 @@ mod engine {
         }
         // Alexis's own call from the Mac: no check of pc1's last input.
         match forget_pause(pane_id).or(current.map(|(_, css)| css)) {
-            Some(css) => start(app, pane_id, css),
+            Some(css) => start(app, pane_id, css, true),
             None => {
                 emit_state(app, pane_id, "closed");
                 Err("closed".into())
@@ -943,17 +1006,22 @@ mod engine {
         Ok("closed".into())
     }
 
-    /// Reserves pane `pane_id`'s window, lays it and films it. The caller
-    /// holds `OPS`.
-    fn start(app: &AppHandle, pane_id: &str, css: (u32, u32)) -> Result<String, String> {
-        if chrome_view::pane_window(app, pane_id).is_none() {
+    /// Reserves pane `pane_id`'s window, lays it and films it. `resumed`:
+    /// asked by « Reprendre la main ». The caller holds `OPS`.
+    fn start(
+        app: &AppHandle,
+        pane_id: &str,
+        css: (u32, u32),
+        resumed: bool,
+    ) -> Result<String, String> {
+        let Some(window) = chrome_view::pane_window(app, pane_id) else {
             log(&format!(
                 "pane {}: refused, no Chrome window",
                 short(pane_id)
             ));
             emit_state(app, pane_id, "no-window");
             return Err("no-window".into());
-        }
+        };
         // Another pane's mirror ends: `reserve` gives its window back.
         let previous = MIRROR.lock().take();
         let previous_live = previous.as_ref().is_some_and(|m| m.phase == Phase::Live);
@@ -970,8 +1038,21 @@ mod engine {
         }
         // The hooks first: without them nobody at pc1 would pause the
         // mirror, and it does not start (the Mac: « pc1 ne répond pas »).
-        // Neither the reserve nor the lay below injects input.
-        LOCAL_INPUT.store(false, Ordering::SeqCst);
+        // Neither the reserve nor the lay below injects input. Someone at
+        // pc1 the previous mirror's capture thread had no time to see
+        // pauses this one from the start, unless Alexis resumes it.
+        let detected = LOCAL_INPUT.swap(false, Ordering::SeqCst);
+        if start_paused(detected, previous_live, resumed) {
+            // The reserve still holds the previous window.
+            chrome_view::unreserve(app);
+            hold_pause(pane_id, css, window);
+            log(&format!(
+                "pane {}: paused at the start, someone used pc1 meanwhile",
+                short(pane_id)
+            ));
+            emit_state(app, pane_id, "paused-local");
+            return Ok("paused-local".into());
+        }
         if !hooks_on() {
             // The reserve still holds the previous window, if filmed.
             if previous_live {
@@ -1075,7 +1156,7 @@ mod engine {
             let mut guard = MIRROR.lock();
             let Some(m) = guard.as_mut() else { return };
             end_capture(m);
-            hold_pause(&m.pane_id, m.css);
+            hold_pause(&m.pane_id, m.css, m.hwnd);
             m.phase = Phase::Paused;
             m.run = None;
             m.shot = None;
@@ -1369,7 +1450,9 @@ mod engine {
         if code >= 0 {
             // SAFETY: Windows passes an MSLLHOOKSTRUCT for WH_MOUSE_LL.
             let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            if !ours(info.flags & LLMHF_INJECTED != 0, info.dwExtraInfo) {
+            if ours(info.flags & LLMHF_INJECTED != 0, info.dwExtraInfo) {
+                LAST_INJECTED.fetch_max(tick_ms(info.time), Ordering::Relaxed);
+            } else {
                 LOCAL_INPUT.store(true, Ordering::Relaxed);
             }
         }
@@ -1381,7 +1464,9 @@ mod engine {
         if code >= 0 {
             // SAFETY: Windows passes a KBDLLHOOKSTRUCT for WH_KEYBOARD_LL.
             let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            if !ours(info.flags.0 & LLKHF_INJECTED.0 != 0, info.dwExtraInfo) {
+            if ours(info.flags.0 & LLKHF_INJECTED.0 != 0, info.dwExtraInfo) {
+                LAST_INJECTED.fetch_max(tick_ms(info.time), Ordering::Relaxed);
+            } else {
                 LOCAL_INPUT.store(true, Ordering::Relaxed);
             }
         }
@@ -1834,12 +1919,17 @@ mod engine {
         if inputs.is_empty() {
             return;
         }
-        // Stamped first: pc1's last input time reads it right after.
-        LAST_INJECTED.store(now_ms(), Ordering::SeqCst);
+        // Stamped first: pc1's last input time reads it right after. Then
+        // on return, and by the hooks on each of its events: a long paste
+        // ends well after it began.
+        let began = now_ms();
+        INJECTION_BEGAN.store(began, Ordering::SeqCst);
+        LAST_INJECTED.fetch_max(began, Ordering::SeqCst);
         // SAFETY: a slice of initialized INPUTs, its element size given.
         unsafe {
             SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
         }
+        LAST_INJECTED.fetch_max(now_ms(), Ordering::SeqCst);
     }
 }
 
@@ -2118,17 +2208,55 @@ mod tests {
         assert_eq!(opening(None, false, || true), Opening::Lately);
         let now = 1_000_000;
         // Never injected: 29 s ago is lately, 30 s is not.
-        assert!(recent_local_input(now, now - 29_000, 0));
-        assert!(!recent_local_input(now, now - 30_000, 0));
+        assert!(recent_local_input(now, now - 29_000, (0, 0)));
+        assert!(!recent_local_input(now, now - 30_000, (0, 0)));
         // pc1's last input is our injection's echo, up to 300 ms after it
         // (a tick before it, the clock's grain).
         let injected = now - 5_000;
-        assert!(!recent_local_input(now, injected, injected));
-        assert!(!recent_local_input(now, injected + 300, injected));
-        assert!(!recent_local_input(now, injected - 15, injected));
+        let once = (injected, injected);
+        assert!(!recent_local_input(now, injected, once));
+        assert!(!recent_local_input(now, injected + 300, once));
+        assert!(!recent_local_input(now, injected - 15, once));
         // Later, or well before: someone's.
-        assert!(recent_local_input(now, injected + 301, injected));
-        assert!(recent_local_input(now, injected - 1_000, injected));
+        assert!(recent_local_input(now, injected + 301, once));
+        assert!(recent_local_input(now, injected - 1_000, once));
+    }
+
+    #[test]
+    fn a_long_paste_s_last_keys_are_still_our_echo() {
+        let now = 1_000_000;
+        // One `SendInput` of thousands of keys: began 8 s ago, its last
+        // event seen by the hooks 2 s ago.
+        let paste = (now - 8_000, now - 2_000);
+        assert!(!recent_local_input(now, now - 2_000, paste));
+        assert!(!recent_local_input(now, now - 5_000, paste));
+        // `SendInput` returned after its last event: still ours.
+        assert!(!recent_local_input(
+            now,
+            now - 6_000,
+            (now - 8_000, now - 1_000)
+        ));
+        // After its last sign, or before it began: someone's.
+        assert!(recent_local_input(now, now - 1_699, paste));
+        assert!(recent_local_input(now, now - 9_000, paste));
+    }
+
+    #[test]
+    fn a_pause_ends_with_its_window() {
+        assert!(pause_holds(7, Some(7)));
+        // Closed, or another window opened for the pane since.
+        assert!(!pause_holds(7, None));
+        assert!(!pause_holds(7, Some(9)));
+    }
+
+    #[test]
+    fn someone_seen_before_the_previous_mirror_paused_pauses_the_next() {
+        assert!(start_paused(true, true, false));
+        // « Reprendre la main »: Alexis takes it back anyway.
+        assert!(!start_paused(true, true, true));
+        // Nobody seen, or no mirror filmed to have seen them.
+        assert!(!start_paused(false, true, false));
+        assert!(!start_paused(true, false, false));
     }
 
     #[test]
