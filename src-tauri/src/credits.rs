@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::popup::log_line;
@@ -56,8 +56,13 @@ const LOGIN_LABEL: &str = "credits-console";
 const READER_PREFIX: &str = "credits-reader-";
 const LOGIN_TITLE: &str = "Console Anthropic : choisissez « Continuer avec l'e-mail » (Google refuse souvent ce navigateur)";
 /// The Console's window and `curl.exe` say the same browser: a Cloudflare
-/// clearance cookie only holds for the user agent it was given to.
+/// clearance cookie only holds for the user agent it was given to. The
+/// system's own one: Edge on Windows, Safari on the Mac (WKWebView is
+/// Safari's engine).
+#[cfg(not(target_os = "macos"))]
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0";
+#[cfg(target_os = "macos")]
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
 
 const POLL_EVERY: Duration = Duration::from_secs(30 * 60);
 /// After launch: the chats restored at start come first.
@@ -206,7 +211,18 @@ fn state_file() -> PathBuf {
 
 /// The Console's WebView2 profile: its sign-in survives a restart.
 fn session_dir() -> PathBuf {
-    arkadia_dir().join(format!("console-session{}", suffix()))
+    arkadia_dir().join(session_name())
+}
+
+fn session_name() -> String {
+    format!("console-session{}", suffix())
+}
+
+/// On the Mac, the Console's WKWebView data store (WKWebView ignores the
+/// folder): its own, never an artifact account's, the Lab's apart too.
+#[cfg(target_os = "macos")]
+fn session_store() -> [u8; 16] {
+    crate::artifact_view::data_store_id(&format!("credits:{}", session_name()))
 }
 
 fn load() -> Stored {
@@ -431,7 +447,7 @@ fn reader(app: &AppHandle) -> Result<WebviewWindow, String> {
         NEXT_READER.fetch_add(1, Ordering::Relaxed)
     );
     let blank: Url = "about:blank".parse().map_err(|e| format!("{e}"))?;
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank))
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank))
         .data_directory(session_dir())
         .user_agent(USER_AGENT)
         .title("Crédits API")
@@ -439,9 +455,39 @@ fn reader(app: &AppHandle) -> Result<WebviewWindow, String> {
         .focused(false)
         .skip_taskbar(true)
         .decorations(false)
-        .inner_size(1.0, 1.0)
-        .build()
-        .map_err(|e| e.to_string())
+        .inner_size(1.0, 1.0);
+    #[cfg(target_os = "macos")]
+    let builder = builder.data_store_identifier(session_store());
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// `url`'s cookies in `window`'s store. WebView2 picks them as a browser
+/// would.
+#[cfg(not(target_os = "macos"))]
+fn cookies_for(window: &WebviewWindow, url: Url) -> tauri::Result<Vec<Cookie<'static>>> {
+    window.cookies_for_url(url)
+}
+
+/// `url`'s cookies in `window`'s store. wry's WKWebView keeps only those of
+/// the exact host, which would drop the ones set for a parent domain
+/// (`.claude.com`): the Mac takes the whole store and picks here.
+#[cfg(target_os = "macos")]
+fn cookies_for(window: &WebviewWindow, url: Url) -> tauri::Result<Vec<Cookie<'static>>> {
+    let host = url.host_str().unwrap_or_default();
+    Ok(window
+        .cookies()?
+        .into_iter()
+        .filter(|c| c.domain().is_some_and(|d| sent_to(host, d)))
+        .collect())
+}
+
+/// Whether a browser sends a cookie of `domain` to `host`: the domain
+/// itself or one of its subdomains, a leading dot ignored.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn sent_to(host: &str, domain: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
 }
 
 /// The Console's cookies, from the sign-in window when it is open, else
@@ -451,10 +497,10 @@ fn console_cookie(app: &AppHandle) -> Result<String, String> {
         .parse()
         .map_err(|e| format!("{e}"))?;
     let cookies = match app.get_webview_window(LOGIN_LABEL) {
-        Some(window) => window.cookies_for_url(url),
+        Some(window) => cookies_for(&window, url),
         None => {
             let window = reader(app)?;
-            let cookies = window.cookies_for_url(url);
+            let cookies = cookies_for(&window, url);
             let _ = window.destroy();
             cookies
         }
@@ -592,7 +638,7 @@ pub async fn credits_console_login(app: AppHandle) -> Result<(), String> {
         .get_webview_window("main")
         .ok_or("fenêtre principale absente")?;
     let url: Url = LOGIN_URL.parse().map_err(|e| format!("{e}"))?;
-    WebviewWindowBuilder::new(&app, LOGIN_LABEL, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(&app, LOGIN_LABEL, WebviewUrl::External(url))
         // Owned by main: it never outlives it, nor keeps the process up.
         .parent(&main)
         .map_err(|e| e.to_string())?
@@ -630,9 +676,10 @@ pub async fn credits_console_login(app: AppHandle) -> Result<(), String> {
                     }
                 }
             });
-        })
-        .build()
-        .map_err(|e| e.to_string())?;
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.data_store_identifier(session_store());
+    builder.build().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -744,6 +791,17 @@ mod tests {
         assert!(!read(Console::Connected, Some(45_698)).exhausted);
         assert!(!read(Console::Disconnected, Some(0)).exhausted);
         assert!(!read(Console::Connected, None).exhausted);
+    }
+
+    #[test]
+    fn a_parent_domain_cookie_goes_to_the_console() {
+        assert!(sent_to("platform.claude.com", ".claude.com"));
+        assert!(sent_to("platform.claude.com", "claude.com"));
+        assert!(sent_to("platform.claude.com", "Platform.Claude.com"));
+        assert!(!sent_to("platform.claude.com", "evilclaude.com"));
+        assert!(!sent_to("platform.claude.com", "claude.ai"));
+        assert!(!sent_to("platform.claude.com", "other.claude.com"));
+        assert!(!sent_to("platform.claude.com", "."));
     }
 
     #[test]
