@@ -39,7 +39,7 @@ Messages propres au lien, refusés à toute autre socket (`may_send`) :
 | `{"t":"peerAction","id":N,"action":{"kind":"closeTab","tabId":"…"}}` | Action de la fenêtre du Mac (`closeTab` d'un onglet du Mac, `newTab` dans un projet du Mac), liste `peer_link::ACTIONS`. |
 
 Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réception (même code) :
-- Commandes : `send_input`, `resize_terminal`, `scroll_terminal`, `send_mouse_event`, `request_render`, `set_shown_panes`, `chat_command`. Toutes sur un volet du registre (ci-dessous). `set_shown_panes` ne garde que des volets du Mac (64 au plus). `chat_command` : types de `client::chat_kind_allowed`, jamais de `to`, sans `accountId` (le Mac prend le compte de son propre cliché).
+- Commandes : `send_input`, `resize_terminal`, `scroll_terminal`, `send_mouse_event`, `request_render`, `set_shown_panes`, `chat_command`, et pour la rangée de saisie du terminal `messages_only_get`, `messages_only_set`, `read_last_code_block` (volet nommé par `paneId`). Toutes sur un volet du registre (ci-dessous). `set_shown_panes` ne garde que des volets du Mac (64 au plus). `chat_command` : types de `client::chat_kind_allowed`, jamais de `to`, sans `accountId` (le Mac prend le compte de son propre cliché).
 - Actions : `closeTab` (onglet du registre) et `newTab` (`projectId`, `chat` booléen facultatif, forme de `src/lib/remoteActions.ts`), dans un projet du dernier cliché de l'autre machine (ids de projet partagés : un projet présent sur les deux passe). L'action part reconstruite de ces seuls champs, jamais telle que la page l'a écrite.
 - Événements : `terminal-render`, `terminal-closed`, `terminal-cwd`, `terminal-bell`, `chat-event`.
 

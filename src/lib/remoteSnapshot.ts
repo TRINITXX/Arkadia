@@ -59,23 +59,21 @@ export type RemoteBadge =
 
 /**
  * A pane's agent state as its own machine draws the badge, every ring and
- * mark included (🏁, red ring...), minus what changes too often or means
- * nothing elsewhere (the session id, the busy tool). Sent whole so that a
- * badge field added later reaches the other machine without touching this
- * file.
+ * mark included (🏁, red ring...), minus what means nothing elsewhere (the
+ * session id). The busy tool stays: it is the badge's tooltip, and only ever
+ * the constant « tâche de fond », so it does not change often. Sent whole so
+ * that a badge field added later reaches the other machine without touching
+ * this file.
  */
 export type RemoteAgentState =
-  | Omit<Extract<AgentStateValue, { kind: "busy" }>, "tool">
+  | Extract<AgentStateValue, { kind: "busy" }>
   | Omit<Extract<AgentStateValue, { kind: "waiting" }>, "session_id">;
 
 /** What the badge of a pane draws, for the other machine (`agent`). */
 export function remoteAgentOf(
   state: AgentStateValue | undefined,
 ): RemoteAgentState | undefined {
-  if (state?.kind === "busy") {
-    const { tool: _tool, ...rest } = state;
-    return rest;
-  }
+  if (state?.kind === "busy") return { ...state };
   if (state?.kind === "waiting") {
     const { session_id: _id, ...rest } = state;
     return rest;
@@ -150,6 +148,10 @@ export interface RemoteTab {
 export interface RemoteProject {
   id: string;
   name: string;
+  /** The project's folder on its machine: the other machine's sidebar shows
+   *  it as a tooltip on a project it lacks. Absent from a desktop built
+   *  before 18/12/2026: the tooltip then has none. */
+  path?: string;
   color: string;
   tabs: RemoteTab[];
 }
@@ -405,6 +407,7 @@ export function buildRemoteSnapshot(
   const toRemote = (p: Project): RemoteProject => ({
     id: p.id,
     name: p.name,
+    path: p.path,
     color: p.color,
     tabs: tabs
       .filter((t) => t.projectId === p.id)

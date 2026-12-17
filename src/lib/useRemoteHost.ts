@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { AccountMark } from "@/lib/accounts";
 import type { AgentStateValue } from "@/lib/agentState";
 import {
   markRemote,
@@ -24,6 +25,8 @@ export interface RemoteHost {
   projects: Project[];
   tabs: Tab[];
   paneAgentStates: Record<string, AgentStateValue>;
+  accountMarks: Record<string, AccountMark>;
+  claudePaneIds: ReadonlySet<string>;
 }
 
 const REMOTE_HOST = otherHost(localHost());
@@ -84,6 +87,8 @@ export function useRemoteHost(localProjects: readonly Project[]): RemoteHost {
       projects: ready.projects,
       tabs: ready.tabs,
       paneAgentStates: ready.paneAgentStates,
+      accountMarks: ready.accountMarks,
+      claudePaneIds: ready.claudePaneIds,
     }),
     [connected, ready],
   );

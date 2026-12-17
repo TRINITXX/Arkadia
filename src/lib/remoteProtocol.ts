@@ -73,7 +73,11 @@ export type PeerCommand =
   | "send_mouse_event"
   | "request_render"
   | "set_shown_panes"
-  | "chat_command";
+  | "chat_command"
+  /** The terminal's input rail, a pane named by `paneId`. */
+  | "messages_only_get"
+  | "messages_only_set"
+  | "read_last_code_block";
 
 /** What pc1 sends a peer link, besides the client device's messages. */
 export type PeerServerMsg =

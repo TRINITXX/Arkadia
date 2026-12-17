@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { paneInvoke } from "@/lib/paneTransport";
 import {
   Check,
@@ -136,7 +135,7 @@ export function PaneInputRail({
   // pane switch and remount, so the button never contradicts the transcript.
   useEffect(() => {
     let isCurrent = true;
-    void invoke<boolean>("messages_only_get", { paneId })
+    void paneInvoke<boolean>(paneId, "messages_only_get", { paneId })
       .then((on) => {
         if (isCurrent) setOnlyMessages(on);
       })
@@ -149,7 +148,7 @@ export function PaneInputRail({
   const toggleOnlyMessages = () => {
     const on = !onlyMessages;
     setOnlyMessages(on);
-    void invoke("messages_only_set", { paneId, on }).catch((e) => {
+    void paneInvoke(paneId, "messages_only_set", { paneId, on }).catch((e) => {
       setOnlyMessages(!on);
       onToast?.("error", String(e));
     });
@@ -164,7 +163,9 @@ export function PaneInputRail({
   const copyLastCode = useCallback(async () => {
     let code: string | null;
     try {
-      code = await invoke<string | null>("read_last_code_block", { paneId });
+      code = await paneInvoke<string | null>(paneId, "read_last_code_block", {
+        paneId,
+      });
     } catch {
       onToast?.("error", "Aucune conversation Claude dans cet onglet");
       return;

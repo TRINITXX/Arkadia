@@ -632,28 +632,7 @@ export function App() {
       return next;
     });
   }, []);
-  // So does Claude finishing a turn in it, once it has kept waiting for
-  // REVEAL_ON_WAITING_MS.
-  const prevPaneStatesRef = useRef(effectivePaneStates);
-  useEffect(() => {
-    const prev = prevPaneStatesRef.current;
-    prevPaneStatesRef.current = effectivePaneStates;
-    const timers = revealTimers.current;
-    const { entered, left } = waitingTransitions(prev, effectivePaneStates);
-    for (const paneId of left) {
-      clearTimeout(timers.get(paneId)?.timer);
-      timers.delete(paneId);
-    }
-    for (const paneId of entered) {
-      const tabId = paneToTab.current.get(paneId);
-      if (!tabId) continue;
-      const timer = setTimeout(() => {
-        timers.delete(paneId);
-        revealSidebarTab(tabId);
-      }, REVEAL_ON_WAITING_MS);
-      timers.set(paneId, { tabId, timer });
-    }
-  }, [effectivePaneStates, revealSidebarTab]);
+  // (Claude finishing a turn in it does too: the effect after `displayPaneStates`.)
   useEffect(() => {
     const timers = revealTimers.current;
     return () => {
@@ -693,6 +672,22 @@ export function App() {
     remoteTabsRef.current = remote.tabs;
   }, [remote.tabs]);
   const peerState = usePeerState().state;
+  // What the sidebar and tab bar chip: this machine's tabs and the other's.
+  const displayAccountMarks = useMemo(
+    () =>
+      Object.keys(remote.accountMarks).length === 0
+        ? accountMarks
+        : { ...remote.accountMarks, ...accountMarks },
+    [remote.accountMarks, accountMarks],
+  );
+  // The panes the prompt bar shows for: this machine's and the other's.
+  const displayClaudePaneIds = useMemo(
+    () =>
+      remote.claudePaneIds.size === 0
+        ? claudePaneIds
+        : new Set([...remote.claudePaneIds, ...claudePaneIds]),
+    [remote.claudePaneIds, claudePaneIds],
+  );
 
   // Alexis's tastes follow him from one machine to the other: the user's
   // changes are dated here, and the other machine's newer ones come in through
@@ -892,7 +887,8 @@ export function App() {
   // The bottom prompt bar only shows when the active pane is a (sticky) Claude
   // session — see `claudePaneIds`.
   const activePaneIsClaude =
-    !!activePaneIdOfActiveTab && claudePaneIds.has(activePaneIdOfActiveTab);
+    !!activePaneIdOfActiveTab &&
+    displayClaudePaneIds.has(activePaneIdOfActiveTab);
 
   // A phone watching a pane resizes it to its own screen. Any click or key in
   // this window gives the desktop's size back: to the pane under the pointer,
@@ -936,6 +932,31 @@ export function App() {
         : { ...remote.paneAgentStates, ...badgePaneStates },
     [remote.paneAgentStates, badgePaneStates],
   );
+  // A tab hidden from the sidebar « Actifs » list lists again when Claude
+  // finishes a turn in it, once it has kept waiting for REVEAL_ON_WAITING_MS:
+  // the other machine's tabs too, whose panes `paneToTab` does not hold.
+  const prevPaneStatesRef = useRef(displayPaneStates);
+  useEffect(() => {
+    const prev = prevPaneStatesRef.current;
+    prevPaneStatesRef.current = displayPaneStates;
+    const timers = revealTimers.current;
+    const { entered, left } = waitingTransitions(prev, displayPaneStates);
+    for (const paneId of left) {
+      clearTimeout(timers.get(paneId)?.timer);
+      timers.delete(paneId);
+    }
+    for (const paneId of entered) {
+      const tabId =
+        paneToTab.current.get(paneId) ??
+        remoteTabOfPane(remoteTabsRef.current, paneId)?.id;
+      if (!tabId) continue;
+      const timer = setTimeout(() => {
+        timers.delete(paneId);
+        revealSidebarTab(tabId);
+      }, REVEAL_ON_WAITING_MS);
+      timers.set(paneId, { tabId, timer });
+    }
+  }, [displayPaneStates, revealSidebarTab]);
 
   // The « Rappels » tab's badge and stamp: a new object only when the menu
   // would show something else, not every minute.
@@ -1022,17 +1043,29 @@ export function App() {
   // the tab's Claude, as after Windows' snipping tool, and the cursor waits
   // there for the prompt.
   const pasteSnipInClaude = useCallback(() => {
-    const tab = artifactTabsRef.current.find(
+    const local = artifactTabsRef.current.find(
       (t) => t.id === activeTabIdRef.current,
     );
+    const tab =
+      local ??
+      remoteTabsRef.current.find((t) => t.id === activeTabIdRef.current);
     if (!tab) return;
     const paneId = snipTarget(
       tab.activePaneId,
       collectPaneIds(tab.tree),
-      claudePaneIds,
+      displayClaudePaneIds,
     );
     if (!paneId) {
       pushToast("info", "Capture copiée : aucun Claude dans cet onglet");
+      return;
+    }
+    // Alt+V pastes the clipboard of the machine Claude runs on: the capture
+    // is on this one, and no link carries an image to the other.
+    if (!local) {
+      pushToast(
+        "info",
+        "Capture copiée sur cette machine : le Claude de l'autre machine ne peut pas la coller",
+      );
       return;
     }
     focusPaneElement(paneId);
@@ -1040,7 +1073,7 @@ export function App() {
       sessionId: paneId,
       bytes: [0x1b, 0x76],
     }).catch(() => {});
-  }, [claudePaneIds, pushToast]);
+  }, [displayClaudePaneIds, pushToast]);
   const onSnipFailed = useCallback(
     (message: string) => pushToast("error", `Capture impossible : ${message}`),
     [pushToast],
@@ -3302,7 +3335,10 @@ export function App() {
       }),
       ...subscribeAlso<BellPayload>("terminal-bell", (payload) => {
         const paneId = payload.session_id;
-        const tabId = paneToTab.current.get(paneId);
+        // A pane of the other machine: its tab is in the merged list.
+        const tabId =
+          paneToTab.current.get(paneId) ??
+          remoteTabOfPane(remoteTabsRef.current, paneId)?.id;
         if (!tabId) return;
         setBellTabs((prev) =>
           prev[tabId] ? prev : { ...prev, [tabId]: true },
@@ -4691,7 +4727,7 @@ export function App() {
           )}
           onNewTabHostChange={setNewTabHost}
           hiddenTabIds={hiddenSidebarTabIds}
-          accountMarks={accountMarks}
+          accountMarks={displayAccountMarks}
           update={updateReady}
           remindersPanel={
             <RemindersButton
@@ -4732,7 +4768,7 @@ export function App() {
           tabs={visibleTabs}
           activeTabId={activeTabId}
           bellTabs={bellTabs}
-          accountMarks={accountMarks}
+          accountMarks={displayAccountMarks}
           onActivate={(tabId) => {
             setSessionPreview(null);
             onActivateTab(tabId);
@@ -4915,7 +4951,7 @@ export function App() {
                   </div>
                 ))}
               {!sessionPreview &&
-                activeProject &&
+                shownProject &&
                 promptBarEnabled &&
                 activePaneIsClaude && (
                   <FloatingPromptBar

@@ -1,8 +1,9 @@
 /**
  * What the desktop's sidebar and tab bar read, rebuilt from the brain's
- * snapshot (`remoteSnapshot.ts`): the snapshot keeps neither a project's
- * path, nor a workspace's id and fold state, nor a pane's agent state, so
- * the page derives them. Pure, so it is tested without a screen.
+ * snapshot (`remoteSnapshot.ts`): the snapshot keeps neither a workspace's
+ * id and fold state, nor a pane's agent state (a desktop built before
+ * 18/12/2026: nor a project's path), so the page derives them. Pure, so it
+ * is tested without a screen.
  */
 
 import type { AgentStateValue } from "@/lib/agentState";
@@ -115,8 +116,8 @@ export function sidebarFromSnapshot(snapshot: RemoteSnapshot): ClientSidebar {
   const toProject = (p: RemoteProject, extra: Partial<Project>): Project => ({
     id: p.id,
     name: p.name,
-    // Not in the snapshot: the sidebar only shows it as a tooltip.
-    path: "",
+    // The sidebar only shows it as a tooltip; an older desktop sends none.
+    path: p.path ?? "",
     color: p.color,
     order: projects.length,
     ...extra,

@@ -116,11 +116,41 @@ describe("remoteHostFromSnapshot", () => {
       expect(p.host).toBe("pc1");
       // The remote machine's workspace means nothing here.
       expect(p.workspaceId).toBeUndefined();
-      expect(p.activeOrder).toBeUndefined();
     }
     expect(data.projects.map((p) => p.order)).toEqual([0, 1, 2]);
     // The shared project's tab still comes back, to sit under the local row.
     expect(data.tabs.map((t) => t.projectId)).toEqual(["shared"]);
+  });
+
+  it("keeps a remote-only project's folder and its place in the « Actifs » list, after the local ordered ones", () => {
+    const data = remoteHostFromSnapshot(
+      snapshot([
+        { ...project("first"), path: "C:/code/first" },
+        { ...project("second"), path: "C:/code/second" },
+      ]),
+      new Set(),
+      "pc1",
+    );
+    expect(data.projects.map((p) => [p.path, p.activeOrder])).toEqual([
+      ["C:/code/first", 10_000],
+      ["C:/code/second", 10_001],
+    ]);
+  });
+
+  it("returns the account chip of each tab, and the terminal panes that ran Claude", () => {
+    const marked = tab("t1", [
+      pane("claude", { claude: true }),
+      pane("chat", { claude: true, chat: true }),
+      pane("shell"),
+    ]);
+    marked.account = { label: "Perso", color: "#0af" };
+    const data = remoteHostFromSnapshot(
+      snapshot([project("a", [marked, tab("t2", [pane("p2")])])]),
+      new Set(["a"]),
+      "mac",
+    );
+    expect(data.accountMarks).toEqual({ t1: marked.account });
+    expect([...data.claudePaneIds]).toEqual(["claude"]);
   });
 
   it("keeps the tabs of a remote-only project", () => {

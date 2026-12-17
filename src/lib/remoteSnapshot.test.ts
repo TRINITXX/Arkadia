@@ -171,7 +171,15 @@ describe("buildRemoteSnapshot", () => {
     expect(snap.groups).toEqual([
       {
         name: null,
-        projects: [{ id: "site", name: "site", color: "#f00", tabs: [] }],
+        projects: [
+          {
+            id: "site",
+            name: "site",
+            path: "C:/site",
+            color: "#f00",
+            tabs: [],
+          },
+        ],
       },
     ]);
   });
@@ -235,8 +243,19 @@ describe("buildRemoteSnapshot", () => {
     );
     expect(sidebarFromSnapshot(snap).paneAgentStates).toEqual({
       "t1-p0": { ...finished, session_id: "" },
-      "t1-p1": { ...working, tool: undefined },
+      "t1-p1": working,
     });
+  });
+
+  it("sends a project's folder, for the other machine's tooltip", () => {
+    const snap = buildRemoteSnapshot(
+      input({
+        projects: [project("arkadia", { path: "C:/code/arkadia" })],
+        activeProjectIds: new Set(["arkadia"]),
+      }),
+    );
+    expect(snap.active[0].path).toBe("C:/code/arkadia");
+    expect(sidebarFromSnapshot(snap).projects[0].path).toBe("C:/code/arkadia");
   });
 
   it("sends a chat's folder, none for a terminal (its shell's isn't Claude's)", () => {

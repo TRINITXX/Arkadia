@@ -95,6 +95,11 @@ pub const COMMANDS: &[&str] = &[
     "request_render",
     "set_shown_panes",
     "chat_command",
+    // The terminal's input rail: « messages only » and the last code block,
+    // named by `paneId` (`call_pane`).
+    "messages_only_get",
+    "messages_only_set",
+    "read_last_code_block",
 ];
 
 /// Events pc1 hears from the Mac. `terminal-render` only for the Mac panes
@@ -507,6 +512,9 @@ pub(super) fn snapshot_ids(snapshot: &Value) -> (HashSet<String>, HashSet<String
 fn call_pane<'a>(cmd: &str, args: &'a Value) -> Option<&'a str> {
     match cmd {
         "chat_command" => args["command"]["chatId"].as_str(),
+        "messages_only_get" | "messages_only_set" | "read_last_code_block" => {
+            args["paneId"].as_str()
+        }
         _ => args["sessionId"].as_str(),
     }
 }
@@ -1643,6 +1651,9 @@ mod tests {
                 json!({"sessionId": MAC_PANE, "cols": 80, "rows": 24}),
             ),
             ("request_render", json!({"sessionId": MAC_PANE})),
+            ("messages_only_get", json!({"paneId": MAC_PANE})),
+            ("messages_only_set", json!({"paneId": MAC_PANE, "on": true})),
+            ("read_last_code_block", json!({"paneId": MAC_PANE})),
         ] {
             assert!(link.call(invoke(cmd, args), now).is_ok(), "{cmd}");
         }
@@ -1656,6 +1667,9 @@ mod tests {
             ("send_input", json!({"sessionId": PC1_PANE, "bytes": [97]})),
             ("send_input", json!({"sessionId": "nope", "bytes": [97]})),
             ("send_input", json!({"bytes": [97]})),
+            // The rail's commands name their pane as `paneId`, on the Mac's.
+            ("read_last_code_block", json!({"paneId": PC1_PANE})),
+            ("messages_only_get", json!({"sessionId": MAC_PANE})),
         ] {
             assert!(
                 link.call(invoke(cmd, args.clone()), now).is_err(),
@@ -1663,12 +1677,14 @@ mod tests {
             );
         }
         let sent = texts(&mut rx);
-        assert_eq!(sent.len(), 3);
+        assert_eq!(sent.len(), 6);
         assert_eq!(sent[0]["t"], "peerInvoke");
         assert_eq!(sent[0]["cmd"], "send_input");
         assert_eq!(sent[0]["args"]["sessionId"], MAC_PANE);
+        assert_eq!(sent[5]["cmd"], "read_last_code_block");
+        assert_eq!(sent[5]["args"]["paneId"], MAC_PANE);
         let ids: HashSet<u64> = sent.iter().map(|m| m["id"].as_u64().unwrap()).collect();
-        assert_eq!(ids.len(), 3, "one id per call");
+        assert_eq!(ids.len(), 6, "one id per call");
     }
 
     #[test]
