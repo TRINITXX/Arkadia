@@ -600,4 +600,12 @@ describe("buildRemoteSnapshot", () => {
     ]);
     expect(snap.promptButtons).toBeNull();
   });
+
+  it("carries the shared settings and their dates, and none from an input without", () => {
+    const shared = { values: { paletteId: "wez" }, at: { paletteId: 5 } };
+    expect(
+      buildRemoteSnapshot(input({ sharedSettings: shared })).sharedSettings,
+    ).toEqual(shared);
+    expect(buildRemoteSnapshot(input({})).sharedSettings).toBeUndefined();
+  });
 });

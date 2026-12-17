@@ -28,6 +28,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { macFolderFor } from "../src/lib/macProject.ts";
+import { SHARED_SETTINGS } from "../src/lib/sharedSettings.ts";
+
+// The list of tastes lives in src/lib/sharedSettings.ts (also what the two
+// machines keep in step through the peer link); re-exported for the tests.
+export { SHARED_SETTINGS };
 
 const STORE_DIR = "Library/Application Support/com.trinitx.arkadia";
 const ARKADIA_DIR = "Library/Application Support/Arkadia";
@@ -219,30 +224,6 @@ export function mergeStore(macStore, plan, imported) {
     clashes,
   };
 }
-
-/**
- * Store keys (src/store.ts) that are Alexis's tastes, the same on every
- * machine. Left out on purpose: `font` (its size suits pc1's screen), `useWebGPU`
- * (per GPU), `autoSwitchOnLimit` (account rotation runs on pc1 only), the legacy
- * `popupEnabled` (read only when `notifStyle` is absent), and every
- * state key (projects, tabs, open panel, quota, new-tab host).
- */
-export const SHARED_SETTINGS = [
-  "autoRestoreSession",
-  "autoScrollReplyEnabled",
-  "backgroundId",
-  "customPalette",
-  "editorProtocol",
-  "messageFramesEnabled",
-  "navRailEnabled",
-  "notifFullscreen",
-  "notifStyle",
-  "notifWidth",
-  "paletteId",
-  "promptBarEnabled",
-  "scrollbackLines",
-  "toolDensity",
-];
 
 /** pc1's tastes copied over the Mac's store; keys pc1 lacks stay as they are. */
 export function copySettings(macStore, pc1Store) {

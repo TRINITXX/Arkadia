@@ -198,6 +198,7 @@ import {
 } from "@/lib/frameStore";
 import { forgetDictationPane } from "@/lib/dictationMute";
 import { useRemoteSnapshot } from "@/lib/useRemoteSnapshot";
+import { useSharedSettings } from "@/lib/useSharedSettings";
 import { useRemoteActions } from "@/lib/useRemoteActions";
 import { useUpdateReady } from "@/lib/useUpdateReady";
 import {
@@ -686,6 +687,138 @@ export function App() {
     remoteTabsRef.current = remote.tabs;
   }, [remote.tabs]);
   const peerState = usePeerState().state;
+
+  // Alexis's tastes follow him from one machine to the other: the user's
+  // changes are dated here, and the other machine's newer ones come in through
+  // the same setters, without a date of their own (`useSharedSettings`).
+  const sharedValues = useMemo(
+    () => ({
+      autoRestoreSession,
+      autoScrollReplyEnabled,
+      backgroundId,
+      customPalette,
+      editorProtocol,
+      messageFramesEnabled,
+      navRailEnabled,
+      notifFullscreen,
+      notifStyle,
+      notifWidth,
+      paletteId,
+      promptBarEnabled,
+      scrollbackLines,
+      toolDensity,
+    }),
+    [
+      autoRestoreSession,
+      autoScrollReplyEnabled,
+      backgroundId,
+      customPalette,
+      editorProtocol,
+      messageFramesEnabled,
+      navRailEnabled,
+      notifFullscreen,
+      notifStyle,
+      notifWidth,
+      paletteId,
+      promptBarEnabled,
+      scrollbackLines,
+      toolDensity,
+    ],
+  );
+  // Received values were validated like the store's (`validateSharedSetting`):
+  // the casts only restate what it checked.
+  const applyShared = useMemo(
+    () => ({
+      autoRestoreSession: (v: unknown) => setAutoRestoreSession(v as boolean),
+      autoScrollReplyEnabled: (v: unknown) =>
+        setAutoScrollReplyEnabled(v as boolean),
+      backgroundId: (v: unknown) => setBackgroundId(v as BackgroundId),
+      customPalette: (v: unknown) => setCustomPalette(v as CustomPalette),
+      editorProtocol: (v: unknown) => setEditorProtocol(v as EditorProtocol),
+      messageFramesEnabled: (v: unknown) =>
+        setMessageFramesEnabled(v as boolean),
+      navRailEnabled: (v: unknown) => setNavRailEnabled(v as boolean),
+      notifFullscreen: (v: unknown) => setNotifFullscreen(v as boolean),
+      notifStyle: (v: unknown) => setNotifStyle(v as NotifStyle),
+      notifWidth: (v: unknown) => setNotifWidth(v as number),
+      paletteId: (v: unknown) => setPaletteId(v as PaletteId),
+      promptBarEnabled: (v: unknown) => setPromptBarEnabled(v as boolean),
+      scrollbackLines: (v: unknown) => setScrollbackLines(v as number),
+      toolDensity: (v: unknown) => setToolDensity(v as ToolDensity),
+    }),
+    [],
+  );
+  const shared = useSharedSettings({
+    loaded,
+    current: sharedValues,
+    apply: applyShared,
+    peer: peerState,
+  });
+  const sharedDates = shared.dates;
+  const loadSettingDates = shared.loadDates;
+  // What the settings dialog calls: the page's setter, then the date.
+  const sharedStamp = shared.stamp;
+  const changeShared = useMemo(
+    () => ({
+      autoRestoreSession: (v: boolean) => {
+        setAutoRestoreSession(v);
+        sharedStamp("autoRestoreSession");
+      },
+      autoScrollReplyEnabled: (v: boolean) => {
+        setAutoScrollReplyEnabled(v);
+        sharedStamp("autoScrollReplyEnabled");
+      },
+      backgroundId: (v: BackgroundId) => {
+        setBackgroundId(v);
+        sharedStamp("backgroundId");
+      },
+      customPalette: (v: CustomPalette) => {
+        setCustomPalette(v);
+        sharedStamp("customPalette");
+      },
+      editorProtocol: (v: EditorProtocol) => {
+        setEditorProtocol(v);
+        sharedStamp("editorProtocol");
+      },
+      messageFramesEnabled: (v: boolean) => {
+        setMessageFramesEnabled(v);
+        sharedStamp("messageFramesEnabled");
+      },
+      navRailEnabled: (v: boolean) => {
+        setNavRailEnabled(v);
+        sharedStamp("navRailEnabled");
+      },
+      notifFullscreen: (v: boolean) => {
+        setNotifFullscreen(v);
+        sharedStamp("notifFullscreen");
+      },
+      notifStyle: (v: NotifStyle) => {
+        setNotifStyle(v);
+        sharedStamp("notifStyle");
+      },
+      notifWidth: (v: number) => {
+        setNotifWidth(v);
+        sharedStamp("notifWidth");
+      },
+      paletteId: (v: PaletteId) => {
+        setPaletteId(v);
+        sharedStamp("paletteId");
+      },
+      promptBarEnabled: (v: boolean) => {
+        setPromptBarEnabled(v);
+        sharedStamp("promptBarEnabled");
+      },
+      scrollbackLines: (v: number) => {
+        setScrollbackLines(v);
+        sharedStamp("scrollbackLines");
+      },
+      toolDensity: (v: ToolDensity) => {
+        setToolDensity(v);
+        sharedStamp("toolDensity");
+      },
+    }),
+    [sharedStamp],
+  );
   const displayTabs = useMemo(
     () =>
       withFocusedPanes(mergeTabs(tabs, remote.tabs), remoteFocus, LOCAL_HOST),
@@ -826,6 +959,7 @@ export function App() {
       activeTabIdByProject: selection.activeTabIdByProject,
       reminders: remindersSignal,
       artifacts,
+      sharedSettings: shared.payload,
     }),
     [
       projects,
@@ -845,6 +979,7 @@ export function App() {
       selection,
       remindersSignal,
       artifacts,
+      shared.payload,
     ],
   );
   useRemoteSnapshot(loaded, remoteSnapshotInput);
@@ -1473,6 +1608,7 @@ export function App() {
         setAutoRestoreSession(state.autoRestoreSession);
         setAutoSwitchOnLimit(state.autoSwitchOnLimit);
         setNewTabHost(state.newTabHost);
+        loadSettingDates(state.sharedSettingDates);
 
         // The Rust side outlives a webview reload — the freeze watchdog forces
         // one — and pane ids ARE its session ids, so the tabs are rebuilt on
@@ -1548,7 +1684,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadSettingDates]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -1579,6 +1715,7 @@ export function App() {
         autoRestoreSession,
         autoSwitchOnLimit,
         newTabHost,
+        sharedSettingDates: sharedDates,
       });
     }, 500);
     return () => clearTimeout(t);
@@ -1610,6 +1747,7 @@ export function App() {
     autoRestoreSession,
     autoSwitchOnLimit,
     newTabHost,
+    sharedDates,
   ]);
 
   // The notification is triggered by the Rust backend, so mirror its style and
@@ -4919,39 +5057,39 @@ export function App() {
         promptButtons={promptButtons}
         onChangePromptButtons={setPromptButtons}
         promptBarEnabled={promptBarEnabled}
-        onChangePromptBarEnabled={setPromptBarEnabled}
+        onChangePromptBarEnabled={changeShared.promptBarEnabled}
         font={font}
         onChangeFont={setFont}
         paletteId={paletteId}
-        onChangePaletteId={setPaletteId}
+        onChangePaletteId={changeShared.paletteId}
         backgroundId={backgroundId}
-        onChangeBackgroundId={setBackgroundId}
+        onChangeBackgroundId={changeShared.backgroundId}
         useWebGPU={useWebGPU}
         onChangeUseWebGPU={setUseWebGPU}
         scrollbackLines={scrollbackLines}
-        onChangeScrollbackLines={setScrollbackLines}
+        onChangeScrollbackLines={changeShared.scrollbackLines}
         customPalette={customPalette}
-        onChangeCustomPalette={setCustomPalette}
+        onChangeCustomPalette={changeShared.customPalette}
         editorProtocol={editorProtocol}
-        onChangeEditorProtocol={setEditorProtocol}
+        onChangeEditorProtocol={changeShared.editorProtocol}
         notifStyle={notifStyle}
-        onChangeNotifStyle={setNotifStyle}
+        onChangeNotifStyle={changeShared.notifStyle}
         notifFullscreen={notifFullscreen}
-        onChangeNotifFullscreen={setNotifFullscreen}
+        onChangeNotifFullscreen={changeShared.notifFullscreen}
         notifWidth={notifWidth}
-        onChangeNotifWidth={setNotifWidth}
+        onChangeNotifWidth={changeShared.notifWidth}
         navRailEnabled={navRailEnabled}
-        onChangeNavRailEnabled={setNavRailEnabled}
+        onChangeNavRailEnabled={changeShared.navRailEnabled}
         messageFramesEnabled={messageFramesEnabled}
-        onChangeMessageFramesEnabled={setMessageFramesEnabled}
+        onChangeMessageFramesEnabled={changeShared.messageFramesEnabled}
         autoScrollReplyEnabled={autoScrollReplyEnabled}
-        onChangeAutoScrollReplyEnabled={setAutoScrollReplyEnabled}
+        onChangeAutoScrollReplyEnabled={changeShared.autoScrollReplyEnabled}
         autoRestoreSession={autoRestoreSession}
-        onChangeAutoRestoreSession={setAutoRestoreSession}
+        onChangeAutoRestoreSession={changeShared.autoRestoreSession}
         autoSwitchOnLimit={autoSwitchOnLimit}
         onChangeAutoSwitchOnLimit={setAutoSwitchOnLimit}
         toolDensity={toolDensity}
-        onChangeToolDensity={setToolDensity}
+        onChangeToolDensity={changeShared.toolDensity}
       />
       <Toaster
         toasts={toasts}

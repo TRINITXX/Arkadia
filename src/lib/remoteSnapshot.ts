@@ -30,6 +30,7 @@ import {
 } from "@/lib/pseudoAccounts";
 import { collectPaneIds } from "@/lib/paneTree";
 import { paneTabTitle } from "@/lib/paneTitle";
+import type { SharedSettingsPayload } from "@/lib/sharedSettings";
 import type { RemoteRemindersSignal } from "@/lib/remoteReminders";
 import type {
   PaneChat,
@@ -187,6 +188,10 @@ export interface RemoteSnapshot {
    *  device: a tab without one is absent. Absent from a desktop built before
    *  15/12/2026: no panel on the client. */
   artifacts?: Record<string, RemoteArtifacts>;
+  /** Alexis's tastes and the date of each one's last change, for the other
+   *  machine's Arkadia (`mergeSharedSettings`). The phone and the client
+   *  devices ignore it. Absent from a desktop built before 17/12/2026. */
+  sharedSettings?: SharedSettingsPayload;
 }
 
 export interface RemoteSnapshotInput {
@@ -208,6 +213,7 @@ export interface RemoteSnapshotInput {
   activeTabIdByProject: Record<string, string>;
   reminders?: RemoteRemindersSignal;
   artifacts?: ArtifactsByTab;
+  sharedSettings?: SharedSettingsPayload;
 }
 
 export function badgeOf(state: AgentStateValue | undefined): RemoteBadge {
@@ -413,5 +419,6 @@ export function buildRemoteSnapshot(
     activeTabIdByProject: input.activeTabIdByProject,
     reminders: input.reminders,
     artifacts: input.artifacts && remoteArtifacts(input.artifacts),
+    sharedSettings: input.sharedSettings,
   };
 }

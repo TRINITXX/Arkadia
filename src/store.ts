@@ -46,6 +46,11 @@ import {
   type SessionSnapshot,
 } from "@/lib/sessionSnapshot";
 import { storeIsHealthy } from "@/lib/storeHealth";
+import {
+  readSettingDates,
+  type SettingDates,
+  type SharedSettingKey,
+} from "@/lib/sharedSettings";
 import { dedupeProjectsByPath } from "@/lib/externalAction";
 
 // A `tauri dev` copy keeps its own file: it must never rewrite the daily
@@ -82,6 +87,7 @@ const KEY_AUTO_RESTORE_SESSION = "autoRestoreSession";
 const KEY_AUTO_SWITCH_ON_LIMIT = "autoSwitchOnLimit";
 const KEY_NEW_TAB_HOST = "newTabHost";
 const KEY_LIMIT_STATE = "limitState";
+const KEY_SHARED_SETTING_DATES = "sharedSettingDates";
 
 const FONT_SIZE_MIN = 10;
 const FONT_SIZE_MAX = 28;
@@ -148,6 +154,11 @@ export interface PersistedState {
   autoSwitchOnLimit: boolean;
   /** Which machine new tabs open on (the sidebar's two-logo switch). */
   newTabHost: Host;
+  /**
+   * When each shared taste last changed here (`SHARED_SETTINGS`): the other
+   * machine's copy wins only when its date is newer. No date reads as 0.
+   */
+  sharedSettingDates: SettingDates;
 }
 
 const DEFAULT_STATE: PersistedState = {
@@ -176,6 +187,7 @@ const DEFAULT_STATE: PersistedState = {
   autoRestoreSession: false,
   autoSwitchOnLimit: true,
   newTabHost: isMacOS ? "mac" : "pc1",
+  sharedSettingDates: {},
 };
 
 /** Reads a boolean store key, defaulting to `fallback`. */
@@ -235,6 +247,64 @@ function normalizeScrollbackLines(raw: unknown): number {
     SCROLLBACK_LINES_MAX,
     Math.max(SCROLLBACK_LINES_MIN, Math.round(raw)),
   );
+}
+
+/**
+ * A shared taste received from the other machine, validated as `loadState`
+ * reads it: the value as the store would hold it, or `undefined` when it is
+ * not acceptable (wrong type, unknown id, bad colour). A number out of range
+ * is clamped, as at load.
+ */
+export function validateSharedSetting(
+  key: SharedSettingKey,
+  raw: unknown,
+): unknown | undefined {
+  // The normalizers answer a default for what they refuse: a value that does
+  // not come back as itself was not valid.
+  const same = <T>(normalized: T): T | undefined =>
+    normalized === raw ? normalized : undefined;
+  const count = (normalize: (n: unknown) => number): number | undefined =>
+    typeof raw === "number" && Number.isFinite(raw)
+      ? normalize(raw)
+      : undefined;
+  switch (key) {
+    case "autoRestoreSession":
+    case "autoScrollReplyEnabled":
+    case "messageFramesEnabled":
+    case "navRailEnabled":
+    case "notifFullscreen":
+    case "promptBarEnabled":
+      return typeof raw === "boolean" ? raw : undefined;
+    case "backgroundId":
+      // `resolveBackgroundId` tests with `in`: refuse names of Object.prototype.
+      return typeof raw === "string" && !(raw in Object.prototype)
+        ? same(resolveBackgroundId(raw))
+        : undefined;
+    case "paletteId":
+      return same(normalizePaletteId(raw));
+    case "editorProtocol":
+      return same(normalizeEditorProtocol(raw));
+    case "notifStyle":
+      return same(normalizeNotifStyle(raw, undefined));
+    case "toolDensity":
+      return same(normalizeToolDensity(raw));
+    case "notifWidth":
+      return count(normalizeNotifWidth);
+    case "scrollbackLines":
+      return count(normalizeScrollbackLines);
+    case "customPalette": {
+      if (typeof raw !== "object" || raw === null) return undefined;
+      const x = raw as Record<string, unknown>;
+      const palette = normalizeCustomPalette(raw);
+      const ansi = Array.isArray(x.ansi) ? x.ansi : [];
+      const exact =
+        x.bg === palette.bg &&
+        x.fg === palette.fg &&
+        ansi.length === palette.ansi.length &&
+        palette.ansi.every((c, i) => ansi[i] === c);
+      return exact ? palette : undefined;
+    }
+  }
 }
 
 /**
@@ -551,6 +621,9 @@ export async function loadState(
     KEY_AUTO_SWITCH_ON_LIMIT,
   );
   const rawNewTabHost = await store.get<unknown>(KEY_NEW_TAB_HOST);
+  const rawSharedSettingDates = await store.get<unknown>(
+    KEY_SHARED_SETTING_DATES,
+  );
 
   return {
     projects: dedupeProjectsByPath(
@@ -606,6 +679,7 @@ export async function loadState(
       DEFAULT_STATE.autoSwitchOnLimit,
     ),
     newTabHost: normalizeNewTabHost(rawNewTabHost),
+    sharedSettingDates: readSettingDates(rawSharedSettingDates),
   };
 }
 
@@ -692,6 +766,7 @@ export async function saveState(state: PersistedState): Promise<void> {
   await store.set(KEY_AUTO_RESTORE_SESSION, state.autoRestoreSession);
   await store.set(KEY_AUTO_SWITCH_ON_LIMIT, state.autoSwitchOnLimit);
   await store.set(KEY_NEW_TAB_HOST, state.newTabHost);
+  await store.set(KEY_SHARED_SETTING_DATES, state.sharedSettingDates);
   // Never clobber the previous session's snapshot with an empty one: after a
   // relaunch the tabs start empty, and this key IS what "restore previous
   // session" reads.
