@@ -138,14 +138,13 @@ struct Server {
 }
 
 fn spawn(command: &[String], tx: &Sender<Event>) -> std::io::Result<Server> {
-    // From here on, what this process starts dies with it, however it ends.
-    job::bind_self();
-    let mut child = Command::new(&command[0])
-        .args(&command[1..])
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()?;
+        .stderr(Stdio::inherit());
+    // What this process starts dies with it, however it ends.
+    let mut child = job::spawn(&mut cmd)?;
     let stdin = child.stdin.take();
     if let Some(stdout) = child.stdout.take() {
         pump(stdout, tx.clone(), Event::Server, Event::ServerGone);
