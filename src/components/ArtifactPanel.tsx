@@ -471,24 +471,27 @@ export function ArtifactPanel({
           )}
           {!isChrome(active) && !isSimulator(active) && (
             <>
-              <button
-                type="button"
-                onClick={() => void toggleSnip()}
-                className={
-                  snipping
-                    ? `${iconButton} bg-[#d4af37] text-zinc-900 hover:bg-[#d4af37] hover:text-zinc-900`
-                    : iconButton
-                }
-                title={
-                  snipping
-                    ? "Annuler la capture"
-                    : "Capturer une zone et la coller dans Claude"
-                }
-                aria-label="Capturer une zone de l'artefact"
-                aria-pressed={snipping}
-              >
-                <Scissors size={14} />
-              </button>
+              {/* Region capture is Windows only (no snapshot of the artifact on the Mac). */}
+              {!isMacOS && (
+                <button
+                  type="button"
+                  onClick={() => void toggleSnip()}
+                  className={
+                    snipping
+                      ? `${iconButton} bg-[#d4af37] text-zinc-900 hover:bg-[#d4af37] hover:text-zinc-900`
+                      : iconButton
+                  }
+                  title={
+                    snipping
+                      ? "Annuler la capture"
+                      : "Capturer une zone et la coller dans Claude"
+                  }
+                  aria-label="Capturer une zone de l'artefact"
+                  aria-pressed={snipping}
+                >
+                  <Scissors size={14} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>

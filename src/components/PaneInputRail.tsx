@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { paneInvoke } from "@/lib/paneTransport";
+import { isRemote, paneInvoke } from "@/lib/paneTransport";
 import {
   Check,
   CornerDownLeft,
@@ -10,6 +10,7 @@ import {
   Mic,
   Square,
 } from "lucide-react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { FilePicker, prefetchPhotos } from "@/components/FilePicker";
 import { measureCellSize } from "@/lib/cellSize";
 import { copiedCodeMessage } from "@/lib/codeCopy";
@@ -18,6 +19,7 @@ import { getFrame, usePaneFrameSelector } from "@/lib/frameStore";
 import { focusPaneElement } from "@/lib/paneFocus";
 import { quotePathsForPrompt } from "@/lib/pickerPrompt";
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
+import { isMacOS } from "@/lib/platform";
 import { claimEnter } from "@/lib/railEnter";
 import type { RemoteDictation } from "@/lib/useRemoteDictation";
 import {
@@ -305,12 +307,48 @@ export function PaneInputRail({
 
   const insertFiles = useCallback(
     (paths: string[]) => {
-      const text = quotePathsForPrompt(paths);
+      // A file of this machine means nothing to the other one's Claude.
+      if (isRemote(paneId)) {
+        onToast?.(
+          "error",
+          isMacOS
+            ? "Ce fichier est sur le Mac, et cet onglet tourne sur pc1"
+            : "Ce fichier est sur pc1, et cet onglet tourne sur le Mac",
+        );
+        closePicker();
+        return;
+      }
+      // pc1 runs pwsh and the Mac zsh.
+      const text = quotePathsForPrompt(paths, isMacOS ? "posix" : "pwsh");
       if (text) send(Array.from(new TextEncoder().encode(text)));
       closePicker();
     },
-    [send, closePicker],
+    [paneId, onToast, send, closePicker],
   );
+
+  // The Finder dialog may outlive the rail (pane closed or replaced).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // The Mac has no photo roll or downloads folder to list: the button opens
+  // Finder's own dialog and inserts what was chosen the way the picker does.
+  const pickWithFinder = useCallback(async () => {
+    let chosen: string[] | null;
+    try {
+      chosen = await openFileDialog({ multiple: true, directory: false });
+    } catch (e) {
+      if (mountedRef.current) onToast?.("error", `Finder : ${String(e)}`);
+      return;
+    }
+    if (!mountedRef.current) return;
+    if (chosen && chosen.length > 0) insertFiles(chosen);
+    else focusPaneElement(paneId);
+  }, [insertFiles, onToast, paneId]);
 
   // Last known input row. While dictating, Claude Code may replace the `❯` line
   // with its recording UI — the buttons then hold their spot instead of
@@ -444,11 +482,21 @@ export function PaneInputRail({
         </button>
         <button
           type="button"
-          onClick={() => (picking ? closePicker() : setPicking(true))}
+          onClick={() =>
+            isMacOS
+              ? void pickWithFinder()
+              : picking
+                ? closePicker()
+                : setPicking(true)
+          }
           // Warm the listing and its thumbnails while the pointer travels, so the
           // panel usually has something to paint the moment it opens.
-          onMouseEnter={prefetchPhotos}
-          title="Insérer des fichiers (photos, téléchargements)"
+          onMouseEnter={isMacOS ? undefined : prefetchPhotos}
+          title={
+            isMacOS
+              ? "Insérer des fichiers"
+              : "Insérer des fichiers (photos, téléchargements)"
+          }
           aria-label="Insérer des fichiers"
           aria-pressed={picking}
           className={`pointer-events-auto flex size-6 items-center justify-center rounded transition-colors ${
