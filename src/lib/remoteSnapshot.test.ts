@@ -7,6 +7,7 @@ import type {
   Workspace,
 } from "@/types";
 import type { AgentStateValue } from "./agentState";
+import { sidebarFromSnapshot } from "@/client/clientSidebar";
 import { agentStateOf } from "@/mobile/RemoteBadgeDot";
 import {
   badgeOf,
@@ -150,6 +151,7 @@ describe("buildRemoteSnapshot", () => {
             title: "Build",
             badge: "busy",
             question: false,
+            agent: { kind: "busy" },
             claude: true,
             chat: false,
           },
@@ -158,6 +160,7 @@ describe("buildRemoteSnapshot", () => {
             title: "Review",
             badge: "waiting-shell",
             question: false,
+            agent: { kind: "waiting", shellRunning: true },
             claude: true,
             chat: false,
           },
@@ -201,6 +204,38 @@ describe("buildRemoteSnapshot", () => {
     expect(agentStateOf(t1.badge, t1.question)).toMatchObject({
       kind: "busy",
       questionPending: true,
+    });
+  });
+
+  it("sends each badge whole: the other machine draws 🏁 and every ring the same", () => {
+    // Every optional field of both kinds set: none may be dropped on the way.
+    const finished: AgentStateValue = {
+      kind: "waiting",
+      session_id: "s1",
+      shellRunning: true,
+      artifactOpen: true,
+      questionPending: true,
+      visualPending: true,
+      sessionDone: true,
+    };
+    const working: AgentStateValue = {
+      kind: "busy",
+      tool: "Bash",
+      artifactOpen: true,
+      questionPending: true,
+      visualPending: true,
+    };
+    const snap = buildRemoteSnapshot(
+      input({
+        projects: [project("arkadia")],
+        tabs: [tab("t1", "arkadia", ["✳ Fin", "⠂ Build", "pwsh"])],
+        paneStates: { "t1-p0": finished, "t1-p1": working },
+        activeProjectIds: new Set(["arkadia"]),
+      }),
+    );
+    expect(sidebarFromSnapshot(snap).paneAgentStates).toEqual({
+      "t1-p0": { ...finished, session_id: "" },
+      "t1-p1": { ...working, tool: undefined },
     });
   });
 

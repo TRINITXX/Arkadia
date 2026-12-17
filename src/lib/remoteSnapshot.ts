@@ -46,7 +46,8 @@ import type {
 
 /** The sidebar badge: amber = working, green = waiting. Rings: a shell runs
  *  (waiting only), an artifact is open in the tab. The question ring travels
- *  apart (`question`): readers parse these strings by prefix and suffix. */
+ *  apart (`question`): readers parse these strings by prefix and suffix.
+ *  The phone reads these two; the other machine's Arkadia reads `agent`. */
 export type RemoteBadge =
   | "busy"
   | "busy-artifact"
@@ -56,10 +57,47 @@ export type RemoteBadge =
   | "waiting-shell-artifact"
   | null;
 
+/**
+ * A pane's agent state as its own machine draws the badge, every ring and
+ * mark included (🏁, red ring...), minus what changes too often or means
+ * nothing elsewhere (the session id, the busy tool). Sent whole so that a
+ * badge field added later reaches the other machine without touching this
+ * file.
+ */
+export type RemoteAgentState =
+  | Omit<Extract<AgentStateValue, { kind: "busy" }>, "tool">
+  | Omit<Extract<AgentStateValue, { kind: "waiting" }>, "session_id">;
+
+/** What the badge of a pane draws, for the other machine (`agent`). */
+export function remoteAgentOf(
+  state: AgentStateValue | undefined,
+): RemoteAgentState | undefined {
+  if (state?.kind === "busy") {
+    const { tool: _tool, ...rest } = state;
+    return rest;
+  }
+  if (state?.kind === "waiting") {
+    const { session_id: _id, ...rest } = state;
+    return rest;
+  }
+  return undefined;
+}
+
+/** The pane's `agent` field, none without a badge. */
+function agentField(state: AgentStateValue | undefined) {
+  const agent = remoteAgentOf(state);
+  return agent ? { agent } : {};
+}
+
 export interface RemotePane {
   id: string;
   title: string;
   badge: RemoteBadge;
+  /** The badge whole, as `remoteAgentOf` gives it: the other machine's
+   *  Arkadia draws it the same (`badge` and `question` stay for the phone).
+   *  Absent without a badge and from a desktop built before 18/12/2026:
+   *  read `badge` and `question` then. */
+  agent?: RemoteAgentState;
   /** Claude's questions wait for an answer: the badge's green ring. A desktop
    *  built before 02/11/2026 leaves it out: read missing as false. */
   question: boolean;
@@ -338,6 +376,7 @@ function remoteTab(
       title: plainTitle(paneTabTitle(tab.panes[id])),
       badge: badgeOf(paneStates[id]),
       question: questionOf(paneStates[id]),
+      ...agentField(paneStates[id]),
       claude: claudePaneIds.has(id),
       chat: !!tab.panes[id].chat,
       cwd: tab.panes[id].chat?.cwd,

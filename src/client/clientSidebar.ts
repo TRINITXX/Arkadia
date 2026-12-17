@@ -27,9 +27,19 @@ export interface ClientSidebar {
 }
 
 /**
+ * A pane's agent state as the sidebar draws it: the badge whole when the
+ * other machine sends it (`agent`), else rebuilt from its badge and question
+ * ring (a desktop built before 18/12/2026, the 🏁 and red ring then lost).
+ */
+export function paneAgentStateOf(pane: RemotePane): AgentStateValue | null {
+  if (pane.agent?.kind === "busy") return { ...pane.agent };
+  if (pane.agent?.kind === "waiting") return { ...pane.agent, session_id: "" };
+  return agentStateOf(pane.badge, pane.question ?? false);
+}
+
+/**
  * A pane's badge and question ring as the agent state the sidebar draws.
- * The snapshot does not carry a session id (the badge never reads it) nor
- * the finished flag, so a finished chat reads as waiting.
+ * The snapshot does not carry a session id (the badge never reads it).
  */
 export function agentStateOf(
   badge: RemoteBadge,
@@ -139,7 +149,7 @@ export function sidebarFromSnapshot(snapshot: RemoteSnapshot): ClientSidebar {
       tabs.push(tabOf(project, tab));
       if (tab.account) accountMarks[tab.id] = tab.account;
       for (const pane of tab.panes) {
-        const state = agentStateOf(pane.badge, pane.question ?? false);
+        const state = paneAgentStateOf(pane);
         if (state) paneAgentStates[pane.id] = state;
       }
     }
