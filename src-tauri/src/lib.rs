@@ -498,6 +498,7 @@ pub fn run() {
             remote::peer_link::peer_state,
             self_update::update_status,
             self_update::update_apply,
+            self_update::update_defer,
             // macOS only: Claude's own Chrome (`mac_chrome`). Absent
             // elsewhere, so a call there fails as an unknown command.
             #[cfg(target_os = "macos")]
@@ -553,6 +554,8 @@ pub fn run() {
                 dictation_mute::restore_on_exit();
                 // The local model's server Arkadia started goes with it.
                 local_model::on_exit();
+                // macOS: a version put off to the next opening goes in.
+                self_update::on_exit();
                 popup::log_line("[run] exiting");
             }
             tauri::RunEvent::WindowEvent {

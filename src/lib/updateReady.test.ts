@@ -2,12 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { PaneState, Tab } from "@/types";
 import type { AgentStateValue } from "./agentState";
 import {
-  applyDelay,
   busySessions,
   popoverMode,
   popoverTitle,
   formatBuiltAt,
-  IDLE_SETTLE_MS,
   updateErrorText,
   updateLabel,
   updateTooltip,
@@ -64,68 +62,28 @@ describe("busySessions", () => {
   });
 });
 
-describe("applyDelay", () => {
-  it("restarts at once when asked to, sessions or not", () => {
-    expect(applyDelay("now", 0)).toBe(0);
-    expect(applyDelay("now", 3)).toBe(0);
-  });
-
-  it("waits while a session works, then lets the idle settle", () => {
-    expect(applyDelay("whenIdle", 2)).toBeNull();
-    expect(applyDelay("whenIdle", 0)).toBe(IDLE_SETTLE_MS);
-  });
-
-  it("does nothing until asked", () => {
-    expect(applyDelay(null, 0)).toBeNull();
-    expect(applyDelay(null, 1)).toBeNull();
-  });
-});
-
 describe("updateLabel", () => {
   it("is the button's name until a restart is asked for", () => {
-    expect(updateLabel(null, 0)).toBe("Mettre à jour");
-    expect(updateLabel(null, 3)).toBe("Mettre à jour");
-  });
-
-  it("says the restart is under way", () => {
-    expect(updateLabel("now", 0)).toBe("Redémarrage…");
-    expect(updateLabel("whenIdle", 0)).toBe("Redémarrage…");
-  });
-
-  it("counts the sessions a deferred restart waits for, singular or plural", () => {
-    expect(updateLabel("whenIdle", 1)).toBe("Redémarre après 1 session");
-    expect(updateLabel("whenIdle", 2)).toBe("Redémarre après 2 sessions");
+    expect(updateLabel(false)).toBe("Mettre à jour");
+    expect(updateLabel(true)).toBe("Redémarrage…");
   });
 });
 
 describe("popoverMode", () => {
-  it("confirms when nothing works and nothing waits", () => {
-    expect(popoverMode(null, 0)).toBe("confirm");
-  });
-
-  it("offers the choices while a session works or a restart waits", () => {
-    expect(popoverMode(null, 2)).toBe("choose");
-    expect(popoverMode("whenIdle", 1)).toBe("choose");
-    expect(popoverMode("whenIdle", 0)).toBe("choose");
+  it("confirms when nothing works, offers the next opening while a session works", () => {
+    expect(popoverMode(0)).toBe("confirm");
+    expect(popoverMode(2)).toBe("choose");
   });
 });
 
 describe("popoverTitle", () => {
   it("agrees with the number of sessions", () => {
-    expect(popoverTitle(null, 1)).toBe("1 session travaille encore");
-    expect(popoverTitle("whenIdle", 2)).toBe("2 sessions travaillent encore");
-  });
-
-  it("says the waiting restart is near once the sessions are done", () => {
-    expect(popoverTitle("whenIdle", 0)).toBe(
-      "Redémarrage dans quelques secondes",
-    );
+    expect(popoverTitle(1)).toBe("1 session travaille encore");
+    expect(popoverTitle(2)).toBe("2 sessions travaillent encore");
   });
 
   it("asks for confirmation when nothing works", () => {
-    expect(popoverTitle(null, 0)).toBe(
-      "Redémarrer Arkadia pour la mise à jour ?",
-    );
+    expect(popoverTitle(0)).toBe("Redémarrer Arkadia pour la mise à jour ?");
   });
 });
 

@@ -27,9 +27,8 @@ import type { Project, Tab, ToolbarButton } from "@/types";
  * unfolds it. The « Mettre à jour » button, its hook's result made up:
  * `?v=update` (nothing busy), `?v=update-confirm` (the confirmation every
  * click opens, nothing busy), `?v=update-busy` (the popover open on two
- * busy sessions), `?v=update-waiting` (a deferred restart waits, popover open),
- * `?v=update-error` (a refusal under the button). The sidebar folded shows
- * no bottom block, so the button has no folded form.
+ * busy sessions), `?v=update-error` (a refusal under the button). The
+ * sidebar folded shows no bottom block, so the button has no folded form.
  */
 const variant = new URLSearchParams(window.location.search).get("v");
 const folded = variant === "folded";
@@ -378,20 +377,15 @@ const readyUpdate: UpdateReadyView = {
     builtAt: new Date(now - 6 * HOUR).toISOString(),
   },
   busySessions: [],
-  pending: null,
+  restarting: false,
   error: null,
   apply: noopUpdate,
-  cancel: noopUpdate,
+  defer: noopUpdate,
 };
 const UPDATE_VIEWS: Record<string, UpdateReadyView> = {
   update: readyUpdate,
   "update-confirm": readyUpdate,
   "update-busy": { ...readyUpdate, busySessions: workingNow },
-  "update-waiting": {
-    ...readyUpdate,
-    busySessions: workingNow,
-    pending: "whenIdle",
-  },
   "update-error": {
     ...readyUpdate,
     error: "l'outil de remplacement n'a pas démarré : accès refusé",
@@ -399,10 +393,7 @@ const UPDATE_VIEWS: Record<string, UpdateReadyView> = {
 };
 const updateView = variant ? UPDATE_VIEWS[variant] : undefined;
 /** These open the popover, by a click on the button. */
-const opensPopover =
-  variant === "update-confirm" ||
-  variant === "update-busy" ||
-  variant === "update-waiting";
+const opensPopover = variant === "update-confirm" || variant === "update-busy";
 
 /** The toolbar over a folded sidebar: its first button unfolds it. */
 function FoldedPreview() {

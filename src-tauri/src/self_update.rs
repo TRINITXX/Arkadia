@@ -4,11 +4,16 @@
 //! `update-status`), and on `update_apply` starts a detached helper, then
 //! quits the way the Quit menu does (`AppHandle::exit`: windows closed, the
 //! `RunEvent::Exit` cleanup run, the single-instance lock released with the
-//! process). The helper waits for this process to end, then:
+//! process). `update_defer` (« À la prochaine ouverture ») keeps Arkadia
+//! open and hides the button for that version; on macOS the helper then
+//! swaps it in when Arkadia quits (`on_exit`), without reopening it. The
+//! helper waits for this process to end, then:
 //!
 //! - Windows: `Rebuild Arkadia.bat` set the running exe aside and built the
-//!   new one at the path Arkadia started from. Ready = a newer exe sits at
-//!   that path and has stopped changing (`ExeWatch`); the helper starts it.
+//!   new one at the path Arkadia started from, so any next opening already
+//!   runs it. Ready = a newer exe sits at that path and the rebuild said it
+//!   is done (`arkadia.built`, written once the bundler is through), or it
+//!   has stopped changing (`ExeWatch`); the helper starts it.
 //! - macOS: `scripts/mac-release.sh` staged a signed `Arkadia.app` in
 //!   `updates/ready/` with its `ready.json` (`read_ready`). `update_apply`
 //!   claims it by renaming `ready/` first; the helper moves the running
@@ -30,9 +35,9 @@ use tauri::{AppHandle, Emitter};
 
 /// The page hears of every change of `UpdateStatus` under this name.
 pub const EVENT: &str = "update-status";
-/// Cheap checks (a stat, a small JSON): every 30 s is plenty for a build of
-/// minutes.
-const POLL: Duration = Duration::from_secs(30);
+/// Cheap checks (a stat or two, a small JSON): every 3 s, so the button
+/// comes within seconds of the build's end (Alexis, 17/12/2026).
+const POLL: Duration = Duration::from_secs(3);
 /// Windows: how long the new exe must have stayed untouched. Cargo puts it
 /// in place whole, but tauri's bundler then rewrites it in place (a bundle
 /// type marker for each installer, then back), for a few tens of seconds.
@@ -57,6 +62,9 @@ pub struct UpdateStatus {
     pub version: Option<String>,
     /// When it was built, `YYYY-MM-DDTHH:MM:SSZ` (Windows: the exe's date).
     pub built_at: Option<String>,
+    /// « À la prochaine ouverture » was chosen for this version
+    /// (`update_defer`): the page hides the button until another is ready.
+    pub deferred: bool,
 }
 
 /// What `update_apply` installs.
@@ -99,6 +107,9 @@ pub fn spawn(app: AppHandle) {
         // Not run from a bundle: nothing to replace.
         _ => return,
     };
+    // A helper killed before it swapped (the Mac shut down) left its claim.
+    #[cfg(target_os = "macos")]
+    reclaim_stale(&watch.updates, unix_now());
     let _ = std::thread::Builder::new()
         .name("self-update".into())
         .spawn(move || loop {
@@ -115,16 +126,73 @@ pub fn spawn(app: AppHandle) {
 
 /// Keeps the latest finding, and tells the page when what it shows changes.
 fn publish(app: &AppHandle, found: Option<(UpdateStatus, Found)>) {
-    let status = found.as_ref().map(|(s, _)| s.clone()).unwrap_or_default();
     let mut slot = FOUND.lock();
     let before = slot.as_ref().map(|(s, _)| s.clone()).unwrap_or_default();
+    let found = carry_deferred(slot.as_ref(), found);
+    let status = found.as_ref().map(|(s, _)| s.clone()).unwrap_or_default();
     *slot = found;
-    drop(slot);
+    // Told under the lock: a `update_defer` meanwhile is heard after it.
     if status != before {
         crate::popup::log_line(&format!("[update] status {status:?}"));
         let _ = app.emit(EVENT, status);
     }
 }
+
+/// The same version keeps its « À la prochaine ouverture »; another one (or
+/// the same after a gap: a build started meanwhile) is offered anew.
+fn carry_deferred(
+    last: Option<&(UpdateStatus, Found)>,
+    found: Option<(UpdateStatus, Found)>,
+) -> Option<(UpdateStatus, Found)> {
+    let (mut status, next) = found?;
+    status.deferred = last.is_some_and(|(s, f)| s.deferred && *f == next);
+    Some((status, next))
+}
+
+/// « À la prochaine ouverture »: no restart, the button hides for this
+/// version. macOS installs it when Arkadia quits (`on_exit`).
+#[tauri::command]
+pub async fn update_defer(app: AppHandle) -> Result<(), String> {
+    let mut slot = FOUND.lock();
+    let (status, _) = slot.as_mut().ok_or("aucune nouvelle version n'est prête")?;
+    if !status.deferred {
+        status.deferred = true;
+        crate::popup::log_line(&format!("[update] deferred {status:?}"));
+    }
+    // Told again even when already so, under the lock as `publish` does: a
+    // page that missed it catches up on a second click.
+    let _ = app.emit(EVENT, status.clone());
+    Ok(())
+}
+
+/// Arkadia quits (`RunEvent::Exit`): a version put off to the next opening
+/// goes in. macOS: the helper swaps the bundles once this process ended and
+/// opens nothing. Windows: nothing to do, the rebuild already put the new
+/// exe at the launch path.
+pub fn on_exit() {
+    if !enabled() || APPLYING.load(Ordering::SeqCst) {
+        return;
+    }
+    let deferred = FOUND
+        .lock()
+        .as_ref()
+        .filter(|(s, _)| s.deferred)
+        .map(|(_, f)| f.clone());
+    if let Some(found) = deferred {
+        install_at_exit(&found);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_at_exit(found: &Found) {
+    match start_helper(found, false) {
+        Ok(()) => crate::popup::log_line("[update] installs once Arkadia ended"),
+        Err(e) => crate::popup::log_line(&format!("[update] not installed at exit: {e}")),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_at_exit(_found: &Found) {}
 
 #[tauri::command]
 pub async fn update_status() -> UpdateStatus {
@@ -149,7 +217,7 @@ pub async fn update_apply(app: AppHandle) -> Result<(), String> {
     if APPLYING.swap(true, Ordering::SeqCst) {
         return Err("redémarrage déjà en cours".into());
     }
-    if let Err(e) = start_helper(&found) {
+    if let Err(e) = start_helper(&found, true) {
         APPLYING.store(false, Ordering::SeqCst);
         crate::popup::log_line(&format!("[update] not applied: {e}"));
         return Err(e);
@@ -159,8 +227,10 @@ pub async fn update_apply(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Windows: only for a restart now (`reopen`), the new exe being already in
+/// place for any next opening.
 #[cfg(windows)]
-fn start_helper(found: &Found) -> Result<(), String> {
+fn start_helper(found: &Found, _reopen: bool) -> Result<(), String> {
     let Found::Exe(ready) = found else {
         return Err("cette version n'est pas pour Windows".into());
     };
@@ -189,8 +259,10 @@ fn powershell_args(script: &str) -> String {
     )
 }
 
+/// `reopen`: open the app once swapped (a restart), or leave it closed (the
+/// quit after « À la prochaine ouverture »).
 #[cfg(target_os = "macos")]
-fn start_helper(found: &Found) -> Result<(), String> {
+fn start_helper(found: &Found, reopen: bool) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let Found::Bundle(commit) = found else {
         return Err("cette version n'est pas pour macOS".into());
@@ -201,7 +273,7 @@ fn start_helper(found: &Found) -> Result<(), String> {
     if app.starts_with(&updates) {
         return Err("Arkadia tourne depuis son dossier de mise à jour".into());
     }
-    let claimed = updates.join(format!(".applying-{}", std::process::id()));
+    let claimed = updates.join(claimed_name(std::process::id(), unix_now()));
     claim(&updates, &claimed, commit)?;
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -212,6 +284,7 @@ fn start_helper(found: &Found) -> Result<(), String> {
         &claimed,
         &app,
         &updates,
+        reopen,
         MAC_HELPER_PATH,
     );
     // Its own process group: nothing sent to Arkadia's reaches it.
@@ -231,7 +304,7 @@ fn start_helper(found: &Found) -> Result<(), String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn start_helper(_found: &Found) -> Result<(), String> {
+fn start_helper(_found: &Found, _reopen: bool) -> Result<(), String> {
     Err("pas de mise à jour sur ce système".into())
 }
 
@@ -254,10 +327,23 @@ impl Stamp {
     }
 }
 
+/// What `Rebuild Arkadia.bat` writes beside the exe once the build and its
+/// installers are done: newer than the exe, it is complete.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn built_marker(exe: &Path) -> PathBuf {
+    let stem = exe
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    exe.with_file_name(format!("{stem}.built"))
+}
+
 /// The exe at the launch path, seen every `POLL`.
 #[cfg_attr(not(windows), allow(dead_code))]
 struct ExeWatch {
     exe: PathBuf,
+    /// `built_marker`.
+    built: PathBuf,
     /// The running build, as it was at launch.
     running: Option<Stamp>,
     /// The previous poll's sight: ready needs two in a row alike.
@@ -271,6 +357,7 @@ impl ExeWatch {
     fn new(exe: PathBuf) -> ExeWatch {
         let running = Stamp::of(&exe);
         ExeWatch {
+            built: built_marker(&exe),
             exe,
             running,
             seen: None,
@@ -279,19 +366,24 @@ impl ExeWatch {
     }
 
     /// The new build, once a complete one sits at the launch path. Missing
-    /// (set aside for a build), older (a build put back after a failure),
-    /// changed since the last poll, younger than `QUIET` or still carrying a
-    /// bundler marker: not ready.
+    /// (set aside for a build), older (a build put back after a failure) or
+    /// still carrying a bundler marker: not ready. Without the rebuild's
+    /// word that it is done (`built_marker` newer than it), changed since
+    /// the last poll or younger than `QUIET`: not ready either.
     fn poll(&mut self, now: SystemTime) -> Option<(UpdateStatus, Found)> {
         let current = Stamp::of(&self.exe);
         let steady = current.is_some() && self.seen == current;
         self.seen = current;
         let (current, running) = (current?, self.running?);
-        if current == running || current.modified <= running.modified || !steady {
+        if current == running || current.modified <= running.modified {
             return None;
         }
-        if now.duration_since(current.modified).unwrap_or_default() < QUIET {
-            return None;
+        let finished = Stamp::of(&self.built).is_some_and(|m| m.modified >= current.modified);
+        if !finished {
+            let young = now.duration_since(current.modified).unwrap_or_default() < QUIET;
+            if !steady || young {
+                return None;
+            }
         }
         let bundling = match self.bundling {
             Some((stamp, verdict)) if stamp == current => verdict,
@@ -332,9 +424,10 @@ fn utc_stamp(t: SystemTime) -> String {
 /// The PowerShell the helper runs. Waits for this Arkadia to end (5 min at
 /// most, else leaves it alone): the pid only while it still names a process
 /// of this exe's name, a pid handed on meanwhile is not waited for. Then
-/// waits for a complete exe at the launch path, as `ExeWatch` does (a build
-/// started meanwhile sets it aside, then the bundler rewrites it in place),
-/// and starts it. After 15 min without one, the last build the rebuild set
+/// waits for a complete exe at the launch path, as `ExeWatch` does (the
+/// rebuild's `built_marker` newer than it, or unchanged for 5 s and older
+/// than `QUIET`: a build started meanwhile sets it aside, then the bundler
+/// rewrites it in place), and starts it. After 15 min without one, the last build the rebuild set
 /// aside (`old\arkadia-*.exe`) comes back rather than nothing.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_helper_script(pid: u32, exe: &Path) -> String {
@@ -347,11 +440,13 @@ fn windows_helper_script(pid: u32, exe: &Path) -> String {
     format!(
         "$ErrorActionPreference = 'SilentlyContinue'\n\
          $exe = {exe}\n\
+         $built = {built}\n\
          $dir = {dir}\n\
          $old = Get-Process -Id {pid} | Where-Object {{ $_.ProcessName -eq {name} }}\n\
          if ($old) {{ $old | Wait-Process -Timeout 300; if (-not $old.HasExited) {{ exit 1 }} }}\n\
          function Complete {{\n\
          \x20 $a = Get-Item -LiteralPath $exe; if (-not $a) {{ return $false }}\n\
+         \x20 $m = Get-Item -LiteralPath $built; if ($m -and $m.LastWriteTimeUtc -ge $a.LastWriteTimeUtc) {{ return $true }}\n\
          \x20 Start-Sleep -Seconds 5\n\
          \x20 $b = Get-Item -LiteralPath $exe; if (-not $b) {{ return $false }}\n\
          \x20 $age = ((Get-Date).ToUniversalTime() - $b.LastWriteTimeUtc).TotalSeconds\n\
@@ -365,6 +460,7 @@ fn windows_helper_script(pid: u32, exe: &Path) -> String {
          $last = Get-ChildItem -LiteralPath (Join-Path $dir 'old') -Filter 'arkadia-*.exe' | Sort-Object Name | Select-Object -Last 1\n\
          if ($last) {{ Start-Process -FilePath $last.FullName -WorkingDirectory $dir }}\n",
         exe = quote(exe.display().to_string()),
+        built = quote(built_marker(exe).display().to_string()),
         dir = quote(dir.display().to_string()),
         name = quote(name),
         quiet = QUIET.as_secs(),
@@ -448,6 +544,7 @@ fn read_ready(updates: &Path, identifier: &str) -> Option<(UpdateStatus, Found)>
         commit: Some(json.commit.clone()),
         version: json.version,
         built_at: json.built_at,
+        deferred: false,
     };
     Some((status, Found::Bundle(json.commit)))
 }
@@ -467,6 +564,46 @@ fn claim(updates: &Path, claimed: &Path, commit: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A helper's claim: `.applying-<pid>-<unix seconds>` (`reclaim_stale`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn claimed_name(pid: u32, now: u64) -> String {
+    format!(".applying-{pid}-{now}")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A helper swaps within seconds once Arkadia ended, or gives up after 5
+/// min: a claim older than this was left by a helper killed meanwhile.
+const STALE_CLAIM_SECS: u64 = 600;
+
+/// At launch, the claims of killed helpers go back to `ready/` (or away, a
+/// newer version being there), so the button offers that version again. A
+/// claim named before the time was in it is stale whatever its age.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn reclaim_stale(updates: &Path, now: u64) {
+    let Ok(entries) = std::fs::read_dir(updates) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix(".applying-") else {
+            continue;
+        };
+        let at = rest
+            .split_once('-')
+            .and_then(|(_, t)| t.parse::<u64>().ok());
+        if at.is_none_or(|t| t + STALE_CLAIM_SECS < now) {
+            crate::popup::log_line(&format!("[update] stale claim {name} given back"));
+            give_back(updates, &entry.path());
+        }
+    }
+}
+
 /// A claimed version back to `ready/`, unless a newer one is there.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn give_back(updates: &Path, claimed: &Path) {
@@ -476,13 +613,15 @@ fn give_back(updates: &Path, claimed: &Path) {
     }
 }
 
-/// The helper's script, run by `/bin/sh` with `pid claimed app updates`:
-/// waits for Arkadia to end (5 min at most, then gives the version back and
-/// leaves), swaps the bundles with `mv` only (the old one kept as
-/// `updates/previous/`), records the installed commit, and opens the app,
-/// the new one or, if the swap failed, the old one.
+/// The helper's script, run by `/bin/sh` with `pid claimed app updates
+/// reopen`: waits for Arkadia to end (5 min at most, then gives the version
+/// back and leaves), swaps the bundles with `mv` only (the old one kept as
+/// `updates/previous/`), records the installed commit, and with `reopen` 1
+/// opens the app, the new one or, if the swap failed, the old one. Deaf to
+/// the TERM and HUP a shutdown sends: Arkadia quitting for one starts it.
 const MAC_HELPER: &str = r#"set -u
-pid=$1 claimed=$2 app=$3 updates=$4
+trap '' TERM HUP
+pid=$1 claimed=$2 app=$3 updates=$4 reopen=$5
 say() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 give_back() {
   if [ -e "$updates/ready" ]; then rm -rf "$claimed"; else mv "$claimed" "$updates/ready"; fi
@@ -514,12 +653,19 @@ else
   give_back
 fi
 lsregister -f "$app"
-open "$app"
+if [ "$reopen" = 1 ]; then open "$app"; fi
 "#;
 
 /// `/bin/sh` running `MAC_HELPER` on these paths, with `path` as its PATH.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn mac_helper_command(pid: u32, claimed: &Path, app: &Path, updates: &Path, path: &str) -> Command {
+fn mac_helper_command(
+    pid: u32,
+    claimed: &Path,
+    app: &Path,
+    updates: &Path,
+    reopen: bool,
+    path: &str,
+) -> Command {
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c")
         .arg(MAC_HELPER)
@@ -528,6 +674,7 @@ fn mac_helper_command(pid: u32, claimed: &Path, app: &Path, updates: &Path, path
         .arg(claimed)
         .arg(app)
         .arg(updates)
+        .arg(if reopen { "1" } else { "0" })
         .env("PATH", path);
     cmd
 }
@@ -577,6 +724,55 @@ mod tests {
         assert!(status.ready);
         assert!(status.built_at.is_some_and(|t| t.ends_with('Z')));
         assert_eq!(found, Found::Exe(Stamp::of(&exe).unwrap()));
+    }
+
+    #[test]
+    fn a_build_the_rebuild_called_done_is_ready_at_once() {
+        let (_dir, exe, mut watch) = launched();
+        fs::write(&exe, b"build 2 __TAURI_BUNDLE_TYPE_VAR_UNK").unwrap();
+        fs::write(built_marker(&exe), b"").unwrap();
+        // Seen once, just written: ready all the same.
+        assert!(watch.poll(SystemTime::now()).is_some());
+    }
+
+    #[test]
+    fn a_marker_older_than_the_exe_or_mid_bundling_does_not_count() {
+        let (_dir, exe, mut watch) = launched();
+        let marker = built_marker(&exe);
+        fs::write(&marker, b"").unwrap();
+        set_age(&marker, Duration::from_secs(600));
+        fs::write(&exe, b"build 2 __TAURI_BUNDLE_TYPE_VAR_UNK").unwrap();
+        // The last build's marker: the usual wait.
+        assert!(watch.poll(SystemTime::now()).is_none());
+        assert!(watch.poll(SystemTime::now()).is_none());
+        // Newer, but the exe still patched for an installer.
+        fs::write(&exe, b"build 2 __TAURI_BUNDLE_TYPE_VAR_MSI").unwrap();
+        set_age(&exe, Duration::from_secs(2));
+        fs::write(&marker, b"").unwrap();
+        assert!(watch.poll(SystemTime::now()).is_none());
+    }
+
+    #[test]
+    fn a_deferred_version_stays_deferred_until_another_comes() {
+        let status = UpdateStatus {
+            ready: true,
+            ..UpdateStatus::default()
+        };
+        let bundle = |c: &str| (status.clone(), Found::Bundle(c.into()));
+        let deferred = (
+            UpdateStatus {
+                deferred: true,
+                ..status.clone()
+            },
+            Found::Bundle("a".into()),
+        );
+        let same = carry_deferred(Some(&deferred), Some(bundle("a"))).unwrap();
+        assert!(same.0.deferred);
+        let other = carry_deferred(Some(&deferred), Some(bundle("b"))).unwrap();
+        assert!(!other.0.deferred);
+        assert!(carry_deferred(Some(&deferred), None).is_none());
+        let fresh = carry_deferred(None, Some(bundle("a"))).unwrap();
+        assert!(!fresh.0.deferred);
     }
 
     #[test]
@@ -632,6 +828,7 @@ mod tests {
         assert!(script.contains("{ $_.ProcessName -eq 'arkadia' }"));
         assert!(script.contains("$old | Wait-Process -Timeout 300"));
         assert!(script.contains("-ge 90)"));
+        assert!(script.contains("$m.LastWriteTimeUtc -ge $a.LastWriteTimeUtc) { return $true }"));
         assert!(script.contains(
             r"$exe = 'C:\Users\x\Desktop\Claude''s Desktop\Arkadia\target\release\arkadia.exe'"
         ));
@@ -705,6 +902,7 @@ mod tests {
                 commit: Some("abc123".into()),
                 version: Some("0.1.0".into()),
                 built_at: Some("2026-12-15T18:00:00Z".into()),
+                deferred: false,
             }
         );
         assert_eq!(found, Found::Bundle("abc123".into()));
@@ -763,12 +961,34 @@ mod tests {
     }
 
     #[test]
+    fn a_killed_helper_s_claim_goes_back_at_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = dir.path();
+        staged(updates, "abc123", ID);
+        let old = updates.join(claimed_name(9, 1_000));
+        claim(updates, &old, "abc123").unwrap();
+        // A fresh claim (a helper at work) stays.
+        let fresh = updates.join(claimed_name(8, 5_000));
+        fs::create_dir_all(&fresh).unwrap();
+        reclaim_stale(updates, 5_010);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(read_ready(updates, ID).is_some());
+        // The old name, without its time: stale.
+        let unnamed = updates.join(".applying-7");
+        fs::rename(updates.join("ready"), &unnamed).unwrap();
+        reclaim_stale(updates, 5_010);
+        assert!(read_ready(updates, ID).is_some());
+    }
+
+    #[test]
     fn the_mac_helper_gets_its_paths_as_arguments() {
         let cmd = mac_helper_command(
             77,
             Path::new("/u/.applying-77"),
             Path::new("/Applications/Arkadia.app"),
             Path::new("/u"),
+            false,
             "/usr/bin:/bin",
         );
         assert_eq!(cmd.get_program(), "/bin/sh");
@@ -785,7 +1005,8 @@ mod tests {
                 "77",
                 "/u/.applying-77",
                 "/Applications/Arkadia.app",
-                "/u"
+                "/u",
+                "0"
             ]
         );
         let path = cmd
@@ -850,13 +1071,13 @@ mod tests {
             }
         }
 
-        fn run(s: &Setup, claimed: &Path) -> std::process::ExitStatus {
+        fn run(s: &Setup, claimed: &Path, reopen: bool) -> std::process::ExitStatus {
             // The old Arkadia: alive for a moment after the helper starts,
             // reaped at once (a zombie still answers `kill -0`).
             let mut arkadia = Command::new("sleep").arg("1").spawn().unwrap();
             let pid = arkadia.id();
             let reaper = std::thread::spawn(move || arkadia.wait());
-            let status = mac_helper_command(pid, claimed, &s.app, &s.updates, &s.path)
+            let status = mac_helper_command(pid, claimed, &s.app, &s.updates, reopen, &s.path)
                 .status()
                 .unwrap();
             reaper.join().unwrap().unwrap();
@@ -873,7 +1094,7 @@ mod tests {
             staged(&s.updates, "abc123", ID);
             let claimed = s.updates.join(".applying-1");
             claim(&s.updates, &claimed, "abc123").unwrap();
-            assert!(run(&s, &claimed).success());
+            assert!(run(&s, &claimed, true).success());
             assert_eq!(binary(&s.app), "abc123");
             assert_eq!(binary(&s.updates.join("previous").join(APP_NAME)), "old");
             assert!(!claimed.exists());
@@ -895,13 +1116,25 @@ mod tests {
             let claimed = s.updates.join(".applying-1");
             claim(&s.updates, &claimed, "abc123").unwrap();
             fs::remove_dir_all(claimed.join(APP_NAME)).unwrap();
-            assert!(run(&s, &claimed).success());
+            assert!(run(&s, &claimed, true).success());
             assert_eq!(binary(&s.app), "old");
             assert!(!s.updates.join("current.json").exists());
             // Given back (whatever it holds, the watch checks it again).
             assert!(s.updates.join("ready").join("ready.json").is_file());
             let calls = fs::read_to_string(&s.calls).unwrap();
             assert!(calls.ends_with(&format!("open {}\n", s.app.display())));
+        }
+
+        #[test]
+        fn at_a_quit_for_the_next_opening_it_swaps_and_opens_nothing() {
+            let s = setup();
+            staged(&s.updates, "abc123", ID);
+            let claimed = s.updates.join(".applying-1");
+            claim(&s.updates, &claimed, "abc123").unwrap();
+            assert!(run(&s, &claimed, false).success());
+            assert_eq!(binary(&s.app), "abc123");
+            let calls = fs::read_to_string(&s.calls).unwrap();
+            assert_eq!(calls, format!("lsregister -f {}\n", s.app.display()));
         }
     }
 }

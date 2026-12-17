@@ -12,6 +12,9 @@ export interface UpdateStatus {
   version: string | null;
   /** `YYYY-MM-DDTHH:MM:SSZ` (Windows: the exe's date). */
   builtAt: string | null;
+  /** « À la prochaine ouverture » was chosen for this version: the button
+   *  hides until another one is ready (`update_defer`). */
+  deferred: boolean;
 }
 
 export const NO_UPDATE: UpdateStatus = {
@@ -19,6 +22,7 @@ export const NO_UPDATE: UpdateStatus = {
   commit: null,
   version: null,
   builtAt: null,
+  deferred: false,
 };
 
 /** A session the restart would cut off: Claude working in it. */
@@ -64,82 +68,55 @@ function withoutGlyph(title: string): string {
 }
 
 /**
- * How long the sessions must have stayed idle before a deferred restart:
- * Claude's title shows ✳ for a moment between two steps of one task, and
- * the page saves its tabs half a second after they last changed.
- */
-export const IDLE_SETTLE_MS = 5000;
-
-/** `apply(true)`: at once; `apply(false)`: once no session works. */
-export type ApplyMode = "now" | "whenIdle";
-
-/**
- * Milliseconds before the restart, or null while it must wait (a session
- * works, or nothing was asked). Counted again at every change of `busyCount`.
- */
-export function applyDelay(
-  mode: ApplyMode | null,
-  busyCount: number,
-): number | null {
-  if (mode === "now") return 0;
-  if (mode === "whenIdle" && busyCount === 0) return IDLE_SETTLE_MS;
-  return null;
-}
-
-/**
  * What the « Mettre à jour » button needs from `useUpdateReady` (a plain
  * shape: the component and the dev preview never import the hook).
  */
 export interface UpdateReadyView {
+  /** A version is ready and not put off to the next opening: the button shows. */
   ready: boolean;
   status: UpdateStatus;
   busySessions: BusySession[];
-  /** A restart asked for and not done yet. */
-  pending: ApplyMode | null;
+  /** « Redémarrer maintenant » was clicked: Arkadia is about to quit. */
+  restarting: boolean;
   error: string | null;
-  apply: (now: boolean) => void;
-  cancel: () => void;
+  /** Restarts now. */
+  apply: () => void;
+  /** « À la prochaine ouverture »: no restart, the button hides. */
+  defer: () => void;
 }
 
-/** The button's text: its name, the restart under way, or the sessions the
- *  deferred restart still waits for. */
-export function updateLabel(pending: ApplyMode | null, busyCount: number) {
-  if (pending === "whenIdle" && busyCount > 0) {
-    return `Redémarre après ${busyCount} session${busyCount > 1 ? "s" : ""}`;
-  }
-  return pending ? "Redémarrage…" : "Mettre à jour";
+/** The button's text: its name, or the restart under way. */
+export function updateLabel(restarting: boolean) {
+  return restarting ? "Redémarrage…" : "Mettre à jour";
 }
 
 /** What the button's popover is about. A click never restarts by itself
- *  (Alexis, 16/12/2026: a stray click must not close Arkadia): `confirm`
- *  asks « Redémarrer maintenant » or « Annuler » with nothing at work;
- *  `choose` lists the sessions at work, or a restart waits for them. The
- *  popover keeps the mode it opened in: it closes when the mode changes, so
- *  no button moves under the cursor. */
+ *  (Alexis, 16/12/2026: a stray click must not close Arkadia), and nothing
+ *  restarts on its own (17/12: « À la prochaine ouverture » replaced the
+ *  restart once the sessions are done). `confirm`: nothing at work, the
+ *  restart first; `choose`: the sessions at work listed, the next opening
+ *  first. The popover keeps the mode it opened in: it closes when the mode
+ *  changes, so no button moves under the cursor. */
 export type PopoverMode = "confirm" | "choose";
 
-export function popoverMode(
-  pending: ApplyMode | null,
-  busyCount: number,
-): PopoverMode {
-  return pending === "whenIdle" || busyCount > 0 ? "choose" : "confirm";
+export function popoverMode(busyCount: number): PopoverMode {
+  return busyCount > 0 ? "choose" : "confirm";
 }
 
-/** The popover's title: « 2 sessions travaillent encore », the waiting
- *  restart about to happen, or the confirmation. */
-export function popoverTitle(
-  pending: ApplyMode | null,
-  busyCount: number,
-): string {
+/** The popover's title: « 2 sessions travaillent encore », or the
+ *  confirmation. */
+export function popoverTitle(busyCount: number): string {
   if (busyCount > 0) {
     return busyCount === 1
       ? "1 session travaille encore"
       : `${busyCount} sessions travaillent encore`;
   }
-  return pending === "whenIdle"
-    ? "Redémarrage dans quelques secondes"
-    : "Redémarrer Arkadia pour la mise à jour ?";
+  return "Redémarrer Arkadia pour la mise à jour ?";
 }
+
+/** Under the title, what « À la prochaine ouverture » does. */
+export const NEXT_OPENING_HINT =
+  "Arkadia reste ouvert. Il démarre sur la nouvelle version la prochaine fois que tu le rouvres.";
 
 /** `builtAt` (UTC, `YYYY-MM-DDTHH:MM:SSZ`) in local time: « 16/12 à 01 h 05 ».
  *  Null when absent or unreadable. */

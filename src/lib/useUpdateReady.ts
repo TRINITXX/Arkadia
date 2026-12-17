@@ -3,30 +3,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AgentStateValue } from "@/lib/agentState";
 import { subscribeStable } from "@/lib/tauriEvents";
-import {
-  applyDelay,
-  busySessions,
-  NO_UPDATE,
-  type ApplyMode,
-  type UpdateStatus,
-} from "@/lib/updateReady";
+import { busySessions, NO_UPDATE, type UpdateStatus } from "@/lib/updateReady";
 import { useMounted } from "@/lib/useMounted";
 import type { Tab } from "@/types";
 
 /**
  * The « Mettre à jour » button's engine (docs/portage-mac.md): whether this
  * machine has built a newer Arkadia (`self_update.rs`), the sessions a
- * restart would cut off, and the restart itself. `apply(true)` restarts at
- * once; `apply(false)` waits until no session works, then restarts.
- * `cancel()` drops a waiting restart. Pass the badges' pane states
- * (`effectivePaneStates` in App): only this machine's tabs count.
+ * restart would cut off, and the two answers: `apply()` restarts now,
+ * `defer()` keeps Arkadia open and leaves the version to its next opening
+ * (the button hides until another version is ready). Pass the badges' pane
+ * states (`effectivePaneStates` in App): only this machine's tabs count.
  */
 export function useUpdateReady(
   tabs: Tab[],
   paneStates: Record<string, AgentStateValue>,
 ) {
   const [status, setStatus] = useState<UpdateStatus>(NO_UPDATE);
-  const [mode, setMode] = useState<ApplyMode | null>(null);
+  const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mounted = useMounted();
 
@@ -34,11 +28,11 @@ export function useUpdateReady(
     // An event newer than the first read wins over it.
     let heard = false;
     let alive = true;
-    // A version gone (a new build started) drops a waiting restart: the
-    // next one is offered anew, never applied on an old click.
+    // A version gone (a new build started) ends a restart asked for it: the
+    // next one is offered anew, never restarted on an old click.
     const receive = (next: UpdateStatus) => {
       setStatus(next);
-      if (!next.ready) setMode(null);
+      if (!next.ready) setRestarting(false);
     };
     const dispose = subscribeStable<UpdateStatus>(
       listen,
@@ -63,36 +57,33 @@ export function useUpdateReady(
     () => busySessions(tabs, paneStates),
     [tabs, paneStates],
   );
-  const pending = status.ready ? mode : null;
-  const delay = applyDelay(pending, busy.length);
 
-  useEffect(() => {
-    if (delay === null) return;
-    const timer = window.setTimeout(() => {
-      // Success quits Arkadia: only a refusal comes back.
-      invoke("update_apply").catch((e: unknown) => {
-        if (!mounted.current) return;
-        setMode(null);
-        setError(String(e));
-      });
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [delay, mounted]);
-
-  const apply = useCallback((now: boolean) => {
+  const apply = useCallback(() => {
     setError(null);
-    setMode(now ? "now" : "whenIdle");
-  }, []);
-  const cancel = useCallback(() => setMode(null), []);
+    setRestarting(true);
+    // Success quits Arkadia: only a refusal comes back.
+    invoke("update_apply").catch((e: unknown) => {
+      if (!mounted.current) return;
+      setRestarting(false);
+      setError(String(e));
+    });
+  }, [mounted]);
+
+  const defer = useCallback(() => {
+    setError(null);
+    // Rust answers with an `update-status` saying `deferred`.
+    invoke("update_defer").catch((e: unknown) => {
+      if (mounted.current) setError(String(e));
+    });
+  }, [mounted]);
 
   return {
-    ready: status.ready,
+    ready: status.ready && !status.deferred,
     status,
     busySessions: busy,
-    /** A restart asked for and not done yet. */
-    pending,
+    restarting,
     error,
     apply,
-    cancel,
+    defer,
   };
 }
