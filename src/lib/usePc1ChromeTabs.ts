@@ -1,22 +1,33 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import {
   chromeKey,
+  closeArtifact,
   closeArtifactByKey,
   isPc1Chrome,
+  pc1GlobeAction,
   shownArtifact,
   showPc1Chrome,
   type ArtifactChange,
   type ArtifactsByTab,
 } from "@/lib/artifactTabs";
 import { remoteTabOfPane } from "@/lib/hostTabs";
-import { subscribePeerEvent, usePeerState } from "@/lib/paneTransport";
+import {
+  peerMirrorInvoke,
+  subscribePeerEvent,
+  usePeerState,
+} from "@/lib/paneTransport";
 import {
   mirrorPaneOf,
   pc1ChromePanes,
   unlistedPanes,
 } from "@/lib/pc1ChromeView";
-import type { MirrorSubscribe } from "@/lib/usePc1ChromeView";
+import type { ChromeMirrorWindowArgs } from "@/lib/remoteProtocol";
+import type { MirrorCall, MirrorSubscribe } from "@/lib/usePc1ChromeView";
 import type { Tab } from "@/types";
+
+/** Said when pc1 could not be asked for a pane's window. */
+export const PC1_WINDOW_REFUSED =
+  "Chrome de pc1 : la fenêtre n'a pas pu être demandée à pc1.";
 
 /**
  * On the Mac, the « Chrome de pc1 » tabs of the panel (lot 10 of
@@ -32,20 +43,33 @@ import type { Tab } from "@/types";
  * `chrome-mirror-ready` must bring its tab forward again. Its tab stays: pc1
  * lists only the Chrome tabs of its panels, and a tab closed there leaves the
  * window parked, alive.
+ *
+ * Returns the globe's (and the chat's « Chrome » chip's) toggle for a pane
+ * of pc1's tab `tabId`: its tab on screen leaves; a window announced comes
+ * forward; none, pc1 opens one, parked, and its announce brings it forward
+ * (`chrome_mirror_window`), its tab showing meanwhile.
  */
 export function usePc1ChromeTabs({
   enabled,
   remoteTabs,
+  artifactsRef,
   changeArtifacts,
+  onRefused,
   subscribe = subscribePeerEvent,
+  call = peerMirrorInvoke,
 }: {
   /** macOS only: pc1 films its windows for the Mac alone. */
   enabled: boolean;
   /** pc1's tabs as the Mac shows them (`remote.tabs`). */
   remoteTabs: Tab[];
+  /** The panels as of now, read by the toggle. */
+  artifactsRef: RefObject<ArtifactsByTab>;
   changeArtifacts: (change: (state: ArtifactsByTab) => ArtifactChange) => void;
+  /** pc1 could not be asked for a window: the sentence for a toast. */
+  onRefused: (message: string) => void;
   subscribe?: MirrorSubscribe;
-}): void {
+  call?: MirrorCall;
+}): (tabId: string, paneId: string) => void {
   const { connected, state } = usePeerState();
   const remoteTabsRef = useRef(remoteTabs);
   const changeRef = useRef(changeArtifacts);
@@ -83,9 +107,14 @@ export function usePc1ChromeTabs({
     );
   });
 
+  const refusedRef = useRef(onRefused);
+  const callRef = useRef(call);
+
   useEffect(() => {
     changeRef.current = changeArtifacts;
-  }, [changeArtifacts]);
+    refusedRef.current = onRefused;
+    callRef.current = call;
+  }, [changeArtifacts, onRefused, call]);
 
   useEffect(() => {
     remoteTabsRef.current = remoteTabs;
@@ -134,4 +163,38 @@ export function usePc1ChromeTabs({
         waiting.current.set(paneId, false);
     }
   }, [enabled, connected, state]);
+
+  return useCallback(
+    (tabId: string, paneId: string) => {
+      if (!enabled) return;
+      const key = chromeKey(paneId);
+      const action = pc1GlobeAction(
+        artifactsRef.current?.[tabId],
+        paneId,
+        offered.current.has(paneId),
+      );
+      if (action === "hide") {
+        changeRef.current((s) => closeArtifact(s, tabId, key));
+        return;
+      }
+      changeRef.current((s) => ({
+        state: showPc1Chrome(s, tabId, paneId),
+        closed: [],
+      }));
+      if (action === "show") return;
+      const args: ChromeMirrorWindowArgs = { paneId };
+      callRef.current("chrome_mirror_window", { ...args }).catch(() => {
+        // Announced meanwhile, its tab stays; else it leaves.
+        if (!offered.current.has(paneId)) {
+          changeRef.current((s) =>
+            isPc1Chrome(shownArtifact(s, key))
+              ? closeArtifactByKey(s, key)
+              : { state: s, closed: [] },
+          );
+        }
+        refusedRef.current(PC1_WINDOW_REFUSED);
+      });
+    },
+    [enabled, artifactsRef],
+  );
 }

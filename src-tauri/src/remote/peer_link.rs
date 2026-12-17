@@ -566,7 +566,8 @@ pub fn check_invoke(
 
 /// The Mac's call on pc1's Chrome mirror (`client::PEER_COMMANDS`, never
 /// in `COMMANDS`: pc1 never runs them on the Mac). Its args as pc1 checks
-/// them again, on a pane of pc1's to open, type into or take back; closing
+/// them again, on a pane of pc1's to open, type into, take back or give a
+/// window (`chrome_mirror_window`); closing
 /// names any pane, the one it stops may be gone.
 fn check_mirror(cmd: &str, args: &Value, panes: &HashSet<String>) -> Result<Value, String> {
     let checked = client::check_mirror(cmd, args)?;
@@ -2272,6 +2273,8 @@ mod tests {
                 json!({"paneId": PC1_PANE, "input": text}),
             ),
             invoke("chrome_mirror_resume", json!({"paneId": PC1_PANE})),
+            // The globe on a pane of pc1's with no window.
+            invoke("chrome_mirror_window", json!({"paneId": PC1_PANE})),
             invoke("chrome_mirror_close", json!({"paneId": PC1_PANE})),
             // Closing one already gone from pc1's snapshot.
             invoke("chrome_mirror_close", json!({"paneId": "gone-pane"})),
@@ -2286,6 +2289,8 @@ mod tests {
                 json!({"paneId": MAC_PANE, "input": text}),
             ),
             invoke("chrome_mirror_resume", json!({"paneId": MAC_PANE})),
+            invoke("chrome_mirror_window", json!({"paneId": MAC_PANE})),
+            invoke("chrome_mirror_window", json!({"paneId": "unknown-pane"})),
             // Checked as pc1 checks them: no extra field.
             invoke(
                 "chrome_mirror_open",
@@ -2295,7 +2300,7 @@ mod tests {
             assert!(link.call(call, now).is_err());
         }
         let sent = texts(&mut rx);
-        assert_eq!(sent.len(), 5);
+        assert_eq!(sent.len(), 6);
         assert_eq!(sent[0]["t"], "invoke");
         assert_eq!(sent[0]["cmd"], "chrome_mirror_open");
         assert_eq!(

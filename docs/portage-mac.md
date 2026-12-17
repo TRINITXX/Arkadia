@@ -231,7 +231,8 @@ Moteur de pc1 (`chrome_mirror.rs`, lot A2) : fait, testé sur ses seules fonctio
 Lots : A moteur de pc1 (`chrome_mirror.rs`, réserve dans `chrome_view.rs`, présence lisible) ; B lien (commandes et événements dans les listes blanches, voie des images) ; C vue du Mac (onglet, image, saisie, pause) ; puis essai avec Alexis devant le Mac.
 
 Lot C fait le 17/12 : onglet « Chrome de pc1 » du panneau du Mac (`usePc1ChromeTabs.ts`, `pc1-chrome-view.tsx`, `pc1-chrome-screen.tsx`, `usePc1ChromeView.ts`, `pc1ChromeView.ts`), ajouté sans venir devant pour les fenêtres déjà ouvertes au branchement du lien (instantané de pc1). Aperçu sans l'appli : `npx vite`, puis http://localhost:1420/pc1-chrome-preview.html (grille, ou `?v=live|connecting|paused|locked|no-window|unreachable`).
-Suivis : Cmd+C dans la vue copie dans le presse-papiers de pc1, pas du Mac ; le globe de la barre d'outils ne connaît pas les volets de pc1 (il n'ouvre ni ne ferme leur onglet).
+Suivi : Cmd+C dans la vue copie dans le presse-papiers de pc1, pas du Mac.
+Globe sur un volet de pc1 (fait le 17/12, pas encore essayé devant le Mac), et la pastille « Chrome » d'un chat avec lui : l'onglet « Chrome de pc1 » à l'écran s'en va ; fenêtre déjà annoncée par pc1, l'onglet vient devant ; sinon il vient devant tout de suite (« Pas encore de fenêtre Chrome pour cette session ») et le Mac demande `chrome_mirror_window {paneId}`. pc1 ouvre une fenêtre vide du compte du volet, garée, sans prendre son panneau ni son premier plan, et l'annonce (`chrome-mirror-ready`) : l'onglet la filme aussitôt. Refus (pc1 absent, volet inconnu) : un message, et l'onglet repart. Décision pure : `pc1GlobeAction` (`artifactTabs.ts`). Une fenêtre que pc1 n'arrive pas à ouvrir (aucun profil Chrome pour le compte) n'est dite que dans le journal de pc1 : l'onglet garde son message.
 
 ---
 

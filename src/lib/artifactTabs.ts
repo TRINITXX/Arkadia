@@ -519,6 +519,23 @@ export function showPc1Chrome(
   };
 }
 
+/** What the globe does to pc1 pane `paneId`'s « Chrome de pc1 » tab on the
+ *  Mac: `hide` it while `panel` shows it, `show` it once pc1 announced the
+ *  pane's window (`announced`), else `ask` pc1 to open one (its tab shows
+ *  meanwhile). */
+export type Pc1GlobeAction = "hide" | "show" | "ask";
+
+export function pc1GlobeAction(
+  panel: TabArtifacts | undefined,
+  paneId: string,
+  announced: boolean,
+): Pc1GlobeAction {
+  const key = chromeKey(paneId);
+  const item = panel?.items.find((i) => i.key === key);
+  if (panel?.activeKey === key && isPc1Chrome(item)) return "hide";
+  return announced ? "show" : "ask";
+}
+
 /** Pane `paneId`'s Chrome item now browses in the Mac's Chrome, browser
  *  `macDevice`, or back on pc1 (null). The same state when nothing changes
  *  or no tab shows it; anything but a browser id reads as pc1. */

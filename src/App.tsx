@@ -1352,11 +1352,43 @@ export function App() {
   }, [changeArtifacts]);
   // macOS: pc1's sessions' Chrome windows, filmed in « Chrome de pc1 » tabs
   // of pc1's tabs (lot 10).
-  usePc1ChromeTabs({
+  const onPc1WindowRefused = useCallback(
+    (message: string) => pushToastRef.current("error", message),
+    [],
+  );
+  const togglePc1Chrome = usePc1ChromeTabs({
     enabled: isMacOS,
     remoteTabs: remote.tabs,
+    artifactsRef,
     changeArtifacts,
+    onRefused: onPc1WindowRefused,
   });
+  // pc1: the Mac's globe on one of pc1's panes with no window
+  // (`chrome_mirror_window`). Its window opens parked, never on this panel
+  // nor in front: the Mac's « Chrome de pc1 » tab films it. A pane of
+  // another Arkadia's, or gone: nothing.
+  useEffect(() => {
+    if (isMacOS) return;
+    return subscribeStable<{ paneId: string }>(
+      listen,
+      "chrome-mirror-window",
+      ({ paneId }) => {
+        const tab = artifactTabsRef.current.find((t) =>
+          Object.prototype.hasOwnProperty.call(t.panes, paneId),
+        );
+        if (!tab) return;
+        const accountId = paneAccountId(
+          subscriptionAccount(tab.panes[paneId]?.accountId),
+        );
+        // Closed with its pane, as the panel's.
+        chromePanes.current.add(paneId);
+        void invoke("chrome_view_open_parked", {
+          key: chromeKey(paneId),
+          account: accountId,
+        }).catch(() => {});
+      },
+    );
+  }, []);
   // Whatever closed a pane (its own close, its tab's, its project's), it
   // leaves `tabs`: its Chrome window closes then.
   useEffect(() => {
@@ -1384,7 +1416,15 @@ export function App() {
       const tab = asked
         ? all.find((t) => Object.prototype.hasOwnProperty.call(t.panes, asked))
         : all.find((t) => t.id === activeTabIdRef.current);
-      if (!tab) return;
+      if (!tab) {
+        // On the Mac, a pane of pc1's: its « Chrome de pc1 » tab (lot 10).
+        const paneId = asked ?? activePaneIdRef.current;
+        const owner = paneId
+          ? remoteTabOfPane(remoteTabsRef.current, paneId)
+          : null;
+        if (owner && paneId) togglePc1Chrome(owner.id, paneId);
+        return;
+      }
       const paneId = asked ?? tab.activePaneId;
       const key = chromeKey(paneId);
       const current = artifactsRef.current[tab.id];
@@ -1412,7 +1452,7 @@ export function App() {
         };
       });
     },
-    [changeArtifacts],
+    [changeArtifacts, togglePc1Chrome],
   );
   const toggleChromePanel = useCallback(
     () => toggleChromeOfPane(),

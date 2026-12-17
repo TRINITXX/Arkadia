@@ -2322,6 +2322,88 @@ pub async fn chrome_view_close(app: AppHandle, key: String) {
     .await;
 }
 
+/// The Mac's globe on pc1 pane `pane_id`, which has no window it knows of
+/// (lot 10 of `docs/portage-mac.md`): asked of pc1's page, the one that
+/// knows the pane's account (`chrome-mirror-window`, to main only, never
+/// relayed). The page opens it with `chrome_view_open_parked`; a pane it does
+/// not know is left alone. The Mac's peer link only, its pane checked by
+/// `client::check_invoke` (one of pc1's snapshot, nothing but `paneId`).
+#[tauri::command]
+pub async fn chrome_mirror_window(
+    app: AppHandle,
+    webview: tauri::Webview,
+    pane_id: String,
+) -> Result<(), String> {
+    if webview.label() != crate::remote::client::PEER_LABEL {
+        return Err("a window for the Mac is the Mac's call alone".into());
+    }
+    log(&format!(
+        "the Mac asks a window for pane {}",
+        short(&pane_id)
+    ));
+    app.emit_to("main", "chrome-mirror-window", MirrorPane { pane_id })
+        .map_err(|e| e.to_string())
+}
+
+/// Pane `key`'s window for the Mac's « Chrome de pc1 » tab (see
+/// `chrome_mirror_window`), launched in the profile of `account` when it has
+/// none: parked like any window the panel does not show, never laid on pc1's
+/// panel nor steered to the front (Alexis is at the Mac). On Chrome's new tab
+/// page, not the launch page, noted as steered when new (Chrome made it
+/// the profile's last focused window), then announced to the Mac alone
+/// (`chrome-mirror-ready`): pc1's panel stays as it is. pc1's own window
+/// only, never the peer's (no list of `client` has it).
+#[tauri::command]
+pub async fn chrome_view_open_parked(
+    app: AppHandle,
+    webview: tauri::Webview,
+    key: String,
+    account: String,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("only the desktop window opens a pane's Chrome".into());
+    }
+    if !key.starts_with("chrome:") {
+        return Err("not a pane's Chrome".into());
+    }
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = worker.state::<ChromeView>();
+        let ensured = ensure(&worker, &state, &key, &account);
+        let (win, created, _) = ensured.inspect_err(|e| {
+            log(&format!("window for the Mac, pane {}: {e}", short(&key)));
+        })?;
+        // Launched by Chrome, it is the profile's last focused one: noted
+        // as steered, no foreground taken (`steer` of a new window), so
+        // Claude's first call there finds it steered.
+        if created {
+            let steered = steer(&state, &win, true);
+            note_steered(&state, &key, steered);
+        }
+        clear_launch_page(&state, &key);
+        // Closed meanwhile: `chrome-mirror-gone` has the last word.
+        let alive = state
+            .inner
+            .lock()
+            .is_ok_and(|inner| inner.windows.get(&key).is_some_and(|w| w.hwnd == win.hwnd));
+        if alive && win::alive(win.hwnd) {
+            emit_mirror(&worker, "chrome-mirror-ready", &key);
+        }
+        log(&format!(
+            "window for the Mac, pane {}: {}",
+            short(&key),
+            if created {
+                "opened, parked"
+            } else {
+                "already open"
+            }
+        ));
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Before the profile's last window closes: a spare is launched next to it,
 /// parked, born in the screen's corner (see `Inner::spares`).
 fn keep_a_spare(state: &ChromeView, closing: &Win) {

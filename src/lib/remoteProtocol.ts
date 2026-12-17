@@ -110,7 +110,16 @@ export type ChromeMirrorCommand =
   | "chrome_mirror_open"
   | "chrome_mirror_close"
   | "chrome_mirror_input"
-  | "chrome_mirror_resume";
+  | "chrome_mirror_resume"
+  /** The globe on a pane of pc1's with no window: pc1 opens one, parked,
+   *  and announces it (`chrome-mirror-ready`). */
+  | "chrome_mirror_window";
+
+/** `chrome_mirror_window`: the pane alone, one of pc1's snapshot; any other
+ *  field is refused. pc1 takes the pane's account from its own tabs. */
+export interface ChromeMirrorWindowArgs {
+  paneId: string;
+}
 
 /** Its events (src-tauri `client::PEER_EVENTS`), heard by the Mac alone.
  *  Apart from `PeerEventName`, which goes the other way. */

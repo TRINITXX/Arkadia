@@ -166,11 +166,14 @@ const CHAT_EVENT: &str = "chat-event";
 /// types and clicks into it. Open to the peer seat alone (the Mac's own
 /// Arkadia), never the thin client page nor a phone (no `invoke` at all,
 /// `server::may_send`). Args checked and rebuilt by `check_mirror`.
+/// `chrome_mirror_window`: the Mac's globe on a pane of pc1's with no
+/// window, which pc1 opens parked (`chrome_view::chrome_mirror_window`).
 pub const PEER_COMMANDS: &[&str] = &[
     "chrome_mirror_open",
     "chrome_mirror_close",
     "chrome_mirror_input",
     "chrome_mirror_resume",
+    "chrome_mirror_window",
 ];
 
 /// The mirror's events, heard by the peer seat alone. Its pictures go by
@@ -269,9 +272,13 @@ pub fn check_invoke(
             return Err(format!("{cmd} is open to the Mac's app only"));
         }
         let checked = check_mirror(cmd, args)?;
-        // What starts or takes the mirror back is for a pane of pc1's
-        // window; input and close only reach the mirror already running.
-        if matches!(cmd, "chrome_mirror_open" | "chrome_mirror_resume") {
+        // What starts or takes the mirror back, or opens a window, is for a
+        // pane of pc1's; input and close only reach the mirror already
+        // running.
+        if matches!(
+            cmd,
+            "chrome_mirror_open" | "chrome_mirror_resume" | "chrome_mirror_window"
+        ) {
             let pane = checked["paneId"].as_str().unwrap_or_default();
             let own = snapshot
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
@@ -314,7 +321,7 @@ pub(super) fn check_mirror(cmd: &str, args: &Value) -> Result<Value, String> {
     let keys: &[&str] = match cmd {
         "chrome_mirror_open" => &["paneId", "width", "height"],
         "chrome_mirror_input" => &["paneId", "input"],
-        "chrome_mirror_close" | "chrome_mirror_resume" => &["paneId"],
+        "chrome_mirror_close" | "chrome_mirror_resume" | "chrome_mirror_window" => &["paneId"],
         _ => return Err(format!("{cmd} is not a Chrome mirror command")),
     };
     only_keys(args, keys).map_err(|e| format!("{cmd}: {e}"))?;
@@ -1547,7 +1554,22 @@ mod tests {
         let elsewhere = json!({"paneId": "mac-pane", "width": 1280, "height": 800});
         assert!(peer("chrome_mirror_open", elsewhere).is_err());
         assert!(peer("chrome_mirror_resume", json!({"paneId": "mac-pane"})).is_err());
+        assert!(peer("chrome_mirror_window", json!({"paneId": "mac-pane"})).is_err());
         assert!(check_invoke("chrome_mirror_open", &open, None, 1, Seat::Peer).is_err());
+        let window = json!({"paneId": PANE});
+        assert!(check_invoke("chrome_mirror_window", &window, None, 1, Seat::Peer).is_err());
+        // The window's pane alone: never an account nor a size of the Mac's.
+        for refused in [
+            json!({"paneId": PANE, "accountId": "acc"}),
+            json!({"paneId": PANE, "key": "chrome:x"}),
+            json!({"paneId": "a b"}),
+            json!({}),
+        ] {
+            assert!(
+                peer("chrome_mirror_window", refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
         assert!(peer("chrome_mirror_close", json!({"paneId": "gone-pane"})).is_ok());
         for refused in [
             json!({"paneId": PANE, "width": 99, "height": 800}),

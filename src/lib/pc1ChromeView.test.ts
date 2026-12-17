@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isPc1Chrome, showPc1Chrome } from "@/lib/artifactTabs";
+import {
+  isPc1Chrome,
+  pc1GlobeAction,
+  showChrome,
+  showPc1Chrome,
+} from "@/lib/artifactTabs";
 import type { KeyLike } from "@/lib/macChromeView";
 import {
   applyMirrorEvent,
@@ -223,14 +228,39 @@ describe("pc1's Chrome tabs", () => {
     expect(showPc1Chrome(quiet, "t1", "a", false)).toBe(quiet);
     expect(showPc1Chrome(quiet, "t1", "a").t1.activeKey).toBe("chrome:a");
   });
+
+  it("lets the globe hide the tab on screen, show a window announced, else ask pc1", () => {
+    const page = {
+      key: "p",
+      url: "https://a.b",
+      accountId: "",
+      title: null,
+      nonce: 1,
+    };
+    const shown = showPc1Chrome(
+      { t1: { items: [page], activeKey: "p" } },
+      "t1",
+      "a",
+    );
+    // On screen: hidden, announced or not.
+    expect(pc1GlobeAction(shown.t1, "a", true)).toBe("hide");
+    expect(pc1GlobeAction(shown.t1, "a", false)).toBe("hide");
+    // In the panel behind another tab, or not there: shown when pc1
+    // announced its window, else asked of pc1.
+    const behind = { ...shown.t1, activeKey: "p" };
+    expect(pc1GlobeAction(behind, "a", true)).toBe("show");
+    expect(pc1GlobeAction(behind, "a", false)).toBe("ask");
+    expect(pc1GlobeAction(undefined, "b", true)).toBe("show");
+    expect(pc1GlobeAction(undefined, "b", false)).toBe("ask");
+    // The Mac's own Chrome tab of that key is never hidden as pc1's.
+    const own = showChrome({}, "t1", "a", "main").t1;
+    expect(pc1GlobeAction(own, "a", false)).toBe("ask");
+  });
 });
 
 describe("unlistedPanes", () => {
   it("names the known panes the fresh snapshot no longer lists", () => {
-    expect(unlistedPanes(["a", "b", "c", "b"], ["b", "d"])).toEqual([
-      "a",
-      "c",
-    ]);
+    expect(unlistedPanes(["a", "b", "c", "b"], ["b", "d"])).toEqual(["a", "c"]);
     expect(unlistedPanes([], ["a"])).toEqual([]);
   });
 });
