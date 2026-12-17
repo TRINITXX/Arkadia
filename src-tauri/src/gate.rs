@@ -5,7 +5,9 @@
 //! Same executable as Arkadia, run with `--gate` (no window, no Tauri) from a
 //! copy in `%LOCALAPPDATA%/Arkadia/gate`: an exe running from `target/` would
 //! block every rebuild. Arkadia refreshes that copy, starts it, and registers
-//! it to start with Windows (`install`, release builds only).
+//! it to start with Windows (`install`, release builds only). The gate is
+//! pc1's alone: on the Mac, `install` stops and removes the one an earlier
+//! build left there.
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -27,7 +29,9 @@ pub const GATE_PORT: u16 = if cfg!(debug_assertions) { 47611 } else { 47610 };
 const GATE_ARG: &str = "--gate";
 const GATE_EXE: &str = "arkadia-gate.exe";
 /// Windows' per-user autostart list.
+#[cfg(not(target_os = "macos"))]
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(not(target_os = "macos"))]
 const RUN_VALUE: &str = "ArkadiaGate";
 
 fn gate_dir() -> PathBuf {
@@ -153,11 +157,54 @@ pub fn install() {
     if cfg!(debug_assertions) {
         return;
     }
+    #[cfg(not(target_os = "macos"))]
     if let Err(e) = try_install() {
         log_line(&format!("[gate] install failed: {e}"));
     }
+    #[cfg(target_os = "macos")]
+    if let Err(e) = remove_left_gate() {
+        log_line(&format!("[gate] old gate not removed: {e}"));
+    }
 }
 
+/// The phone reaches pc1 only (CLAUDE.md, phone server pc1-only): an earlier
+/// Mac build installed and started a gate all the same. Stops that one, by
+/// its exact path, never another program's process, then removes its folder.
+#[cfg(target_os = "macos")]
+fn remove_left_gate() -> Result<(), String> {
+    let dir = gate_dir();
+    if !dir.exists() {
+        return Ok(());
+    }
+    let exe = dir.join(GATE_EXE);
+    let ps = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,comm="])
+        .output()
+        .map_err(|e| format!("ps: {e}"))?;
+    for pid in gate_pids(&String::from_utf8_lossy(&ps.stdout), &exe.to_string_lossy()) {
+        let _ = std::process::Command::new("/bin/kill")
+            .arg(pid.to_string())
+            .status();
+        log_line(&format!("[gate] stopped the Mac's gate (pid {pid})"));
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    log_line("[gate] removed the Mac's gate");
+    Ok(())
+}
+
+/// The pids `ps -axo pid=,comm=` lists for `exe`: on the Mac, `comm` is the
+/// executable's full path, spaces included.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn gate_pids(ps: &str, exe: &str) -> Vec<u32> {
+    ps.lines()
+        .filter_map(|line| {
+            let (pid, comm) = line.trim().split_once(' ')?;
+            (comm.trim() == exe).then(|| pid.parse().ok())?
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn try_install() -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = gate_dir();
@@ -273,6 +320,7 @@ pub(crate) fn spawn_clean(exe: &Path, args: &str, cwd: &Path) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn digest(path: &std::path::Path) -> Option<Vec<u8>> {
     use sha2::{Digest, Sha256};
     let bytes = std::fs::read(path).ok()?;
@@ -280,6 +328,7 @@ fn digest(path: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 /// Runs a system tool without flashing a console; its outcome is not needed.
+#[cfg(not(target_os = "macos"))]
 fn hidden(program: &str, args: &[&str]) {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
@@ -290,4 +339,22 @@ fn hidden(program: &str, args: &[&str]) {
         cmd.creation_flags(0x0800_0000);
     }
     let _ = cmd.output();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the gate's own copy is stopped on the Mac: Arkadia itself, or
+    /// another program named like it elsewhere, stays.
+    #[test]
+    fn the_mac_stops_only_its_gate() {
+        let exe = "/Users/me/Library/Application Support/Arkadia/gate/arkadia-gate.exe";
+        let ps = format!(
+            "    1 /sbin/launchd\n25240 {exe}\n56685 /Applications/Arkadia.app/Contents/MacOS/arkadia\n  812 /tmp/arkadia-gate.exe\n  913 {exe}.old\n"
+        );
+        assert_eq!(gate_pids(&ps, exe), [25240]);
+        assert!(gate_pids("", exe).is_empty());
+        assert!(gate_pids("abc /x\n", exe).is_empty());
+    }
 }
