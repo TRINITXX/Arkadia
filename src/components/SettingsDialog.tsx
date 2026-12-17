@@ -360,6 +360,50 @@ function HexInput({
   );
 }
 
+/**
+ * The history size, applied when the typing ends (blur or Enter), never per
+ * keystroke: the first digit of « 20000 » would cap every open terminal at the
+ * minimum and drop its history, on this machine and, synced, on the other.
+ */
+function ScrollbackLinesInput({
+  value,
+  onChange,
+}: {
+  value: number;
+  onChange: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const v = parseInt(draft, 10);
+    const next = Number.isNaN(v)
+      ? SCROLLBACK_LINES_DEFAULT
+      : Math.min(SCROLLBACK_LINES_MAX, Math.max(SCROLLBACK_LINES_MIN, v));
+    if (next !== value) onChange(next);
+  };
+  return (
+    <input
+      type="number"
+      min={SCROLLBACK_LINES_MIN}
+      max={SCROLLBACK_LINES_MAX}
+      step={1000}
+      value={draft ?? value}
+      onChange={(e) => setDraft(e.target.value)}
+      // The window losing focus (Alt-Tab) also blurs the field: keep the draft
+      // then, the field gets its focus back with the window.
+      onBlur={() => {
+        if (document.hasFocus()) commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") setDraft(null);
+      }}
+      className="w-24 shrink-0 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-sm outline-none focus:border-zinc-600"
+    />
+  );
+}
+
 function CustomPaletteEditor({
   customPalette,
   onChangeCustomPalette,
@@ -635,29 +679,9 @@ function GeneralSettings({
                 }
               </span>
             </span>
-            <input
-              type="number"
-              min={SCROLLBACK_LINES_MIN}
-              max={SCROLLBACK_LINES_MAX}
-              step={1000}
+            <ScrollbackLinesInput
               value={scrollbackLines}
-              onChange={(e) => {
-                const v = parseInt(e.target.value, 10);
-                if (!Number.isNaN(v)) onChangeScrollbackLines(v);
-              }}
-              onBlur={(e) => {
-                // Re-clamp on blur so a hand-typed out-of-range value snaps back.
-                const v = parseInt(e.target.value, 10);
-                onChangeScrollbackLines(
-                  Number.isNaN(v)
-                    ? SCROLLBACK_LINES_DEFAULT
-                    : Math.min(
-                        SCROLLBACK_LINES_MAX,
-                        Math.max(SCROLLBACK_LINES_MIN, v),
-                      ),
-                );
-              }}
-              className="w-24 shrink-0 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-sm outline-none focus:border-zinc-600"
+              onChange={onChangeScrollbackLines}
             />
           </label>
         </div>

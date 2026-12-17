@@ -131,6 +131,7 @@ import {
   saveState,
   newProjectId,
   newWorkspaceId,
+  validateSharedSetting,
   type LimitState,
 } from "@/store";
 import { applyActiveReorder } from "@/lib/activeOrder";
@@ -774,7 +775,10 @@ export function App() {
       },
       customPalette: (v: CustomPalette) => {
         setCustomPalette(v);
-        sharedStamp("customPalette");
+        // A colour being typed (`#12`) is refused by the other machine: date
+        // the palette only once every colour is whole, so it travels then.
+        if (validateSharedSetting("customPalette", v) !== undefined)
+          sharedStamp("customPalette");
       },
       editorProtocol: (v: EditorProtocol) => {
         setEditorProtocol(v);
