@@ -55,9 +55,10 @@ struct Layout {
 /// Chrome's three caption buttons, in device-independent pixels (46 wide
 /// each, measured on Chrome 156), plus a margin. Their height stays inside
 /// the tab strip (41.6 dip measured): the toolbar below, its extensions and
-/// its menu included, stays whole.
-const CAPTION_BUTTONS_DIP: i32 = 3 * 46 + 2;
-const CAPTION_HEIGHT_DIP: i32 = 40;
+/// its menu included, stays whole. `chrome_mirror` ignores the Mac's clicks
+/// there.
+pub(crate) const CAPTION_BUTTONS_DIP: i32 = 3 * 46 + 2;
+pub(crate) const CAPTION_HEIGHT_DIP: i32 = 40;
 
 /// Where `bounds` (relative to main's client origin `origin`) lays a Chrome
 /// window at `dpi`: exactly the panel body, its caption buttons under a
@@ -663,7 +664,7 @@ pub fn reserved_window() -> Option<isize> {
 }
 
 /// Pane `pane_id`'s Chrome window, alive.
-#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+#[cfg_attr(not(windows), allow(dead_code))] // `chrome_mirror` is Windows only.
 pub fn pane_window(app: &AppHandle, pane_id: &str) -> Option<isize> {
     let state = app.try_state::<ChromeView>()?;
     let inner = state.inner.lock().ok()?;
@@ -676,7 +677,7 @@ pub fn pane_window(app: &AppHandle, pane_id: &str) -> Option<isize> {
 /// anywhere: `chrome_mirror` lays it. One at a time: reserving another one
 /// gives the previous one back. Never on the main thread: it touches a
 /// Chrome window (like `unreserve`).
-#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+#[cfg_attr(not(windows), allow(dead_code))] // `chrome_mirror` is Windows only.
 pub fn reserve(app: &AppHandle, pane_id: &str) -> Result<isize, String> {
     let state = app
         .try_state::<ChromeView>()
@@ -712,7 +713,7 @@ fn take_reserved(inner: &mut Inner, key: &str, alive: impl Fn(isize) -> bool) ->
 }
 
 /// Ends the reserve: the window goes back to the panel or the garage.
-#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+#[cfg_attr(not(windows), allow(dead_code))] // `chrome_mirror` is Windows only.
 pub fn unreserve(app: &AppHandle) {
     let Some(state) = app.try_state::<ChromeView>() else {
         return;

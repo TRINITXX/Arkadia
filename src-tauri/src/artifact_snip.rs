@@ -103,7 +103,7 @@ fn crop(grab: &Grab, x: u32, y: u32, width: u32, height: u32) -> Option<(u32, u3
 /// The screen's pixels in a rectangle of physical pixels, as RGBA: what is on
 /// screen, like the snipping tool, so the page is caught as it is drawn.
 #[cfg(windows)]
-fn grab_screen(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn grab_screen(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>, String> {
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -165,7 +165,7 @@ fn grab_screen(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>, Strin
 }
 
 #[cfg(not(windows))]
-fn grab_screen(_x: i32, _y: i32, _width: u32, _height: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn grab_screen(_x: i32, _y: i32, _width: u32, _height: u32) -> Result<Vec<u8>, String> {
     Err("region capture is Windows only".into())
 }
 

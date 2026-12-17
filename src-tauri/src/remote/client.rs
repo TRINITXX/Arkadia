@@ -1276,7 +1276,7 @@ mod tests {
         let lib = include_str!("../lib.rs");
         let handler = &lib[lib.find("generate_handler![").unwrap()..];
         let handler = &handler[..handler.find("])").unwrap()];
-        for cmd in COMMANDS {
+        for cmd in COMMANDS.iter().chain(PEER_COMMANDS) {
             let listed = handler
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .any(|item| item.rsplit("::").next() == Some(cmd));

@@ -5,6 +5,7 @@ pub mod artifact_inbox;
 mod artifact_snip;
 mod artifact_view;
 mod chat;
+mod chrome_mirror;
 pub mod chrome_pairing;
 mod claude_config;
 mod chrome_profile;
@@ -426,6 +427,11 @@ pub fn run() {
             chrome_view::opencli_view_show,
             chrome_view::opencli_view_close,
             chrome_view::opencli_view_owner,
+            // pc1's Chrome filmed for the Mac (its peer link only).
+            chrome_mirror::chrome_mirror_open,
+            chrome_mirror::chrome_mirror_close,
+            chrome_mirror::chrome_mirror_input,
+            chrome_mirror::chrome_mirror_resume,
             artifact_snip::artifact_snip_grab,
             artifact_snip::artifact_snip_copy,
             artifact_snip::artifact_snip_cancel,
@@ -531,6 +537,8 @@ pub fn run() {
             }
             tauri::RunEvent::Exit => {
                 messages_only::forget_all();
+                // The Mac's mirror stops filming before its window closes.
+                chrome_mirror::on_exit();
                 // The panes' Chrome windows close with their sessions.
                 chrome_view::on_exit(app);
                 // macOS: the views of Claude's Chrome stop (Chrome itself

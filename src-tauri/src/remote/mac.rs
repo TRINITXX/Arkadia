@@ -143,7 +143,7 @@ static MAC: LazyLock<Mutex<MacPresence>> = LazyLock::new(Default::default);
 
 /// Whether Alexis is in front of the Mac now, by any socket (read only):
 /// pc1's Chrome is filmed for the Mac only then (`chrome_mirror`).
-#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+#[cfg_attr(not(windows), allow(dead_code))] // `chrome_mirror` is Windows only.
 pub fn present_now() -> bool {
     MAC.lock().present(Instant::now()).any()
 }

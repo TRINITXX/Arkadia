@@ -93,6 +93,9 @@ windows = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     # The local model's server dies with Arkadia, however it ends (local_model).
     "Win32_System_JobObjects",
+    # pc1's Chrome filmed for the Mac (chrome_mirror): refused while the
+    # session is locked (the input desktop is not "Default").
+    "Win32_System_StationsAndDesktops",
 ] }
 
 # The notification popup on macOS (`popup/macos.rs`): the app in front, a
