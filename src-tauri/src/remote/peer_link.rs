@@ -1118,12 +1118,15 @@ impl PeerLink {
         let back = !inner.fresh;
         inner.fresh = true;
         if inner.snapshot.as_deref() == Some(raw.as_str()) {
-            if back {
-                let replayed = self.release_held(&mut inner, Instant::now());
-                let again = |p: u64, c: &str| !replayed.iter().any(|(q, d)| *q == p && d == c);
-                self.replay_phone_chats(&mut inner, again);
+            if !back {
+                return Ok(None);
             }
-            return Ok(None);
+            let replayed = self.release_held(&mut inner, Instant::now());
+            let again = |p: u64, c: &str| !replayed.iter().any(|(q, d)| *q == p && d == c);
+            self.replay_phone_chats(&mut inner, again);
+            // The link is back: the page heard it drop and still shows the
+            // other side greyed until told, unchanged snapshot or not.
+            return Ok(Some(inner.state_payload()));
         }
         inner.phone = phone;
         inner.snapshot = Some(raw.into());
@@ -2134,10 +2137,15 @@ mod tests {
             link.phone_projects().is_none(),
             "not before its own snapshot"
         );
+        let back = link
+            .receive_state(2, &mac_snapshot(), Some(PC1_SNAPSHOT))
+            .unwrap()
+            .expect("the page heard the link drop: it is told it is back");
+        assert!(back.contains(r#""connected":true"#), "{back}");
         assert_eq!(
             link.receive_state(2, &mac_snapshot(), Some(PC1_SNAPSHOT)),
             Ok(None),
-            "unchanged for the page"
+            "unchanged for the page once told"
         );
         assert!(link.phone_projects().is_some(), "the phone sees it again");
 
