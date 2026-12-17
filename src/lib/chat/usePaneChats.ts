@@ -25,7 +25,13 @@ import {
   liveSessionId,
   subscribeLiveSessions,
 } from "@/lib/chat/chatLive";
-import { paneInvoke } from "@/lib/paneTransport";
+import { answeredError } from "@/lib/hostTabs";
+import { isRemote, paneInvoke } from "@/lib/paneTransport";
+import {
+  chatKeepAccountAction,
+  chatToggleAction,
+  peerRequest,
+} from "@/lib/peerActions";
 import { getFrame } from "@/lib/frameStore";
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
 import { isPromptField } from "@/lib/terminalChrome";
@@ -258,6 +264,8 @@ export function terminalBusyReason(
   return null;
 }
 
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 function findPane(tabs: Tab[], paneId: string): PaneState | undefined {
   for (const tab of tabs) if (tab.panes[paneId]) return tab.panes[paneId];
   return undefined;
@@ -400,7 +408,22 @@ export function usePaneChats({
    * none to keep there.
    */
   const onKeepAccount = useCallback(
-    (paneId: string, on: boolean) =>
+    (paneId: string, on: boolean) => {
+      // A chat of the other machine: its lock is set there, and comes back
+      // with its next snapshot.
+      if (isRemote(paneId)) {
+        peerRequest(
+          chatKeepAccountAction(paneId, on),
+          "Verrou du compte impossible",
+        ).then(
+          (answer) => {
+            const why = answeredError(answer);
+            if (why) onToast("error", why);
+          },
+          (e: unknown) => onToast("error", errorText(e)),
+        );
+        return;
+      }
       patchPane(paneId, (pane) => {
         if (!pane.chat || !!pane.chat.keepAccount === on) return pane;
         const account = paneAccountId(pane.accountId);
@@ -409,8 +432,9 @@ export function usePaneChats({
         if (on) chat.keepAccount = account;
         else delete chat.keepAccount;
         return { ...pane, chat };
-      }),
-    [patchPane],
+      });
+    },
+    [patchPane, onToast],
   );
 
   const onLabel = useCallback(
@@ -527,6 +551,25 @@ export function usePaneChats({
   const onToggle = useCallback(
     async (paneId: string): Promise<string | null> => {
       if (switchingRef.current.has(paneId)) return "Bascule déjà en cours";
+      // A pane of the other machine: switched there, by its rules (Claude at
+      // rest, its prompt on screen), the button waiting for its answer.
+      if (isRemote(paneId)) {
+        mark(paneId, true);
+        try {
+          const why =
+            answeredError(
+              await peerRequest(chatToggleAction(paneId), "Bascule impossible"),
+            ) ?? null;
+          if (why) onToast("info", why);
+          return why;
+        } catch (e) {
+          const text = errorText(e);
+          onToast("error", text);
+          return text;
+        } finally {
+          mark(paneId, false);
+        }
+      }
       const pane = findPane(tabsRef.current ?? [], paneId);
       if (!pane) return "Volet introuvable";
       mark(paneId, true);

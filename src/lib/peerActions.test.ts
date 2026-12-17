@@ -23,6 +23,7 @@ const {
   chatResumeAction,
   chatRewindAction,
   chatSessionsAction,
+  chatToggleAction,
   clampRatio,
   closePaneAction,
   closeRemoteTabs,
@@ -30,7 +31,9 @@ const {
   leadsToSplit,
   peerAct,
   peerNewTab,
+  peerRequest,
   setRatioAction,
+  signInOpenedOn,
   splitPaneAction,
   tabAccountAction,
 } = await import("@/lib/peerActions");
@@ -106,6 +109,42 @@ describe("peerAct", () => {
       ],
       ["peer_result", { id: 3 }],
     ]);
+  });
+});
+
+describe("peerRequest", () => {
+  it("resolves with the other machine's answer, its refusal included", async () => {
+    answers.peer_act = () => 4;
+    answers.peer_result = () => ({ error: "Bascule déjà en cours" });
+    await expect(
+      peerRequest(chatToggleAction("p1"), "Bascule impossible"),
+    ).resolves.toEqual({ error: "Bascule déjà en cours" });
+  });
+
+  it("reads an empty answer as nothing to say", async () => {
+    answers.peer_act = () => 4;
+    await expect(
+      peerRequest(chatToggleAction("p1"), "Bascule impossible"),
+    ).resolves.toEqual({});
+  });
+
+  it("rejects with the toast's sentence when the link failed", async () => {
+    answers.peer_act = () => {
+      throw "the Mac is not connected";
+    };
+    await expect(
+      peerRequest(chatToggleAction("p1"), "Bascule impossible"),
+    ).rejects.toThrow("Bascule impossible : le Mac n'est pas joignable.");
+  });
+
+  it("keeps the other machine's own failure as it is", async () => {
+    answers.peer_act = () => 4;
+    answers.peer_result = () => {
+      throw "pane not found";
+    };
+    await expect(
+      peerRequest(chatToggleAction("p1"), "Bascule impossible"),
+    ).rejects.toThrow("pane not found");
   });
 });
 
@@ -241,5 +280,16 @@ describe("authOpensOnOwner", () => {
     ).toBe(false);
     expect(authOpensOnOwner("not a url")).toBe(false);
     expect(authOpensOnOwner(page("not a url"))).toBe(false);
+  });
+});
+
+describe("signInOpenedOn", () => {
+  it("names the machine the page opened on", () => {
+    expect(signInOpenedOn("pc1")).toBe(
+      "La page de connexion s'est ouverte sur pc1",
+    );
+    expect(signInOpenedOn("mac")).toBe(
+      "La page de connexion s'est ouverte sur le Mac",
+    );
   });
 });

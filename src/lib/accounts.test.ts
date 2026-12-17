@@ -13,6 +13,7 @@ import {
   paneRunAccount,
   planAutoSwitch,
   claudeChatAccount,
+  remoteTabAccountMenu,
   startedChatAccount,
   subscriptionAccount,
   tabAccountMarks,
@@ -210,6 +211,76 @@ describe("claudePanesToSwitch", () => {
       },
     };
     expect(claudePanesToSwitch(withChat, "b2")).toEqual(["claude", "shell"]);
+  });
+});
+
+describe("remoteTabAccountMenu", () => {
+  // The other machine's tab: titles without glyph (`plainTitle`).
+  const tab = (panes: Tab["panes"], activePaneId: string): Tab => ({
+    id: "mac-t",
+    projectId: "p",
+    tree: { kind: "leaf", paneId: activePaneId },
+    activePaneId,
+    panes,
+    host: "mac",
+  });
+
+  it("counts a terminal by the snapshot's Claude panes, with no tick", () => {
+    const t = tab(
+      {
+        claude: { id: "claude", title: "Fix tests", cwd: null },
+        shell: { id: "shell", title: "/Users/a/repo", cwd: null },
+      },
+      "claude",
+    );
+    expect(remoteTabAccountMenu(t, new Set(["claude"]))).toEqual({
+      paneIds: ["claude"],
+      currentAccountId: null,
+    });
+    expect(remoteTabAccountMenu(t, new Set())).toEqual({
+      paneIds: [],
+      currentAccountId: null,
+    });
+  });
+
+  it("ticks the active chat's account, else the first chat's", () => {
+    const panes: Tab["panes"] = {
+      a: {
+        id: "a",
+        title: "A",
+        cwd: null,
+        chat: { cwd: "/r" },
+        accountId: "b2",
+      },
+      b: { id: "b", title: "B", cwd: null, chat: { cwd: "/r" } },
+    };
+    expect(remoteTabAccountMenu(tab(panes, "b"), new Set())).toEqual({
+      paneIds: ["a", "b"],
+      currentAccountId: "main",
+    });
+    expect(remoteTabAccountMenu(tab(panes, "x"), new Set())).toEqual({
+      paneIds: ["a", "b"],
+      currentAccountId: "b2",
+    });
+  });
+
+  it("leaves an Antigravity chat out", () => {
+    const t = tab(
+      {
+        g: {
+          id: "g",
+          title: "G",
+          cwd: null,
+          chat: { cwd: "/r" },
+          accountId: "antigravity",
+        },
+      },
+      "g",
+    );
+    expect(remoteTabAccountMenu(t, new Set(["g"]))).toEqual({
+      paneIds: [],
+      currentAccountId: null,
+    });
   });
 });
 

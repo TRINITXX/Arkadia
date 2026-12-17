@@ -12,6 +12,15 @@ import type {
 } from "@/lib/chat/chatProtocol";
 import { markLive, resumeRefusal } from "@/lib/chat/chatSlash";
 import { chatBusyReason } from "@/lib/chat/usePaneChats";
+import { answeredError } from "@/lib/hostTabs";
+import { isRemote } from "@/lib/paneTransport";
+import {
+  chatResumeAction,
+  chatRewindAction,
+  chatRewindPointsAction,
+  chatSessionsAction,
+  peerRequest,
+} from "@/lib/peerActions";
 
 /** What /rewind brings back: the conversation, both, or the files alone. */
 export type RewindMode = "conversation" | "both" | "code";
@@ -138,7 +147,7 @@ export function slashActions(
       live,
     };
   };
-  return {
+  const here: SlashActions = {
     sessions: async () => {
       const { sessions, live } = await lists();
       return markLive(sessions, live);
@@ -174,6 +183,72 @@ export function slashActions(
             chatId,
             rewind: { before: point.uuid, code: mode === "both" },
           }),
+    sent: () => last,
+  };
+  return isRemote(chatId) ? peerSlashActions(chatId, onError, here) : here;
+}
+
+/**
+ * A chat of the other machine: its /resume and /rewind run there, with its
+ * rules (`chatSessions`…, `origin: "peer"`): only that machine knows whether
+ * its chat rests and which sessions its other panes run. A session's first
+ * prompt still goes to its chat server (`here`), and so does a handoff's
+ * « Reprendre l'ancienne en entier » (`whole`), which the link's
+ * `chatResume` does not carry.
+ */
+function peerSlashActions(
+  chatId: string,
+  onError: (message: string) => void,
+  here: SlashActions,
+): SlashActions {
+  let last: Promise<void> = Promise.resolve();
+  return {
+    sessions: async () => {
+      const answer = await peerRequest(
+        chatSessionsAction(chatId),
+        "Sessions indisponibles",
+      );
+      const why = answeredError(answer);
+      if (why) throw new Error(why);
+      return Array.isArray(answer.sessions) ? answer.sessions : [];
+    },
+    rewindPoints: async () => {
+      const answer = await peerRequest(
+        chatRewindPointsAction(chatId),
+        "Messages indisponibles",
+      );
+      const why = answeredError(answer);
+      if (why) throw new Error(why);
+      return Array.isArray(answer.points) ? answer.points : [];
+    },
+    firstPrompt: here.firstPrompt,
+    resume: async (sessionId, options) => {
+      if (options?.whole) return here.resume(sessionId, options);
+      const answer = await peerRequest(
+        chatResumeAction(chatId, sessionId),
+        "Reprise impossible",
+      );
+      return answeredError(answer) ?? null;
+    },
+    // Asked there, answered later: its refusal is said once it comes. Its
+    // chat at work, as its events tell here, refuses at once: the message
+    // would come back into the input for nothing.
+    rewind: (point, mode) => {
+      const busy = chatBusyReason(chatActivity(chatId), chatReplaying(chatId));
+      if (busy) return busy;
+      const sending = peerRequest(
+        chatRewindAction(chatId, point.uuid, mode),
+        "Retour en arrière impossible",
+      ).then((answer) => {
+        const why = answeredError(answer);
+        if (why) throw new Error(why);
+      });
+      last = sending;
+      sending.catch((e: unknown) =>
+        onError(e instanceof Error ? e.message : String(e)),
+      );
+      return null;
+    },
     sent: () => last,
   };
 }

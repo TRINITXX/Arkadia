@@ -93,6 +93,21 @@ export function isLinkError(err: unknown): boolean {
   return LINK_ERRORS.some((phrase) => text.includes(phrase));
 }
 
+/**
+ * A failed call to the other machine as its toast says it: unreachable
+ * (`awayMessage`) when the link failed, or is known down (`away`), else what
+ * the call reported.
+ */
+export function peerFailureText(
+  err: unknown,
+  action: string,
+  host: Host,
+  away = false,
+): string {
+  if (away || isLinkError(err)) return awayMessage(action, host);
+  return err instanceof Error ? err.message : String(err);
+}
+
 /** How a tab closes: the other machine's through the link, never here. */
 export function closeRoute(
   tab: Pick<Tab, "host">,
@@ -332,4 +347,10 @@ export function settlePending(
 export function answeredTabId(result: unknown): string | undefined {
   const id = (result as { tabId?: unknown } | null | undefined)?.tabId;
   return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+/** The other machine's refusal in its answer (`RemoteActionResult.error`). */
+export function answeredError(result: unknown): string | undefined {
+  const why = (result as { error?: unknown } | null | undefined)?.error;
+  return typeof why === "string" && why !== "" ? why : undefined;
 }

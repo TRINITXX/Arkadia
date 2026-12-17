@@ -259,6 +259,37 @@ export function claudePanesToSwitch(tab: Tab, accountId: string): string[] {
     .map((p) => p.id);
 }
 
+/** The tab menu on a tab of the other machine (`TabContextMenu`). */
+export interface RemoteTabAccountMenu {
+  /** Its panes the switch would move: something to switch when not empty. */
+  paneIds: string[];
+  /** The account shown ticked: a chat's, null when only terminals run
+   *  Claude (the snapshot gives a terminal a colour and a label, no id). */
+  currentAccountId: string | null;
+}
+
+/**
+ * What the tab menu shows for a tab of the other machine. Its titles carry
+ * no glyph (`plainTitle`): a terminal counts by the snapshot's
+ * `claudePaneIds`, a chat always, Antigravity's never. The tick follows its
+ * active pane when it is such a chat, else its first one.
+ */
+export function remoteTabAccountMenu(
+  tab: Tab,
+  claudePaneIds: ReadonlySet<string>,
+): RemoteTabAccountMenu {
+  const panes = Object.values(tab.panes).filter((p) =>
+    p.chat ? !isAntigravityAccount(p.accountId) : claudePaneIds.has(p.id),
+  );
+  const chat =
+    panes.find((p) => p.chat && p.id === tab.activePaneId) ??
+    panes.find((p) => p.chat);
+  return {
+    paneIds: panes.map((p) => p.id),
+    currentAccountId: chat ? paneAccountId(chat.accountId) : null,
+  };
+}
+
 /**
  * Unix ms until which each account is known to be at its usage limit. A key
  * `<account>:<family>` (`modelBlockKey`) holds one model only: the « Fable

@@ -16,6 +16,7 @@ import { isMacOS, primaryShortcut } from "@/lib/platform";
 import { hostName } from "@/lib/hostUi";
 import { localHost, otherHost } from "@/lib/remoteTabs";
 import {
+  answeredError,
   awayMessage,
   effectiveNewTabHost,
   isRemoteHost,
@@ -38,6 +39,8 @@ import {
   isSplitPath,
   leadsToSplit,
   PEER_ANSWER_MS,
+  peerRequest,
+  tabAccountAction,
 } from "@/lib/peerActions";
 import { useRemoteHost } from "@/lib/useRemoteHost";
 import { useRemoteNewTab } from "@/lib/useRemoteNewTab";
@@ -72,6 +75,7 @@ import {
   paneAccountId,
   paneRunAccount,
   planAutoSwitch,
+  remoteTabAccountMenu,
   subscriptionAccount,
   tabAccountMarks,
   type BlockedUntil,
@@ -322,6 +326,22 @@ import {
 
 /** The machine this page runs on; the other one's tabs are merged in. */
 const LOCAL_HOST = localHost();
+
+/**
+ * The tab menu's warning before a switch of account that stops Claude's
+ * work, a tab of the other machine's too: true to go on.
+ */
+function confirmBusyAccountSwitch(): Promise<boolean> {
+  return ask(
+    "Claude travaille encore dans cet onglet, ou des tâches y tournent en fond. Changer de compte les arrête.",
+    {
+      title: "Changer de compte",
+      kind: "warning",
+      okLabel: "Changer",
+      cancelLabel: "Annuler",
+    },
+  );
+}
 
 const COLS = 120;
 const ROWS = 30;
@@ -852,12 +872,13 @@ export function App() {
     if (!activeTabId) return null;
     return displayTabs.find((t) => t.id === activeTabId)?.activePaneId ?? null;
   }, [displayTabs, activeTabId]);
-  // The pane the toolbar's Chat / Terminal switches.
+  // The pane the toolbar's Chat / Terminal switches: the other machine's
+  // too, switched over there (`onToggle`).
   const activeModePane = useMemo(() => {
     if (!activePaneIdOfActiveTab) return null;
-    const tab = tabs.find((t) => t.id === activeTabId);
+    const tab = displayTabs.find((t) => t.id === activeTabId);
     return tab?.panes[activePaneIdOfActiveTab] ?? null;
-  }, [tabs, activeTabId, activePaneIdOfActiveTab]);
+  }, [displayTabs, activeTabId, activePaneIdOfActiveTab]);
   // The bottom prompt bar only shows when the active pane is a (sticky) Claude
   // session — see `claudePaneIds`.
   const activePaneIsClaude =
@@ -2795,16 +2816,7 @@ export function App() {
             : effectivePaneStates[id]?.kind === "busy",
         )
       ) {
-        const ok = await ask(
-          "Claude travaille encore dans cet onglet, ou des tâches y tournent en fond. Changer de compte les arrête.",
-          {
-            title: "Changer de compte",
-            kind: "warning",
-            okLabel: "Changer",
-            cancelLabel: "Annuler",
-          },
-        );
-        if (!ok) return null;
+        if (!(await confirmBusyAccountSwitch())) return null;
       }
       switchingTabs.current.add(tabId);
       let switched = 0;
@@ -2846,6 +2858,51 @@ export function App() {
       accounts.state,
       pushToast,
     ],
+  );
+
+  // A tab of the other machine: its warning asked here, where Alexis
+  // clicked, then the switch runs there (`tabAccount`), its toast there too.
+  const switchRemoteTabAccount = useCallback(
+    async (tab: Tab, accountId: string) => {
+      // As here (`claudePanesToSwitch`): a chat already on that account
+      // stays. A terminal's account is not in the snapshot: it counts.
+      const paneIds = remoteTabAccountMenu(
+        tab,
+        remote.claudePaneIds,
+      ).paneIds.filter(
+        (id) =>
+          !tab.panes[id]?.chat ||
+          paneAccountId(tab.panes[id]?.accountId) !== accountId,
+      );
+      if (paneIds.length === 0) return;
+      // A chat this page follows also counts its question or background
+      // work (`chatBusyReason`); any other pane, its snapshot's state.
+      if (
+        paneIds.some(
+          (id) =>
+            remote.paneAgentStates[id]?.kind === "busy" ||
+            (!!tab.panes[id]?.chat &&
+              chatBusyReason(chatActivity(id), chatReplaying(id)) !== null),
+        ) &&
+        !(await confirmBusyAccountSwitch())
+      )
+        return;
+      try {
+        const why = answeredError(
+          await peerRequest(
+            tabAccountAction(
+              tab.id,
+              accountId === MAIN_ACCOUNT_ID ? null : accountId,
+            ),
+            "Changement de compte impossible",
+          ),
+        );
+        if (why) pushToast("error", why);
+      } catch (e) {
+        pushToast("error", e instanceof Error ? e.message : String(e));
+      }
+    },
+    [remote.claudePaneIds, remote.paneAgentStates, pushToast],
   );
 
   // ─── Automatic switch on a usage limit ─────────────────────────
@@ -4743,16 +4800,26 @@ export function App() {
   }
 
   const menuTab = tabMenu
-    ? tabs.find((t) => t.id === tabMenu.tabId)
+    ? displayTabs.find((t) => t.id === tabMenu.tabId)
     : undefined;
   const projectMenuHideTabId = projectMenu?.hideTabId;
+  // A tab of the other machine: its accounts, its Claude panes as its
+  // snapshot tells them (`remoteTabAccountMenu`).
+  const menuRemote =
+    menuTab && isRemoteHost(menuTab.host, LOCAL_HOST)
+      ? remoteTabAccountMenu(menuTab, remote.claudePaneIds)
+      : null;
   const menuClaudePane =
-    menuTab &&
-    Object.values(menuTab.panes).find(
-      (p) =>
-        !(p.chat && isAntigravityAccount(p.accountId)) &&
-        stateFromTitle(p.title) !== null,
-    );
+    menuTab && !menuRemote
+      ? Object.values(menuTab.panes).find(
+          (p) =>
+            !(p.chat && isAntigravityAccount(p.accountId)) &&
+            stateFromTitle(p.title) !== null,
+        )
+      : undefined;
+  const menuAccounts = menuRemote
+    ? peerState?.accounts?.accounts
+    : accounts.state?.accounts;
 
   return (
     <div
@@ -4861,8 +4928,14 @@ export function App() {
           }}
           onClose={requestCloseTab}
           onContextMenu={(tabId, x, y) => {
-            // A single account has nothing to switch to.
-            if ((accounts.state?.accounts.length ?? 0) >= 2) {
+            // A single account has nothing to switch to: the tab's own
+            // machine's, the other one's for its tabs.
+            const tab = visibleTabs.find((t) => t.id === tabId);
+            const list =
+              tab && isRemoteHost(tab.host, LOCAL_HOST)
+                ? peerState?.accounts?.accounts
+                : accounts.state?.accounts;
+            if ((list?.length ?? 0) >= 2) {
               setTabMenu({ tabId, x, y });
             }
           }}
@@ -5177,16 +5250,27 @@ export function App() {
         }}
       />
 
-      {tabMenu && menuTab && accounts.state && (
+      {tabMenu && menuTab && menuAccounts && (
         <TabContextMenu
           x={tabMenu.x}
           y={tabMenu.y}
-          accounts={accounts.state.accounts}
-          currentAccountId={paneAccountId(
-            (menuClaudePane ?? menuTab.panes[menuTab.activePaneId])?.accountId,
-          )}
-          hasClaude={!!menuClaudePane}
-          onSwitchAccount={(id) => void switchTabAccount(tabMenu.tabId, id)}
+          accounts={menuAccounts}
+          currentAccountId={
+            menuRemote
+              ? menuRemote.currentAccountId
+              : paneAccountId(
+                  (menuClaudePane ?? menuTab.panes[menuTab.activePaneId])
+                    ?.accountId,
+                )
+          }
+          hasClaude={
+            menuRemote ? menuRemote.paneIds.length > 0 : !!menuClaudePane
+          }
+          onSwitchAccount={(id) =>
+            void (menuRemote
+              ? switchRemoteTabAccount(menuTab, id)
+              : switchTabAccount(tabMenu.tabId, id))
+          }
           onDismiss={() => setTabMenu(null)}
         />
       )}

@@ -8,9 +8,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { McpAction } from "@/lib/chat/chatSlash";
 import type { RewindMode } from "@/lib/chat/useSlashActions";
+import { peerFailureText } from "@/lib/hostTabs";
+import { hostName } from "@/lib/hostUi";
 import { peerCloseTab } from "@/lib/paneTransport";
-import type { RemoteAction, SplitPath } from "@/lib/remoteActions";
-import type { PaneTree, SplitDirection } from "@/types";
+import type {
+  RemoteAction,
+  RemoteActionResult,
+  SplitPath,
+} from "@/lib/remoteActions";
+import { localHost, otherHost } from "@/lib/remoteTabs";
+import type { Host, PaneTree, SplitDirection } from "@/types";
 
 /** A split's bounds, the drag's own (`PaneTreeView`). */
 const MIN_RATIO = 0.05;
@@ -34,6 +41,27 @@ export const PEER_ANSWER_MS = 8_000;
 export async function peerAct(action: RemoteAction): Promise<unknown> {
   const id = await invoke<number>("peer_act", { action });
   return invoke("peer_result", { id });
+}
+
+/**
+ * `peerAct` for this page's own buttons on a tab of the other machine:
+ * resolves with its answer (a refusal in `error`, `answeredError`), rejects
+ * with the toast's sentence when the link failed (« Bascule impossible : le
+ * Mac n'est pas joignable. »). `failure`: what could not be done.
+ */
+export async function peerRequest(
+  action: RemoteAction,
+  failure: string,
+): Promise<RemoteActionResult> {
+  let answer: unknown;
+  try {
+    answer = await peerAct(action);
+  } catch (err) {
+    throw new Error(peerFailureText(err, failure, otherHost(localHost())));
+  }
+  return answer !== null && typeof answer === "object"
+    ? (answer as RemoteActionResult)
+    : {};
 }
 
 /**
@@ -208,4 +236,9 @@ export function authOpensOnOwner(authUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The toast once a sign-in page opened on `host`, the chat's machine. */
+export function signInOpenedOn(host: Host): string {
+  return `La page de connexion s'est ouverte sur ${hostName(host)}`;
 }

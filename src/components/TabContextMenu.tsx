@@ -9,8 +9,9 @@ interface TabContextMenuProps {
   x: number;
   y: number;
   accounts: Account[];
-  /** Account of the tab's focused pane, shown ticked. */
-  currentAccountId: string;
+  /** Account of the tab's focused pane, shown ticked. Null: unknown (a
+   *  terminal of the other machine), none ticked. */
+  currentAccountId: string | null;
   /** False when no pane of the tab runs Claude: nothing to move. */
   hasClaude: boolean;
   onSwitchAccount: (accountId: string) => void;

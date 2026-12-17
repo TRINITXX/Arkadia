@@ -16,7 +16,7 @@ import { measureCellSize } from "@/lib/cellSize";
 import { copiedCodeMessage } from "@/lib/codeCopy";
 import { waitForDictationEnd } from "@/lib/dictationEnd";
 import { getFrame, usePaneFrameSelector } from "@/lib/frameStore";
-import { awayMessage, isLinkError } from "@/lib/hostTabs";
+import { awayMessage, isLinkError, peerFailureText } from "@/lib/hostTabs";
 import { focusPaneElement } from "@/lib/paneFocus";
 import { quotePathsForPrompt } from "@/lib/pickerPrompt";
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
@@ -125,13 +125,31 @@ export function PaneInputRail({
     localVoiceRef.current = localVoice;
   }, [localVoice]);
 
+  // A failed call's toast: the other machine's pane, the link down, says it
+  // is unreachable, not the link's English error.
+  const fail = useCallback(
+    (action: string, e: unknown) =>
+      onToast?.(
+        "error",
+        isRemote(paneId)
+          ? peerFailureText(
+              e,
+              action,
+              otherHost(localHost()),
+              isPaneUnreachable(paneId),
+            )
+          : String(e),
+      ),
+    [paneId, onToast],
+  );
+
   const send = useCallback(
     (bytes: number[]) => {
       void paneInvoke(paneId, "send_input", { sessionId: paneId, bytes }).catch(
-        (e) => onToast?.("error", String(e)),
+        (e) => fail("Envoi impossible", e),
       );
     },
-    [paneId, onToast],
+    [paneId, fail],
   );
 
   useEffect(() => () => window.clearTimeout(copiedRef.current), []);
@@ -155,7 +173,7 @@ export function PaneInputRail({
     setOnlyMessages(on);
     void paneInvoke(paneId, "messages_only_set", { paneId, on }).catch((e) => {
       setOnlyMessages(!on);
-      onToast?.("error", String(e));
+      fail("Affichage inchangé", e);
     });
   };
 
@@ -215,11 +233,11 @@ export function PaneInputRail({
         await paneInvoke(paneId, "send_input", { sessionId: paneId, bytes });
       }
     } catch (e) {
-      onToast?.("error", String(e));
+      fail("Effacement impossible", e);
     } finally {
       clearingRef.current = false;
     }
-  }, [paneId, onToast]);
+  }, [paneId, fail]);
 
   const stopTalking = useCallback(() => {
     window.clearInterval(repeatRef.current);

@@ -3,6 +3,15 @@ import { chatCommand, subscribeChat } from "@/lib/chat/chatEvents";
 import { heldForModel } from "@/lib/chat/chatHeld";
 import { runHeld } from "@/lib/chat/chatLive";
 import type { McpAction } from "@/lib/chat/chatSlash";
+import { answeredError } from "@/lib/hostTabs";
+import { isRemote } from "@/lib/paneTransport";
+import {
+  authOpensOnOwner,
+  chatMcpAction,
+  peerRequest,
+  signInOpenedOn,
+} from "@/lib/peerActions";
+import { localHost, otherHost } from "@/lib/remoteTabs";
 import type {
   ContextDetail,
   EffortLevel,
@@ -50,6 +59,8 @@ export function useChatSdkActions(
   chatId: string,
   accountId: string | undefined,
   onError: (message: string) => void,
+  /** A word that is no failure (a sign-in page opened on the other machine). */
+  onInfo?: (message: string) => void,
 ): ChatSdkActions {
   return useMemo(() => {
     const run = (command: Parameters<typeof chatCommand>[1]) => {
@@ -107,15 +118,23 @@ export function useChatSdkActions(
         return detail;
       },
       refreshMcp: () => run({ type: "mcp_status", chatId }),
-      mcpAction: (server, action) =>
-        mcpAction(chatId, accountId, server, action),
+      mcpAction: async (server, action) => {
+        const authUrl = await mcpAction(chatId, accountId, server, action);
+        // A chat of the other machine whose sign-in comes back to a server
+        // there: that machine opened the page (`chatMcp`), not this one.
+        if (authUrl && isRemote(chatId) && authOpensOnOwner(authUrl)) {
+          onInfo?.(signInOpenedOn(otherHost(localHost())));
+          return undefined;
+        }
+        return authUrl;
+      },
       reloadPlugins: () => run({ type: "reload_plugins", chatId }),
       visualHtml: (toolUseId) =>
         run({ type: "visual_html", chatId, toolUseId }),
       openVisual: (html, title) =>
         run({ type: "visual_open", chatId, html, title }),
     };
-  }, [chatId, accountId, onError]);
+  }, [chatId, accountId, onError, onInfo]);
 }
 
 /**
@@ -130,6 +149,7 @@ export function mcpAction(
   action: McpAction,
   from: "desktop" | "phone" = "desktop",
 ): Promise<string | undefined> {
+  if (isRemote(chatId)) return peerMcpAction(chatId, server, action);
   return new Promise<string | undefined>((resolve, reject) => {
     const requestId = `mcp:${Date.now()}:${Math.random()}`;
     const done = () => {
@@ -156,4 +176,26 @@ export function mcpAction(
       reject(e instanceof Error ? e : new Error(String(e)));
     });
   });
+}
+
+/**
+ * /mcp's button on a chat of the other machine: run there with its rules
+ * (`chatMcp`, `origin: "peer"`). Resolves with the sign-in's page as it
+ * answered: that machine already opened it when its callback comes back
+ * there (`authOpensOnOwner`), the caller opens any other one here.
+ */
+async function peerMcpAction(
+  chatId: string,
+  server: string,
+  action: McpAction,
+): Promise<string | undefined> {
+  const answer = await peerRequest(
+    chatMcpAction(chatId, server, action),
+    "Action MCP impossible",
+  );
+  const why = answeredError(answer);
+  if (why) throw new Error(why);
+  return typeof answer.authUrl === "string" && answer.authUrl !== ""
+    ? answer.authUrl
+    : undefined;
 }

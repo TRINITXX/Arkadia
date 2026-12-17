@@ -131,7 +131,16 @@ export function ChatPane({
     onSlashError,
     liveSessions,
   );
-  const sdkActions = useChatSdkActions(pane.id, pane.accountId, onSlashError);
+  const onSlashInfo = useCallback(
+    (message: string) => onToast?.("info", message),
+    [onToast],
+  );
+  const sdkActions = useChatSdkActions(
+    pane.id,
+    pane.accountId,
+    onSlashError,
+    onSlashInfo,
+  );
 
   return (
     <ChatView

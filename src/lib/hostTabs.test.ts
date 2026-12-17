@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  answeredError,
   answeredTabId,
   awayMessage,
   closeRoute,
@@ -10,6 +11,7 @@ import {
   mergeProjects,
   mergeTabs,
   newTabPlace,
+  peerFailureText,
   peerProjectIds,
   pendingTab,
   PENDING_TAB_MS,
@@ -351,6 +353,45 @@ describe("isLinkError", () => {
     expect(isLinkError("no transcript for this pane")).toBe(false);
     expect(isLinkError(new Error("pane not found"))).toBe(false);
     expect(isLinkError(undefined)).toBe(false);
+  });
+});
+
+describe("peerFailureText", () => {
+  it("says the other machine is unreachable when the link failed", () => {
+    expect(
+      peerFailureText(
+        "the Mac did not answer in time",
+        "Bascule impossible",
+        "mac",
+      ),
+    ).toBe("Bascule impossible : le Mac n'est pas joignable.");
+  });
+
+  it("says it too when the link is known down, whatever the error", () => {
+    expect(peerFailureText("boom", "Envoi impossible", "pc1", true)).toBe(
+      "Envoi impossible : pc1 n'est pas joignable.",
+    );
+  });
+
+  it("keeps the call's own error otherwise", () => {
+    expect(peerFailureText("pane not found", "Envoi impossible", "mac")).toBe(
+      "pane not found",
+    );
+    expect(
+      peerFailureText(new Error("pane not found"), "Envoi impossible", "mac"),
+    ).toBe("pane not found");
+  });
+});
+
+describe("answeredError", () => {
+  it("reads the other machine's refusal out of its answer", () => {
+    expect(answeredError({ error: "onglet introuvable" })).toBe(
+      "onglet introuvable",
+    );
+    expect(answeredError({})).toBeUndefined();
+    expect(answeredError(null)).toBeUndefined();
+    expect(answeredError({ error: "" })).toBeUndefined();
+    expect(answeredError({ error: 3 })).toBeUndefined();
   });
 });
 
