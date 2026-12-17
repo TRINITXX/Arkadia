@@ -37,7 +37,11 @@ import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
 import { isPromptField } from "@/lib/terminalChrome";
 import type { PaneChat, PaneState, Tab } from "@/types";
 
-/** Claude Code takes this long at most to quit after `/exit`. */
+/**
+ * Claude Code takes this long at most to quit after `/exit`. With the keys
+ * before it, under `TOGGLE_ANSWER_MS` (`peerActions.ts`): the other machine
+ * or the phone that asked still reads the refusal.
+ */
 const EXIT_TIMEOUT_MS = 8000;
 const EXIT_POLL_MS = 150;
 /** Between keys typed into a Claude Code prompt (see "Rafale de touches"). */

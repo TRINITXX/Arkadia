@@ -324,12 +324,19 @@ export function roughTree(tree: PaneTree): PaneTree {
   if (tree.kind === "leaf") return tree;
   return {
     ...tree,
-    // Kept inside the drag's own bounds (0.05 to 0.95): 0.95 rounds to 1,
-    // which would leave the second pane no room.
-    ratio: Math.min(0.9, Math.max(0.1, Math.round(tree.ratio * 10) / 10)),
+    ratio: roughRatio(tree.ratio),
     first: roughTree(tree.first),
     second: roughTree(tree.second),
   };
+}
+
+/**
+ * A split's ratio as the snapshot sends it, to a tenth. Kept inside the
+ * drag's own bounds (0.05 to 0.95): 0.95 rounds to 1, which would leave the
+ * second pane no room.
+ */
+export function roughRatio(ratio: number): number {
+  return Math.min(0.9, Math.max(0.1, Math.round(ratio * 10) / 10));
 }
 
 function remoteArtifact(item: ArtifactItem): RemoteArtifact {

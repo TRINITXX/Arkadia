@@ -804,6 +804,13 @@ pub fn check_action(action: &Value, ids: &ActionIds) -> Result<Value, String> {
                 "chatResume" => {
                     checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
                     checked["sessionId"] = action_id(kind, action, "sessionId")?.into();
+                    // The whole conversation, not its last part (`/resume`'s
+                    // « tout »): a strict boolean, as `newTab`'s `chat`.
+                    match action.get("whole") {
+                        None | Some(Value::Null) => {}
+                        Some(Value::Bool(whole)) => checked["whole"] = Value::Bool(*whole),
+                        Some(_) => return Err(format!("{kind}: whole is not a boolean")),
+                    }
                 }
                 "chatRewind" => {
                     checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
@@ -2095,6 +2102,12 @@ mod tests {
                     "sessionId": SESSION, "origin": "peer"}),
             ),
             (
+                json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "sessionId": SESSION, "whole": true}),
+                json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "sessionId": SESSION, "whole": true, "origin": "peer"}),
+            ),
+            (
                 json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
                     "before": SESSION, "mode": "both"}),
                 json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
@@ -2141,6 +2154,8 @@ mod tests {
             json!({"kind": "chatSessions", "chatId": PC1_PANE}),
             json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
                 "sessionId": "../x"}),
+            json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                "sessionId": SESSION, "whole": "yes"}),
             json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
                 "before": "", "mode": "both"}),
             json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,

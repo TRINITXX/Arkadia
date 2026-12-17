@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 const {
+  answerInTime,
   authOpensOnOwner,
   chatMcpAction,
   chatResumeAction,
@@ -169,10 +170,16 @@ describe("action builders", () => {
       chatId: "c1",
       origin: "peer",
     });
-    expect(chatResumeAction("c1", "s1")).toMatchObject({
+    expect(chatResumeAction("c1", "s1")).toEqual({
       kind: "chatResume",
+      chatId: "c1",
       paneId: "c1",
       sessionId: "s1",
+      origin: "peer",
+    });
+    expect(chatResumeAction("c1", "s1", true)).toMatchObject({
+      sessionId: "s1",
+      whole: true,
       origin: "peer",
     });
     expect(chatRewindAction("c1", "u1", "both")).toMatchObject({
@@ -291,5 +298,35 @@ describe("signInOpenedOn", () => {
     expect(signInOpenedOn("mac")).toBe(
       "La page de connexion s'est ouverte sur le Mac",
     );
+  });
+});
+
+describe("answerInTime", () => {
+  it("answers with the work's value when it ends in time", async () => {
+    const late = vi.fn();
+    await expect(answerInTime(Promise.resolve("x"), late, 50)).resolves.toEqual(
+      { value: "x" },
+    );
+    await expect(
+      answerInTime(Promise.reject(new Error("non")), late, 50),
+    ).rejects.toThrow("non");
+    expect(late).not.toHaveBeenCalled();
+  });
+
+  it("answers null at the wait's end, the outcome then given to late", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish: (v: string) => void = () => {};
+      const work = new Promise<string>((done) => (finish = done));
+      const late = vi.fn();
+      const answer = answerInTime(work, late, 50);
+      await vi.advanceTimersByTimeAsync(50);
+      await expect(answer).resolves.toBeNull();
+      finish("done");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(late).toHaveBeenCalledWith({ status: "fulfilled", value: "done" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

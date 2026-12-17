@@ -33,17 +33,19 @@ import {
   withRemoteActive,
 } from "@/lib/hostTabs";
 import {
+  answerInTime,
   authOpensOnOwner,
   clampRatio,
   closeRemoteTabs,
   isSplitPath,
   leadsToSplit,
-  PEER_ANSWER_MS,
   peerRequest,
   tabAccountAction,
+  TOGGLE_ANSWER_MS,
 } from "@/lib/peerActions";
 import { useRemoteHost } from "@/lib/useRemoteHost";
 import { useRemoteNewTab } from "@/lib/useRemoteNewTab";
+import { useRemotePaneLayout } from "@/lib/useRemotePaneLayout";
 import { newTabId } from "@/lib/tabId";
 import { pathRoot } from "@/lib/paths";
 import { startReminderPolling } from "@/lib/reminderStore";
@@ -78,6 +80,7 @@ import {
   remoteTabAccountMenu,
   subscriptionAccount,
   tabAccountMarks,
+  tabAccountRefusal,
   type BlockedUntil,
 } from "@/lib/accounts";
 import { FloatingPromptBar } from "@/components/PromptBar";
@@ -392,6 +395,8 @@ interface PaneMenuState {
   paneId: string;
   x: number;
   y: number;
+  /** A pane of the other machine: split and closed there, over the link. */
+  remote: boolean;
 }
 
 /** `claude-quota-hit` (Rust transcript watcher). */
@@ -710,6 +715,9 @@ export function App() {
     remoteTabsRef.current = remote.tabs;
   }, [remote.tabs]);
   const peerState = usePeerState().state;
+  // The other machine's tabs split, closed and resized from here; a split
+  // dragged shows at once, the rest by that machine's next snapshot.
+  const remoteLayout = useRemotePaneLayout(remote.tabs, pushToast);
   // What the sidebar and tab bar chip: this machine's tabs and the other's.
   const displayAccountMarks = useMemo(
     () =>
@@ -819,8 +827,12 @@ export function App() {
   );
   const displayTabs = useMemo(
     () =>
-      withFocusedPanes(mergeTabs(tabs, remote.tabs), remoteFocus, LOCAL_HOST),
-    [tabs, remote.tabs, remoteFocus],
+      withFocusedPanes(
+        mergeTabs(tabs, remoteLayout.tabs),
+        remoteFocus,
+        LOCAL_HOST,
+      ),
+    [tabs, remoteLayout.tabs, remoteFocus],
   );
   const allProjects = useMemo(
     () => sidebarProjects(projectList, remote.projects, LOCAL_HOST),
@@ -4654,16 +4666,18 @@ export function App() {
             !accounts.state?.accounts.some((a) => a.id === accountId)
           )
             return { error: "compte introuvable" };
+          // Nothing to move is said over there, not read as done.
+          const refusal = tabAccountRefusal(tab);
+          if (refusal) return { error: refusal };
           // Its warning was answered over there: no dialog here. Panes
           // relaunch one after the other: past the link's wait (10 s), the
-          // answer goes before the end, the toast here tells the rest.
-          const why = await Promise.race([
+          // answer goes before the end, `switchTabAccount`'s toast here
+          // tells the rest.
+          const answer = await answerInTime(
             switchTabAccount(tab.id, accountId, true),
-            new Promise<null>((done) =>
-              window.setTimeout(() => done(null), PEER_ANSWER_MS),
-            ),
-          ]);
-          return why ? { error: why } : {};
+            () => {},
+          );
+          return answer?.value ? { error: answer.value } : {};
         }
         case "splitPane":
         case "closePane":
@@ -4698,8 +4712,15 @@ export function App() {
           return {};
         }
         case "chatToggle": {
-          const refused = await chatHandlers.onToggle(action.paneId);
-          return refused ? { error: refused } : {};
+          // Up to ~9 s for Claude's /exit: answered before the link's wait
+          // (10 s), its refusal included (`TOGGLE_ANSWER_MS`), anything
+          // later said by `onToggle`'s own toast here.
+          const answer = await answerInTime(
+            chatHandlers.onToggle(action.paneId),
+            () => {},
+            TOGGLE_ANSWER_MS,
+          );
+          return answer?.value ? { error: answer.value } : {};
         }
         case "chatKeepAccount":
           chatHandlers.onKeepAccount(action.paneId, action.on);
@@ -4730,7 +4751,14 @@ export function App() {
           if (action.kind === "chatRewindPoints")
             return { points: await slash.rewindPoints() };
           if (action.kind === "chatResume") {
-            const why = await slash.resume(action.sessionId);
+            // A handoff's « en entier » from the other machine only: the
+            // phone's fields pass through as sent (`relayed_action`).
+            const why = await slash.resume(
+              action.sessionId,
+              action.origin === "peer" && action.whole === true
+                ? { whole: true }
+                : undefined,
+            );
             if (why) return { error: why };
             await slash.sent?.();
             return {};
@@ -4744,13 +4772,28 @@ export function App() {
             await slash.sent?.();
             return {};
           }
-          const authUrl = await mcpAction(
+          const asked = mcpAction(
             pane.id,
             pane.accountId,
             action.server,
             action.action,
             from,
           );
+          // The other machine gets its answer before the link's wait (10 s;
+          // a reconnection may take up to 60 s): a later outcome is said
+          // here, its sign-in page opened here, the only browser left.
+          const answer =
+            action.origin === "peer"
+              ? await answerInTime(asked, (late) => {
+                  if (late.status === "rejected")
+                    pushToast(
+                      "error",
+                      `Action MCP impossible : ${late.reason instanceof Error ? late.reason.message : String(late.reason)}`,
+                    );
+                  else if (late.value) void openUrl(late.value).catch(() => {});
+                })
+              : { value: await asked };
+          const authUrl = answer?.value;
           // Signed in on the PC: its browser holds the sign-in's callback.
           // Asked by the other machine: here only for a callback to this
           // machine's own server, else that machine opens it.
@@ -4783,6 +4826,7 @@ export function App() {
       setPaneRatio,
       chatHandlers,
       changeArtifacts,
+      pushToast,
     ],
   );
   useRemoteActions(handleRemoteAction);
@@ -5091,17 +5135,27 @@ export function App() {
                           markProjectInput(tab.projectId);
                           revealSidebarTab(tab.id);
                         }}
-                        // The other machine's tabs have no split, close or
-                        // ratio action over the link.
+                        // The other machine's tabs: split, closed and resized
+                        // there, over the link (`useRemotePaneLayout`).
                         onContextMenu={(paneId, x, y) =>
-                          isRemoteHost(tab.host, LOCAL_HOST)
-                            ? undefined
-                            : setPaneMenu({ tabId: tab.id, paneId, x, y })
+                          setPaneMenu({
+                            tabId: tab.id,
+                            paneId,
+                            x,
+                            y,
+                            remote: isRemoteHost(tab.host, LOCAL_HOST),
+                          })
                         }
                         onSetRatio={(path, ratio) =>
                           isRemoteHost(tab.host, LOCAL_HOST)
-                            ? undefined
+                            ? remoteLayout.drag(tab.id, path, ratio)
                             : setPaneRatio(tab.id, path, ratio)
+                        }
+                        onSettleRatio={
+                          isRemoteHost(tab.host, LOCAL_HOST)
+                            ? (path, ratio) =>
+                                remoteLayout.settle(tab.id, path, ratio)
+                            : undefined
                         }
                         chat={chatHandlers}
                         shown={tab.id === activeTabId}
@@ -5281,12 +5335,24 @@ export function App() {
           y={paneMenu.y}
           canClose={true}
           onSplitHorizontal={() =>
-            splitPane(paneMenu.tabId, paneMenu.paneId, "horizontal")
+            paneMenu.remote
+              ? remoteLayout.split(
+                  paneMenu.tabId,
+                  paneMenu.paneId,
+                  "horizontal",
+                )
+              : splitPane(paneMenu.tabId, paneMenu.paneId, "horizontal")
           }
           onSplitVertical={() =>
-            splitPane(paneMenu.tabId, paneMenu.paneId, "vertical")
+            paneMenu.remote
+              ? remoteLayout.split(paneMenu.tabId, paneMenu.paneId, "vertical")
+              : splitPane(paneMenu.tabId, paneMenu.paneId, "vertical")
           }
-          onClose={() => closePane(paneMenu.tabId, paneMenu.paneId)}
+          onClose={() =>
+            paneMenu.remote
+              ? remoteLayout.close(paneMenu.tabId, paneMenu.paneId)
+              : closePane(paneMenu.tabId, paneMenu.paneId)
+          }
           onDismiss={() => setPaneMenu(null)}
         />
       )}

@@ -191,10 +191,9 @@ export function slashActions(
 /**
  * A chat of the other machine: its /resume and /rewind run there, with its
  * rules (`chatSessions`…, `origin: "peer"`): only that machine knows whether
- * its chat rests and which sessions its other panes run. A session's first
- * prompt still goes to its chat server (`here`), and so does a handoff's
- * « Reprendre l'ancienne en entier » (`whole`), which the link's
- * `chatResume` does not carry.
+ * its chat rests and which sessions its other panes run, a handoff's
+ * « Reprendre l'ancienne en entier » (`whole`) included. A session's first
+ * prompt still goes to its chat server (`here`).
  */
 function peerSlashActions(
   chatId: string,
@@ -223,9 +222,8 @@ function peerSlashActions(
     },
     firstPrompt: here.firstPrompt,
     resume: async (sessionId, options) => {
-      if (options?.whole) return here.resume(sessionId, options);
       const answer = await peerRequest(
-        chatResumeAction(chatId, sessionId),
+        chatResumeAction(chatId, sessionId, options?.whole === true),
         "Reprise impossible",
       );
       return answeredError(answer) ?? null;

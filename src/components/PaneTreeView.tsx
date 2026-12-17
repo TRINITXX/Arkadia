@@ -29,7 +29,11 @@ interface PaneTreeViewProps {
   /** Fired when the user produces real input (keystroke/paste) in a pane. */
   onUserInput?: () => void;
   onContextMenu: (paneId: string, x: number, y: number) => void;
+  /** Each move of a split's drag. */
   onSetRatio: (path: number[], ratio: number) => void;
+  /** A split's drag released, at its last ratio (a tab of the other
+   *  machine sends it then, never per move). */
+  onSettleRatio?: (path: number[], ratio: number) => void;
   /** Chat panes: see `ChatPane`. */
   chat: PaneChatHandlers;
   /** Its tab is the one on screen: a hidden tab's chat panes rest. */
@@ -63,6 +67,7 @@ export function PaneTreeView({
   onUserInput,
   onContextMenu,
   onSetRatio,
+  onSettleRatio,
   chat,
   shown = true,
   path = [],
@@ -155,6 +160,7 @@ export function PaneTreeView({
           onUserInput={onUserInput}
           onContextMenu={onContextMenu}
           onSetRatio={onSetRatio}
+          onSettleRatio={onSettleRatio}
           chat={chat}
           shown={shown}
           path={[...path, 0]}
@@ -163,6 +169,7 @@ export function PaneTreeView({
       <ResizeHandle
         direction={tree.direction}
         onSetRatio={(ratio) => onSetRatio(path, ratio)}
+        onSettle={onSettleRatio && ((ratio) => onSettleRatio(path, ratio))}
       />
       <div
         style={{ flexBasis: secondFlex }}
@@ -183,6 +190,7 @@ export function PaneTreeView({
           onUserInput={onUserInput}
           onContextMenu={onContextMenu}
           onSetRatio={onSetRatio}
+          onSettleRatio={onSettleRatio}
           chat={chat}
           shown={shown}
           path={[...path, 1]}
@@ -195,9 +203,11 @@ export function PaneTreeView({
 interface ResizeHandleProps {
   direction: SplitDirection;
   onSetRatio: (ratio: number) => void;
+  /** On release, after at least one move. */
+  onSettle?: (ratio: number) => void;
 }
 
-function ResizeHandle({ direction, onSetRatio }: ResizeHandleProps) {
+function ResizeHandle({ direction, onSetRatio, onSettle }: ResizeHandleProps) {
   const isHorizontal = direction === "horizontal";
 
   const onMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -206,17 +216,20 @@ function ResizeHandle({ direction, onSetRatio }: ResizeHandleProps) {
     const parent = e.currentTarget.parentElement;
     if (!parent) return;
 
+    let last: number | null = null;
     const onMove = (ev: MouseEvent) => {
       const rect = parent.getBoundingClientRect();
       const pos = isHorizontal
         ? (ev.clientX - rect.left) / rect.width
         : (ev.clientY - rect.top) / rect.height;
       const clamped = Math.min(0.95, Math.max(0.05, pos));
+      last = clamped;
       onSetRatio(clamped);
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      if (last !== null) onSettle?.(last);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);

@@ -17,6 +17,7 @@ import {
   startedChatAccount,
   subscriptionAccount,
   tabAccountMarks,
+  tabAccountRefusal,
   type Account,
   type AccountsState,
 } from "@/lib/accounts";
@@ -211,6 +212,51 @@ describe("claudePanesToSwitch", () => {
       },
     };
     expect(claudePanesToSwitch(withChat, "b2")).toEqual(["claude", "shell"]);
+  });
+});
+
+describe("tabAccountRefusal", () => {
+  const tab = (panes: Tab["panes"]): Tab => ({
+    id: "t",
+    projectId: "p",
+    tree: { kind: "leaf", paneId: Object.keys(panes)[0] },
+    activePaneId: Object.keys(panes)[0],
+    panes,
+  });
+
+  it("refuses a tab of plain shells", () => {
+    expect(
+      tabAccountRefusal(tab({ s: { id: "s", title: "C:\\repo", cwd: null } })),
+    ).toBe("aucune conversation Claude dans cet onglet");
+  });
+
+  it("refuses a tab whose only chat runs on Antigravity", () => {
+    expect(
+      tabAccountRefusal(
+        tab({
+          c: {
+            id: "c",
+            title: "chat",
+            cwd: null,
+            accountId: "antigravity",
+            chat: { cwd: "C:/repo" },
+          },
+        }),
+      ),
+    ).not.toBeNull();
+  });
+
+  it("takes a chat or a terminal running Claude, already on the account too", () => {
+    expect(
+      tabAccountRefusal(tab({ c: { id: "c", title: "✳ Fix", cwd: null } })),
+    ).toBeNull();
+    expect(
+      tabAccountRefusal(
+        tab({
+          c: { id: "c", title: "chat", cwd: null, chat: { cwd: "C:/r" } },
+        }),
+      ),
+    ).toBeNull();
   });
 });
 

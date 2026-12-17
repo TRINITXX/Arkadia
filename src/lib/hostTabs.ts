@@ -7,10 +7,10 @@
 
 import { allProjects } from "@/client/clientSidebar";
 import { hostName } from "@/lib/hostUi";
-import { collectPaneIds } from "@/lib/paneTree";
-import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
+import { collectPaneIds, updateTreeRatio } from "@/lib/paneTree";
+import { roughRatio, type RemoteSnapshot } from "@/lib/remoteSnapshot";
 import { hasFolderHere } from "@/lib/sharedProjects";
-import type { Host, Project, Tab } from "@/types";
+import type { Host, PaneTree, Project, Tab } from "@/types";
 
 /** A tab or project of the other machine (it carries its host). */
 export function isRemoteHost(host: Host | undefined, local: Host): boolean {
@@ -353,4 +353,184 @@ export function answeredTabId(result: unknown): string | undefined {
 export function answeredError(result: unknown): string | undefined {
   const why = (result as { error?: unknown } | null | undefined)?.error;
   return typeof why === "string" && why !== "" ? why : undefined;
+}
+
+// ─── A split of the other machine's tab dragged here ─────────────
+
+/**
+ * A split of a tab of the other machine, dragged here: shown at the drag's
+ * ratio until that machine's snapshot carries it (`setRatio`, sent on
+ * release). The snapshot rounds ratios to a tenth (`roughRatio`).
+ */
+export interface PendingRatio {
+  /** The split, from the tree's root (`updateTreeRatio`). */
+  path: readonly number[];
+  /** The drag's ratio, shown meanwhile. */
+  ratio: number;
+  /**
+   * The snapshot's ratios that keep it shown: the split's before the drag
+   * (not applied yet), and an earlier drag's still on its way.
+   */
+  keep: readonly number[];
+  /** Released, its `setRatio` sent: the next drag starts a new one. */
+  settled: boolean;
+}
+
+/** By tab id. */
+export type PendingRatios = Readonly<Record<string, readonly PendingRatio[]>>;
+
+/** Two ratios the same once through JSON and rounding. */
+function sameRatio(a: number, b: number): boolean {
+  return Math.abs(a - b) < 1e-6;
+}
+
+function samePath(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((step, i) => step === b[i]);
+}
+
+/** The ratio of the split at `path`, null when no split is there. */
+export function splitRatioAt(
+  tree: PaneTree,
+  path: readonly number[],
+): number | null {
+  let node = tree;
+  for (const step of path) {
+    if (node.kind !== "split") return null;
+    node = step === 0 ? node.first : node.second;
+  }
+  return node.kind === "split" ? node.ratio : null;
+}
+
+function withTabRatios(
+  pending: PendingRatios,
+  tabId: string,
+  list: readonly PendingRatio[],
+): PendingRatios {
+  const next = { ...pending };
+  if (list.length === 0) delete next[tabId];
+  else next[tabId] = list;
+  return next;
+}
+
+/**
+ * A drag's move on the split at `path` of tab `tabId`, whose snapshot tree
+ * is `tree`. Its first move remembers what the snapshot shows (and an
+ * earlier drag's ratio still on its way); the next ones only move it.
+ */
+export function dragRatio(
+  pending: PendingRatios,
+  tabId: string,
+  tree: PaneTree,
+  path: readonly number[],
+  ratio: number,
+): PendingRatios {
+  const shown = splitRatioAt(tree, path);
+  if (shown === null) return pending;
+  const list = pending[tabId] ?? [];
+  const old = list.find((p) => samePath(p.path, path));
+  const entry: PendingRatio =
+    old && !old.settled
+      ? { ...old, ratio }
+      : {
+          path: [...path],
+          ratio,
+          keep: old ? [shown, roughRatio(old.ratio)] : [shown],
+          settled: false,
+        };
+  return withTabRatios(pending, tabId, [
+    ...list.filter((p) => p !== old),
+    entry,
+  ]);
+}
+
+/** The drag released at `ratio`: its `setRatio` leaves now. */
+export function settleRatio(
+  pending: PendingRatios,
+  tabId: string,
+  path: readonly number[],
+  ratio: number,
+): PendingRatios {
+  const list = pending[tabId];
+  if (!list?.some((p) => samePath(p.path, path))) return pending;
+  return withTabRatios(
+    pending,
+    tabId,
+    list.map((p) =>
+      samePath(p.path, path) ? { ...p, ratio, settled: true } : p,
+    ),
+  );
+}
+
+/**
+ * Its `setRatio` at `ratio` failed: the split goes back to the snapshot's,
+ * unless a new drag of it is already under way.
+ */
+export function dropRatio(
+  pending: PendingRatios,
+  tabId: string,
+  path: readonly number[],
+  ratio: number,
+): PendingRatios {
+  const list = pending[tabId];
+  const failed = (p: PendingRatio) =>
+    samePath(p.path, path) && p.settled && p.ratio === ratio;
+  if (!list?.some(failed)) return pending;
+  return withTabRatios(
+    pending,
+    tabId,
+    list.filter((p) => !failed(p)),
+  );
+}
+
+/**
+ * The dragged splits a new snapshot leaves: one whose snapshot ratio is
+ * still the old one (not applied yet) or the drag's own to a tenth (applied)
+ * stays; any other value (moved over there, another layout), a split or tab
+ * gone, and it is forgotten. Applied and released, only its own ratio keeps
+ * it. The same object when nothing changed.
+ */
+export function reconcileRatios(
+  pending: PendingRatios,
+  remoteTabs: readonly Tab[],
+): PendingRatios {
+  let next: Record<string, readonly PendingRatio[]> | null = null;
+  for (const [tabId, list] of Object.entries(pending)) {
+    const tree = remoteTabs.find((t) => t.id === tabId)?.tree;
+    const kept: PendingRatio[] = [];
+    let changed = false;
+    for (const p of list) {
+      const shown = tree ? splitRatioAt(tree, p.path) : null;
+      if (shown === null) {
+        changed = true;
+        continue;
+      }
+      if (sameRatio(shown, roughRatio(p.ratio))) {
+        if (p.settled && p.keep.length > 0) {
+          kept.push({ ...p, keep: [] });
+          changed = true;
+        } else kept.push(p);
+      } else if (p.keep.some((k) => sameRatio(k, shown))) kept.push(p);
+      else changed = true;
+    }
+    if (!changed) continue;
+    next ??= { ...pending };
+    if (kept.length === 0) delete next[tabId];
+    else next[tabId] = kept;
+  }
+  return next ?? pending;
+}
+
+/** The other machine's tabs with their dragged splits as dragged here. */
+export function withPendingRatios(
+  remoteTabs: readonly Tab[],
+  pending: PendingRatios,
+): readonly Tab[] {
+  if (Object.keys(pending).length === 0) return remoteTabs;
+  return remoteTabs.map((tab) => {
+    const list = pending[tab.id];
+    if (!list) return tab;
+    let tree = tab.tree;
+    for (const p of list) tree = updateTreeRatio(tree, [...p.path], p.ratio);
+    return { ...tab, tree };
+  });
 }

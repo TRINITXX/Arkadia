@@ -5,7 +5,7 @@
  * Panes carry an `accountId`; a pane without one runs on the main account.
  */
 
-import type { Tab } from "@/types";
+import type { PaneState, Tab } from "@/types";
 import { stateFromTitle } from "@/lib/agentState";
 import { isMacOS } from "@/lib/platform";
 import { CREDITS_COLOR, CREDITS_LABEL } from "@/lib/creditsAccount";
@@ -242,6 +242,17 @@ export function tabAccountMarks(
 }
 
 /**
+ * Whether "switch account" may move `pane`: a Claude chat pane, or a terminal
+ * running Claude right now (a status glyph in its title). Antigravity chats
+ * never: their sessions are incompatible with Claude Code accounts.
+ */
+function switchesAccount(pane: PaneState): boolean {
+  return pane.chat
+    ? !isAntigravityAccount(pane.accountId)
+    : stateFromTitle(pane.title) !== null;
+}
+
+/**
  * Panes of a tab that "switch account" relaunches: those running Claude right
  * now (a status glyph in their title, or a chat) on another account than
  * `accountId`. Plain shells keep their account.
@@ -249,14 +260,21 @@ export function tabAccountMarks(
 export function claudePanesToSwitch(tab: Tab, accountId: string): string[] {
   return Object.values(tab.panes)
     .filter(
-      (p) =>
-        // Antigravity sessions are incompatible with Claude Code accounts.
-        !(p.chat && isAntigravityAccount(p.accountId)) &&
-        // A Claude chat pane or terminal running Claude.
-        (!!p.chat || stateFromTitle(p.title) !== null) &&
-        paneAccountId(p.accountId) !== accountId,
+      (p) => switchesAccount(p) && paneAccountId(p.accountId) !== accountId,
     )
     .map((p) => p.id);
+}
+
+/**
+ * The owner's refusal of the other machine's "switch account" on `tab`
+ * (`tabAccount`): a tab without a Claude pane has nothing to move. Null when
+ * it has one, already on `accountId` included (nothing to do, as a local
+ * switch).
+ */
+export function tabAccountRefusal(tab: Tab): string | null {
+  return Object.values(tab.panes).some(switchesAccount)
+    ? null
+    : "aucune conversation Claude dans cet onglet";
 }
 
 /** The tab menu on a tab of the other machine (`TabContextMenu`). */

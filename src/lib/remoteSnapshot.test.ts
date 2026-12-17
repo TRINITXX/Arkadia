@@ -13,6 +13,7 @@ import {
   badgeOf,
   buildRemoteSnapshot,
   plainTitle,
+  roughRatio,
   roughTree,
   type RemoteBadge,
   type RemoteSnapshot,
@@ -394,6 +395,13 @@ describe("buildRemoteSnapshot", () => {
     // A divider dragged to either end keeps both panes on screen.
     expect((at(0.95) as { ratio: number }).ratio).toBe(0.9);
     expect((at(0.05) as { ratio: number }).ratio).toBe(0.1);
+  });
+
+  it("rounds one ratio as the tree's", () => {
+    expect(roughRatio(0.43)).toBe(0.4);
+    expect(roughRatio(0.66)).toBe(0.7);
+    expect(roughRatio(0.95)).toBe(0.9);
+    expect(roughRatio(0.05)).toBe(0.1);
   });
 
   it("sends the brain's project and tab on screen", () => {

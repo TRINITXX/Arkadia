@@ -91,6 +91,11 @@ export type RemoteAction =
       chatId: string;
       paneId: string;
       sessionId: string;
+      /**
+       * A handoff's « Reprendre l'ancienne en entier » (`slash.resume`'s
+       * `whole`): read from the other machine only (`origin: "peer"`).
+       */
+      whole?: boolean;
       origin?: ActionOrigin;
     }
   | { kind: "chatRewindPoints"; chatId: string; origin?: ActionOrigin }

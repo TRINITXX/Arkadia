@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useMemo } from "react";
 import { chatCommand, subscribeChat } from "@/lib/chat/chatEvents";
 import { heldForModel } from "@/lib/chat/chatHeld";
@@ -131,10 +132,34 @@ export function useChatSdkActions(
       reloadPlugins: () => run({ type: "reload_plugins", chatId }),
       visualHtml: (toolUseId) =>
         run({ type: "visual_html", chatId, toolUseId }),
-      openVisual: (html, title) =>
-        run({ type: "visual_open", chatId, html, title }),
+      openVisual: (html, title) => {
+        if (!isRemote(chatId))
+          return run({ type: "visual_open", chatId, html, title });
+        openRemoteVisual(chatId, html, title).catch((e: unknown) =>
+          onError(String(e)),
+        );
+      },
     };
   }, [chatId, accountId, onError, onInfo]);
+}
+
+/**
+ * « Ouvrir dans le navigateur » on a visual of the other machine's chat: its
+ * card already carries the page, so this machine's own chat server writes
+ * and opens it here, where Alexis clicked (the peer link refuses
+ * `visual_open`). The one direct `chat_command` for a remote pane: nothing
+ * of that chat runs here. It may start this machine's main server
+ * (`starts_server`), fine for a click.
+ */
+export function openRemoteVisual(
+  chatId: string,
+  html: string,
+  title: string,
+): Promise<void> {
+  return invoke("chat_command", {
+    accountId: null,
+    command: { type: "visual_open", chatId, html, title },
+  });
 }
 
 /**

@@ -34,6 +34,48 @@ export const MAX_SPLIT_DEPTH = 8;
 export const PEER_ANSWER_MS = 8_000;
 
 /**
+ * The same for chat ⇄ terminal (`chatToggle`): its refusal « Claude n'a pas
+ * quitté le terminal » comes about 8.6 s in (the prompt cleared, `/exit`,
+ * then `EXIT_TIMEOUT_MS` in `usePaneChats.ts`), past `PEER_ANSWER_MS`, and
+ * must still reach the machine or the phone that asked.
+ */
+export const TOGGLE_ANSWER_MS = 9_000;
+
+/**
+ * `work` as the owner answers the other machine: its value when it ends
+ * within `ms` (`{ value }`; a failure in time rejects), else null at `ms`,
+ * the outcome then given to `late` once it comes (its toast here: the other
+ * machine already has its answer).
+ */
+export function answerInTime<T>(
+  work: Promise<T>,
+  late: (outcome: PromiseSettledResult<T>) => void,
+  ms: number = PEER_ANSWER_MS,
+): Promise<{ value: T } | null> {
+  return new Promise((resolve, reject) => {
+    let answered = false;
+    const timer = setTimeout(() => {
+      answered = true;
+      resolve(null);
+    }, ms);
+    work.then(
+      (value) => {
+        if (answered) return late({ status: "fulfilled", value });
+        answered = true;
+        clearTimeout(timer);
+        resolve({ value });
+      },
+      (reason: unknown) => {
+        if (answered) return late({ status: "rejected", reason });
+        answered = true;
+        clearTimeout(timer);
+        reject(reason);
+      },
+    );
+  });
+}
+
+/**
  * Sends `action` to the other machine's window. Resolves with what it
  * answered (`RemoteActionResult`), rejects with the link's error (« the Mac
  * is not connected », « the Mac did not answer in time »).
@@ -167,15 +209,18 @@ export function chatSessionsAction(chatId: string): RemoteAction {
   return { kind: "chatSessions", chatId, origin: "peer" };
 }
 
+/** `whole`: a handoff's « Reprendre l'ancienne en entier ». */
 export function chatResumeAction(
   chatId: string,
   sessionId: string,
+  whole = false,
 ): RemoteAction {
   return {
     kind: "chatResume",
     chatId,
     paneId: chatId,
     sessionId,
+    ...(whole ? { whole: true } : {}),
     origin: "peer",
   };
 }

@@ -4,6 +4,8 @@ import {
   answeredTabId,
   awayMessage,
   closeRoute,
+  dragRatio,
+  dropRatio,
   effectiveNewTabHost,
   isLinkError,
   isTabAway,
@@ -15,14 +17,18 @@ import {
   peerProjectIds,
   pendingTab,
   PENDING_TAB_MS,
+  reconcileRatios,
   remoteTabOfPane,
   settlePending,
+  settleRatio,
   shownTabId,
   sidebarProjects,
   splitByRoute,
   withFocusedPanes,
+  withPendingRatios,
   withRemoteActive,
   type NewTabContext,
+  type PendingRatios,
 } from "@/lib/hostTabs";
 import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
 import type { Host, Project, Tab } from "@/types";
@@ -445,5 +451,61 @@ describe("sidebarProjects", () => {
       sidebarProjects([{ ...list[1], activeOrder: 2 }], remote, "pc1")[0]
         .activeOrder,
     ).toBe(2);
+  });
+});
+
+describe("a split of the other machine's tab dragged here", () => {
+  /** The snapshot's tab, its split at `ratio` (already to a tenth). */
+  const at = (ratio: number): Tab => {
+    const t = tab("t", "p", "mac", ["a", "b"]);
+    return { ...t, tree: { ...t.tree, ratio } as Tab["tree"] };
+  };
+  const ratioOf = (tabs: readonly Tab[]) =>
+    (tabs[0].tree as { ratio: number }).ratio;
+  const dragged = (to: number, from = 0.5): PendingRatios =>
+    settleRatio(dragRatio({}, "t", at(from).tree, [], to), "t", [], to);
+
+  it("shows the drag until the snapshot carries it", () => {
+    let pending = dragRatio({}, "t", at(0.5).tree, [], 0.62);
+    pending = dragRatio(pending, "t", at(0.5).tree, [], 0.66);
+    expect(ratioOf(withPendingRatios([at(0.5)], pending))).toBe(0.66);
+    pending = settleRatio(pending, "t", [], 0.67);
+    // Not applied yet: the old value keeps it.
+    expect(reconcileRatios(pending, [at(0.5)])).toBe(pending);
+    // Applied, to a tenth: still the drag's own ratio on screen.
+    const applied = reconcileRatios(pending, [at(0.7)]);
+    expect(ratioOf(withPendingRatios([at(0.7)], applied))).toBe(0.67);
+    // Moved there since: the snapshot's again.
+    expect(reconcileRatios(applied, [at(0.3)])).toEqual({});
+    // Once applied, the old value no longer keeps it.
+    expect(reconcileRatios(applied, [at(0.5)])).toEqual({});
+  });
+
+  it("forgets a drag whose split, tab or send is gone", () => {
+    const pending = dragged(0.67);
+    expect(reconcileRatios(pending, [])).toEqual({});
+    expect(reconcileRatios(pending, [tab("t", "p", "mac")])).toEqual({});
+    expect(dropRatio(pending, "t", [], 0.67)).toEqual({});
+    // A new drag under way when the old send fails: it stays.
+    const again = dragRatio(pending, "t", at(0.5).tree, [], 0.3);
+    expect(dropRatio(again, "t", [], 0.67)).toBe(again);
+    // No split at that path: nothing to drag.
+    expect(dragRatio({}, "t", tab("t", "p").tree, [], 0.3)).toEqual({});
+  });
+
+  it("keeps an earlier drag on its way through the next one", () => {
+    // Released at 0.67, then dragged again before the snapshot had it.
+    let pending = dragRatio(dragged(0.67), "t", at(0.5).tree, [], 0.25);
+    expect(reconcileRatios(pending, [at(0.7)])).toBe(pending);
+    pending = settleRatio(pending, "t", [], 0.24);
+    expect(reconcileRatios(pending, [at(0.5)])).toBe(pending);
+    const applied = reconcileRatios(pending, [at(0.2)]);
+    expect(ratioOf(withPendingRatios([at(0.2)], applied))).toBe(0.24);
+  });
+
+  it("leaves the snapshot's tabs alone when nothing is dragged", () => {
+    const tabs = [at(0.5)];
+    expect(withPendingRatios(tabs, {})).toBe(tabs);
+    expect(reconcileRatios({}, tabs)).toEqual({});
   });
 });
