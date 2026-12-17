@@ -4,6 +4,7 @@ import {
   awayMessage,
   closeRoute,
   effectiveNewTabHost,
+  isLinkError,
   isTabAway,
   localSelection,
   mergeProjects,
@@ -326,6 +327,30 @@ describe("awayMessage", () => {
     expect(awayMessage("Impossible de fermer l'onglet", "pc1")).toBe(
       "Impossible de fermer l'onglet : pc1 n'est pas joignable.",
     );
+  });
+});
+
+describe("isLinkError", () => {
+  it("knows each way the link fails, from either machine", () => {
+    for (const err of [
+      "the Mac is not connected",
+      "pc1 is not connected",
+      "the Mac left",
+      "pc1 left",
+      "the Mac did not answer in time",
+      "pc1 did not answer in time",
+      "the link to the Mac is busy",
+      "the link to pc1 is busy",
+      "the Mac is locked",
+    ])
+      expect(isLinkError(err)).toBe(true);
+    expect(isLinkError(new Error("the Mac left"))).toBe(true);
+  });
+
+  it("leaves the other machine's own answers alone", () => {
+    expect(isLinkError("no transcript for this pane")).toBe(false);
+    expect(isLinkError(new Error("pane not found"))).toBe(false);
+    expect(isLinkError(undefined)).toBe(false);
   });
 });
 

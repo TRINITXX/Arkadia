@@ -70,6 +70,29 @@ export function awayMessage(action: string, host: Host): string {
   return `${action} : ${hostName(host)} n'est pas joignable.`;
 }
 
+/** What the peer link rejects a call with (`peer_link.rs`, `peer_client.rs`). */
+const LINK_ERRORS = [
+  "the Mac is not connected",
+  "pc1 is not connected",
+  "the Mac left",
+  "pc1 left",
+  "the Mac did not answer in time",
+  "pc1 did not answer in time",
+  "the link to the Mac is busy",
+  "the link to pc1 is busy",
+  "the Mac is locked",
+];
+
+/**
+ * Whether a failed call to the other machine failed on the link (away, gone,
+ * late, busy, locked), not on that machine's own answer: the toast then says
+ * it is unreachable (`awayMessage`) rather than what the call reports.
+ */
+export function isLinkError(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err);
+  return LINK_ERRORS.some((phrase) => text.includes(phrase));
+}
+
 /** How a tab closes: the other machine's through the link, never here. */
 export function closeRoute(
   tab: Pick<Tab, "host">,

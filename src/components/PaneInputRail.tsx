@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isRemote, paneInvoke } from "@/lib/paneTransport";
+import { isPaneUnreachable, isRemote, paneInvoke } from "@/lib/paneTransport";
 import {
   Check,
   CornerDownLeft,
@@ -16,11 +16,13 @@ import { measureCellSize } from "@/lib/cellSize";
 import { copiedCodeMessage } from "@/lib/codeCopy";
 import { waitForDictationEnd } from "@/lib/dictationEnd";
 import { getFrame, usePaneFrameSelector } from "@/lib/frameStore";
+import { awayMessage, isLinkError } from "@/lib/hostTabs";
 import { focusPaneElement } from "@/lib/paneFocus";
 import { quotePathsForPrompt } from "@/lib/pickerPrompt";
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
 import { isMacOS } from "@/lib/platform";
 import { claimEnter } from "@/lib/railEnter";
+import { localHost, otherHost } from "@/lib/remoteTabs";
 import type { RemoteDictation } from "@/lib/useRemoteDictation";
 import {
   inputRowIndex,
@@ -169,8 +171,14 @@ export function PaneInputRail({
       code = await paneInvoke<string | null>(paneId, "read_last_code_block", {
         paneId,
       });
-    } catch {
-      onToast?.("error", "Aucune conversation Claude dans cet onglet");
+    } catch (e) {
+      // The other machine's pane, the link down: say so, not « no Claude ».
+      onToast?.(
+        "error",
+        isRemote(paneId) && (isPaneUnreachable(paneId) || isLinkError(e))
+          ? awayMessage("Copie impossible", otherHost(localHost()))
+          : "Aucune conversation Claude dans cet onglet",
+      );
       return;
     }
     if (!code) {

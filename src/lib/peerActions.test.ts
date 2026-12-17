@@ -17,7 +17,23 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: () => Promise.resolve(() => {}),
 }));
 
-const { closeRemoteTabs, peerNewTab } = await import("@/lib/peerActions");
+const {
+  authOpensOnOwner,
+  chatMcpAction,
+  chatResumeAction,
+  chatRewindAction,
+  chatSessionsAction,
+  clampRatio,
+  closePaneAction,
+  closeRemoteTabs,
+  isSplitPath,
+  leadsToSplit,
+  peerAct,
+  peerNewTab,
+  setRatioAction,
+  splitPaneAction,
+  tabAccountAction,
+} = await import("@/lib/peerActions");
 
 beforeEach(() => {
   calls.length = 0;
@@ -75,5 +91,155 @@ describe("closeRemoteTabs", () => {
       return 2;
     };
     await expect(closeRemoteTabs(["mac-1", "mac-2"])).resolves.toBe(1);
+  });
+});
+
+describe("peerAct", () => {
+  it("sends any action through peer_act, then takes its answer", async () => {
+    answers.peer_act = () => 3;
+    answers.peer_result = () => ({});
+    await expect(peerAct(closePaneAction("t1", "p2"))).resolves.toEqual({});
+    expect(calls).toEqual([
+      [
+        "peer_act",
+        { action: { kind: "closePane", tabId: "t1", paneId: "p2" } },
+      ],
+      ["peer_result", { id: 3 }],
+    ]);
+  });
+});
+
+describe("action builders", () => {
+  it("builds the pane and tab actions as the other machine reads them", () => {
+    expect(splitPaneAction("t1", "p1", "vertical")).toEqual({
+      kind: "splitPane",
+      tabId: "t1",
+      paneId: "p1",
+      direction: "vertical",
+    });
+    expect(tabAccountAction("t1", null)).toEqual({
+      kind: "tabAccount",
+      tabId: "t1",
+      accountId: null,
+    });
+  });
+
+  it("marks the slash actions as the other machine's", () => {
+    expect(chatSessionsAction("c1")).toEqual({
+      kind: "chatSessions",
+      chatId: "c1",
+      origin: "peer",
+    });
+    expect(chatResumeAction("c1", "s1")).toMatchObject({
+      kind: "chatResume",
+      paneId: "c1",
+      sessionId: "s1",
+      origin: "peer",
+    });
+    expect(chatRewindAction("c1", "u1", "both")).toMatchObject({
+      kind: "chatRewind",
+      before: "u1",
+      origin: "peer",
+    });
+    expect(chatMcpAction("c1", "github", "reconnect")).toMatchObject({
+      kind: "chatMcp",
+      server: "github",
+      origin: "peer",
+    });
+  });
+});
+
+describe("clampRatio", () => {
+  it("keeps a ratio within the drag's bounds", () => {
+    expect(clampRatio(0.5)).toBe(0.5);
+    expect(clampRatio(0)).toBe(0.05);
+    expect(clampRatio(1.4)).toBe(0.95);
+  });
+
+  it("refuses what is no number", () => {
+    expect(clampRatio(Number.NaN)).toBeNull();
+    expect(clampRatio(Number.POSITIVE_INFINITY)).toBeNull();
+  });
+});
+
+describe("isSplitPath", () => {
+  it("takes 0s and 1s, root included, up to 8 steps", () => {
+    expect(isSplitPath([])).toBe(true);
+    expect(isSplitPath([0, 1, 1])).toBe(true);
+    expect(isSplitPath([0, 0, 0, 0, 0, 0, 0, 0])).toBe(true);
+  });
+
+  it("refuses any other step, a longer path, or no array", () => {
+    expect(isSplitPath([0, 2])).toBe(false);
+    expect(isSplitPath([0, 0, 0, 0, 0, 0, 0, 0, 0])).toBe(false);
+    expect(isSplitPath(["0"])).toBe(false);
+    expect(isSplitPath(null)).toBe(false);
+  });
+});
+
+describe("leadsToSplit", () => {
+  const leaf = (paneId: string) => ({ kind: "leaf" as const, paneId });
+  const tree = {
+    kind: "split" as const,
+    direction: "horizontal" as const,
+    ratio: 0.5,
+    first: leaf("a"),
+    second: {
+      kind: "split" as const,
+      direction: "vertical" as const,
+      ratio: 0.5,
+      first: leaf("b"),
+      second: leaf("c"),
+    },
+  };
+
+  it("finds the root's split and a nested one", () => {
+    expect(leadsToSplit(tree, [])).toBe(true);
+    expect(leadsToSplit(tree, [1])).toBe(true);
+  });
+
+  it("refuses a path that ends on a pane or runs past one", () => {
+    expect(leadsToSplit(tree, [0])).toBe(false);
+    expect(leadsToSplit(tree, [1, 0])).toBe(false);
+    expect(leadsToSplit(tree, [0, 1])).toBe(false);
+    expect(leadsToSplit(leaf("a"), [])).toBe(false);
+  });
+});
+
+describe("setRatioAction", () => {
+  it("clamps the ratio", () => {
+    expect(setRatioAction("t1", [1], 0.99)).toEqual({
+      kind: "setRatio",
+      tabId: "t1",
+      path: [1],
+      ratio: 0.95,
+    });
+  });
+
+  it("sends nothing for a bad path or ratio", () => {
+    expect(setRatioAction("t1", [3], 0.5)).toBeNull();
+    expect(setRatioAction("t1", [0], Number.NaN)).toBeNull();
+  });
+});
+
+describe("authOpensOnOwner", () => {
+  const page = (redirect: string) =>
+    `https://auth.example.com/authorize?client_id=x&redirect_uri=${encodeURIComponent(redirect)}`;
+
+  it("opens on the chat's machine for a callback to its own server", () => {
+    expect(authOpensOnOwner(page("http://localhost:4567/callback"))).toBe(true);
+    expect(authOpensOnOwner(page("http://127.0.0.1:8080/cb"))).toBe(true);
+    expect(authOpensOnOwner(page("http://[::1]:8080/cb"))).toBe(true);
+  });
+
+  it("opens where Alexis clicked otherwise", () => {
+    expect(authOpensOnOwner(page("https://claude.ai/oauth/callback"))).toBe(
+      false,
+    );
+    expect(
+      authOpensOnOwner("https://auth.example.com/authorize?client_id=x"),
+    ).toBe(false);
+    expect(authOpensOnOwner("not a url")).toBe(false);
+    expect(authOpensOnOwner(page("not a url"))).toBe(false);
   });
 });

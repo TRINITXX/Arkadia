@@ -16,7 +16,7 @@ import type { Repeat } from "@/lib/reminders";
 import type { PhoneReminders } from "@/lib/remoteReminders";
 import type { ClaudeSession } from "@/lib/sessionsIndex";
 import { findItem } from "@/lib/toolbarTree";
-import type { ActionButton, ToolbarButton } from "@/types";
+import type { ActionButton, SplitDirection, ToolbarButton } from "@/types";
 
 /**
  * A chat command from the phone, `chatId` filled by the desktop. `paneId`
@@ -28,6 +28,16 @@ export type PhoneChatCommand = ChatCommand extends infer C
     ? Omit<C, "chatId" | "to">
     : never
   : never;
+
+/**
+ * Who sent a slash action besides the phone: `peer`, the other machine's
+ * window over the peer link (stamped by the receiving Rust). The owner then
+ * hands the chat back to its desktop, as a command typed there would.
+ */
+export type ActionOrigin = "peer";
+
+/** A split's place in a pane tree: 0 first, 1 second, from the root. */
+export type SplitPath = (0 | 1)[];
 
 export type RemoteAction =
   /** `chat`: as `runButton`'s, the new tab opens on a chat asleep. */
@@ -75,9 +85,15 @@ export type RemoteAction =
    * the desktop's rules (`slashActions`, `mcpAction`): the lists to pick
    * from, then the pick. `paneId` on a pick: the phone drives the tab.
    */
-  | { kind: "chatSessions"; chatId: string }
-  | { kind: "chatResume"; chatId: string; paneId: string; sessionId: string }
-  | { kind: "chatRewindPoints"; chatId: string }
+  | { kind: "chatSessions"; chatId: string; origin?: ActionOrigin }
+  | {
+      kind: "chatResume";
+      chatId: string;
+      paneId: string;
+      sessionId: string;
+      origin?: ActionOrigin;
+    }
+  | { kind: "chatRewindPoints"; chatId: string; origin?: ActionOrigin }
   | {
       kind: "chatRewind";
       chatId: string;
@@ -85,6 +101,7 @@ export type RemoteAction =
       /** The user message to go back before (`RewindPoint.uuid`). */
       before: string;
       mode: RewindMode;
+      origin?: ActionOrigin;
     }
   | {
       kind: "chatMcp";
@@ -92,7 +109,27 @@ export type RemoteAction =
       paneId: string;
       server: string;
       action: McpAction;
+      origin?: ActionOrigin;
     }
+  /**
+   * The other machine's tab menu on one of this machine's tabs: its Claude
+   * panes onto `accountId` (null: the main account), as `switchTabAccount`,
+   * the « Claude travaille encore » warning answered over there. Peer link
+   * only (`peerActions.ts`), as the three below.
+   */
+  | { kind: "tabAccount"; tabId: string; accountId: string | null }
+  /** A pane split, as the pane's own buttons split it. */
+  | {
+      kind: "splitPane";
+      tabId: string;
+      paneId: string;
+      direction: SplitDirection;
+    }
+  /** A pane closed, as its own button closes it (nothing asked). */
+  | { kind: "closePane"; tabId: string; paneId: string }
+  /** A split's ratio, as a drag of its bar: `path` from the tab's root
+   *  (`updateTreeRatio`), `ratio` kept within the drag's bounds. */
+  | { kind: "setRatio"; tabId: string; path: SplitPath; ratio: number }
   /**
    * The iPhone's « Rappels » tab (`remoteReminders`), run by the desktop's
    * own reminder functions. The list: `history` reads « Faits » first, as

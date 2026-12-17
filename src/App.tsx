@@ -31,7 +31,14 @@ import {
   withFocusedPanes,
   withRemoteActive,
 } from "@/lib/hostTabs";
-import { closeRemoteTabs } from "@/lib/peerActions";
+import {
+  authOpensOnOwner,
+  clampRatio,
+  closeRemoteTabs,
+  isSplitPath,
+  leadsToSplit,
+  PEER_ANSWER_MS,
+} from "@/lib/peerActions";
 import { useRemoteHost } from "@/lib/useRemoteHost";
 import { useRemoteNewTab } from "@/lib/useRemoteNewTab";
 import { newTabId } from "@/lib/tabId";
@@ -2764,15 +2771,24 @@ export function App() {
 
   // Moves every Claude of the tab to another account (tab context menu).
   const switchTabAccount = useCallback(
-    async (tabId: string, accountId: string) => {
+    async (
+      tabId: string,
+      accountId: string,
+      /** Already answered elsewhere (the other machine's own warning): no
+       *  dialog here, where nobody would answer it. */
+      confirmed = false,
+    ): Promise<string | null> => {
       const tab = tabs.find((t) => t.id === tabId);
-      if (!tab || switchingTabs.current.has(tabId)) return;
+      if (!tab) return null;
+      if (switchingTabs.current.has(tabId))
+        return "changement de compte déjà en cours";
       const paneIds = claudePanesToSwitch(tab, accountId);
-      if (paneIds.length === 0) return;
+      if (paneIds.length === 0) return null;
       // Alexis's pick always moves (« si je veux changer de compte en passant
       // par l'onglet, je veux que ça change de compte », 02/11/2026): what
       // would stop is said first. A chat's background tasks count.
       if (
+        !confirmed &&
         paneIds.some((id) =>
           tab.panes[id]?.chat
             ? chatBusyReason(chatActivity(id), chatReplaying(id)) !== null
@@ -2788,7 +2804,7 @@ export function App() {
             cancelLabel: "Annuler",
           },
         );
-        if (!ok) return;
+        if (!ok) return null;
       }
       switchingTabs.current.add(tabId);
       let switched = 0;
@@ -2808,7 +2824,8 @@ export function App() {
         switchingTabs.current.delete(tabId);
       }
       // Chat panes that stayed (closed meanwhile) need no word.
-      if (switched === 0 && paneIds.every((id) => tab.panes[id]?.chat)) return;
+      if (switched === 0 && paneIds.every((id) => tab.panes[id]?.chat))
+        return null;
       const label =
         accounts.state?.accounts.find((a) => a.id === accountId)?.label ??
         accountId;
@@ -2820,6 +2837,7 @@ export function App() {
           ? `⟳ conversation reprise sur ${label}${count}`
           : "conversation introuvable, compte inchangé",
       );
+      return switched > 0 ? null : "conversation introuvable, compte inchangé";
     },
     [
       tabs,
@@ -3166,18 +3184,22 @@ export function App() {
   }, []);
 
   const splitPane = useCallback(
-    async (tabId: string, paneId: string, direction: SplitDirection) => {
+    async (
+      tabId: string,
+      paneId: string,
+      direction: SplitDirection,
+    ): Promise<string | null> => {
       const tab = tabs.find((t) => t.id === tabId);
-      if (!tab) return;
+      if (!tab) return null;
       const project = projects.find((p) => p.id === tab.projectId);
-      if (!project) return;
+      if (!project) return null;
       // Inherit the live cwd of the parent pane if known (OSC 7 reported); else fall back to project root.
       const parentCwd = tab.panes[paneId]?.cwd ?? project.path;
       // A split stays on its tab's account, so a tab never mixes two; a
       // shell beside a chat on the credits, on the main account.
       const accountId = subscriptionAccount(tab.panes[paneId]?.accountId);
       const newPaneId = await spawnPane(parentCwd, undefined, accountId);
-      if (!newPaneId) return;
+      if (!newPaneId) return null;
       paneToTab.current.set(newPaneId, tabId);
       const newPane: PaneState = {
         id: newPaneId,
@@ -3197,6 +3219,7 @@ export function App() {
             : t,
         ),
       );
+      return newPaneId;
     },
     [tabs, projects, spawnPane],
   );
@@ -4563,6 +4586,60 @@ export function App() {
           await runOrHold(pane.id, pane.accountId, command, "phone");
           return {};
         }
+        // The other machine's tab menu and pane buttons on this machine's
+        // tabs (peer link): run as here, on a tab and pane still here.
+        case "tabAccount": {
+          const tab = tabsRef.current.find((t) => t.id === action.tabId);
+          if (!tab) return { error: "onglet introuvable" };
+          const accountId = paneAccountId(action.accountId ?? undefined);
+          if (
+            accountId !== MAIN_ACCOUNT_ID &&
+            !accounts.state?.accounts.some((a) => a.id === accountId)
+          )
+            return { error: "compte introuvable" };
+          // Its warning was answered over there: no dialog here. Panes
+          // relaunch one after the other: past the link's wait (10 s), the
+          // answer goes before the end, the toast here tells the rest.
+          const why = await Promise.race([
+            switchTabAccount(tab.id, accountId, true),
+            new Promise<null>((done) =>
+              window.setTimeout(() => done(null), PEER_ANSWER_MS),
+            ),
+          ]);
+          return why ? { error: why } : {};
+        }
+        case "splitPane":
+        case "closePane":
+        case "setRatio": {
+          const tab = tabsRef.current.find((t) => t.id === action.tabId);
+          if (!tab) return { error: "onglet introuvable" };
+          if (action.kind === "setRatio") {
+            const ratio = clampRatio(action.ratio);
+            if (
+              ratio === null ||
+              !isSplitPath(action.path) ||
+              !leadsToSplit(tab.tree, action.path)
+            )
+              return { error: "séparation introuvable" };
+            setPaneRatio(tab.id, action.path, ratio);
+            return {};
+          }
+          if (
+            !tab.panes[action.paneId] ||
+            !collectPaneIds(tab.tree).includes(action.paneId)
+          )
+            return { error: "volet introuvable" };
+          if (action.kind === "splitPane") {
+            const created = await splitPane(
+              tab.id,
+              action.paneId,
+              action.direction,
+            );
+            return created ? {} : { error: "volet non créé" };
+          }
+          await closePane(tab.id, action.paneId);
+          return {};
+        }
         case "chatToggle": {
           const refused = await chatHandlers.onToggle(action.paneId);
           return refused ? { error: refused } : {};
@@ -4581,12 +4658,15 @@ export function App() {
           if (!pane?.chat) return { error: "Ce volet n’est plus un chat" };
           // The desktop's own /resume, /rewind and /mcp, rules and all. A
           // send that fails is said to the phone that asked, not on the PC.
+          // The other machine's window (`origin: "peer"`) is Alexis at a
+          // desk: the chat comes back to this desktop, as typed here.
+          const from = action.origin === "peer" ? "desktop" : "phone";
           const slash = slashActions(
             pane.id,
             pane.accountId,
             () => {},
             chatHandlers.liveSessions,
-            "phone",
+            from,
           );
           if (action.kind === "chatSessions")
             return { sessions: await slash.sessions() };
@@ -4612,10 +4692,16 @@ export function App() {
             pane.accountId,
             action.server,
             action.action,
-            "phone",
+            from,
           );
           // Signed in on the PC: its browser holds the sign-in's callback.
-          if (authUrl) void openUrl(authUrl).catch(() => {});
+          // Asked by the other machine: here only for a callback to this
+          // machine's own server, else that machine opens it.
+          if (
+            authUrl &&
+            (action.origin !== "peer" || authOpensOnOwner(authUrl))
+          )
+            void openUrl(authUrl).catch(() => {});
           return authUrl ? { authUrl } : {};
         }
       }
@@ -4634,6 +4720,10 @@ export function App() {
       openReminderChat,
       findLivePane,
       accounts,
+      switchTabAccount,
+      splitPane,
+      closePane,
+      setPaneRatio,
       chatHandlers,
       changeArtifacts,
     ],
