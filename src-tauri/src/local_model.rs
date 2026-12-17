@@ -1221,22 +1221,33 @@ fn spawn_server(config: &Config) -> Result<Box<dyn ServerProcess>, String> {
         // CREATE_NO_WINDOW: never flash a console over the app.
         cmd.creation_flags(0x0800_0000);
     }
+    #[cfg(not(target_os = "macos"))]
     let child = cmd
         .spawn()
         .map_err(|e| format!("{} : {e}", config.python.display()))?;
     #[cfg(windows)]
     tie_to_arkadia(&child);
+    #[cfg(target_os = "macos")]
+    let (child, group) =
+        mac_group::spawn(&mut cmd).map_err(|e| format!("{} : {e}", config.python.display()))?;
     log_line(&format!(
         "local model: server started (pid {}, port {})",
         child.id(),
         config.port
     ));
-    Ok(Box::new(Server { child, log }))
+    Ok(Box::new(Server {
+        child,
+        log,
+        #[cfg(target_os = "macos")]
+        group,
+    }))
 }
 
 struct Server {
     child: Child,
     log: PathBuf,
+    #[cfg(target_os = "macos")]
+    group: mac_group::Group,
 }
 
 impl ServerProcess for Server {
@@ -1256,8 +1267,11 @@ impl ServerProcess for Server {
 
     fn kill(&mut self) {
         // Its handle is held: the pid cannot have gone to another process.
+        #[cfg(not(target_os = "macos"))]
         kill_tree(self.child.id());
-        // taskkill missing or refused: the server alone, by its handle.
+        #[cfg(target_os = "macos")]
+        self.group.kill(self.child.id());
+        // The tree kill missed or was refused: the server alone, by its handle.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -1265,6 +1279,7 @@ impl ServerProcess for Server {
 
 /// The server and the engine it started, by pid: never by image name,
 /// another Python or another Strata stays.
+#[cfg(not(target_os = "macos"))]
 fn kill_tree(pid: u32) {
     let mut cmd = Command::new("taskkill");
     cmd.args(["/F", "/T", "/PID", &pid.to_string()])
@@ -1320,6 +1335,211 @@ fn tie_to_arkadia(child: &Child) {
     if let Err(e) = unsafe { AssignProcessToJobObject(HANDLE(*job as *mut _), process) } {
         log_line(&format!("local model: job not joined ({e})"));
     }
+}
+
+/// The Mac has no job: the server joins the process group of a keeper, a
+/// shell waiting on a pipe only Arkadia holds. However Arkadia ends, the pipe
+/// closes and the keeper ends the group, TERM first, KILL 2 s later: a crash
+/// never leaves the model's memory behind either.
+#[cfg(target_os = "macos")]
+mod mac_group {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, ChildStdin, Command, Stdio};
+
+    use crate::popup::log_line;
+
+    /// Ignores the signals meant for Arkadia, waits for its input's end, then
+    /// ends its group.
+    const KEEPER: &str = "trap '' HUP INT TERM; read _; kill -TERM 0; sleep 2; kill -KILL 0";
+
+    /// A keeper: its pipe, and its process, reaped once it ends.
+    struct Keeper {
+        child: Option<Child>,
+        pipe: Option<ChildStdin>,
+    }
+
+    impl Keeper {
+        fn pid(&self) -> u32 {
+            self.child.as_ref().map_or(0, Child::id)
+        }
+    }
+
+    /// Dropped (server killed, server ended by itself, failed start), its
+    /// pipe closes: the keeper ends its group, then is waited for off this
+    /// thread, never left a zombie.
+    impl Drop for Keeper {
+        fn drop(&mut self) {
+            drop(self.pipe.take());
+            if let Some(mut child) = self.child.take() {
+                std::thread::spawn(move || child.wait());
+            }
+        }
+    }
+
+    /// The server's process group, and the keeper leading it if one started.
+    pub(super) struct Group {
+        pgid: u32,
+        #[allow(dead_code)] // Held for its pipe; dropped with the server.
+        keeper: Option<Keeper>,
+    }
+
+    fn start_keeper() -> std::io::Result<(Child, Option<ChildStdin>)> {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", KEEPER])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pipe = child.stdin.take();
+        Ok((child, pipe))
+    }
+
+    /// Starts `cmd` in a keeper's group; with no keeper, or one gone before
+    /// (`EPERM`), in a group of its own, still killed whole by [`Group::kill`].
+    pub(super) fn spawn(cmd: &mut Command) -> std::io::Result<(Child, Group)> {
+        let keeper = start_keeper()
+            .inspect_err(|e| log_line(&format!("local model: no keeper ({e})")))
+            .ok()
+            .map(|(child, pipe)| Keeper {
+                child: Some(child),
+                pipe,
+            });
+        if let Some(k) = &keeper {
+            cmd.process_group(k.pid() as i32);
+            match cmd.spawn() {
+                Ok(child) => {
+                    let pgid = k.pid();
+                    return Ok((child, Group { pgid, keeper }));
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => return Err(e),
+                Err(_) => {}
+            }
+        }
+        // A keeper that leads no server ends itself, reaped.
+        drop(keeper);
+        let child = cmd.process_group(0).spawn()?;
+        let pgid = child.id();
+        Ok((child, Group { pgid, keeper: None }))
+    }
+
+    impl Group {
+        /// The server's descendants that left the group (`setsid`), listed
+        /// before anything dies and goes to launchd and killed while their
+        /// pids are surely theirs, then the group.
+        pub(super) fn kill(&mut self, server: u32) {
+            let others = std::process::Command::new("/bin/ps")
+                .args(["-axo", "pid=,ppid="])
+                .output()
+                .map(|out| super::descendants(&String::from_utf8_lossy(&out.stdout), server))
+                .unwrap_or_default();
+            if !others.is_empty() {
+                let pids: Vec<String> = others.iter().map(u32::to_string).collect();
+                let mut args = vec!["-KILL"];
+                args.extend(pids.iter().map(String::as_str));
+                kill(&args);
+            }
+            let group = format!("-{}", self.pgid);
+            kill(&["-KILL", "--", &group]);
+            log_line(&format!(
+                "local model: group {} killed, {} descendant(s)",
+                self.pgid,
+                others.len()
+            ));
+        }
+    }
+
+    fn kill(args: &[&str]) {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::{Duration, Instant};
+
+        /// Arkadia gone (its pipe closed), the server goes with the keeper.
+        #[test]
+        fn a_closed_pipe_ends_the_server() {
+            let (mut keeper, pipe) = start_keeper().unwrap();
+            let mut server = Command::new("sleep")
+                .arg("30")
+                .process_group(keeper.id() as i32)
+                .spawn()
+                .unwrap();
+            drop(pipe);
+            let until = Instant::now() + Duration::from_secs(4);
+            let ended = loop {
+                if server.try_wait().unwrap().is_some() {
+                    break true;
+                }
+                if Instant::now() > until {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            if !ended {
+                let _ = server.kill();
+            }
+            let _ = server.wait();
+            let _ = keeper.wait();
+            assert!(ended, "the server outlived Arkadia's pipe");
+        }
+
+        /// Stopping the server ends what it started with it.
+        #[test]
+        fn a_stopped_server_takes_its_children_along() {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & echo $!; wait"])
+                .stdout(Stdio::piped());
+            let (mut server, mut group) = spawn(&mut cmd).unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(
+                &mut std::io::BufReader::new(server.stdout.take().unwrap()),
+                &mut line,
+            )
+            .unwrap();
+            let sleep = line.trim().to_string();
+            group.kill(server.id());
+            let _ = server.wait();
+            std::thread::sleep(Duration::from_millis(200));
+            let alive = Command::new("/bin/kill")
+                .args(["-0", &sleep])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(!alive, "sleep {sleep} outlived its server");
+        }
+    }
+}
+
+/// Every process below `root` in `ps -axo pid=,ppid=`'s list, `root` aside.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn descendants(ps: &str, root: u32) -> Vec<u32> {
+    let pairs: Vec<(u32, u32)> = ps
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            Some((cols.next()?.parse().ok()?, cols.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut found = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for &(pid, ppid) in &pairs {
+            if ppid == parent && pid != root && !found.contains(&pid) {
+                found.push(pid);
+                parents.push(pid);
+            }
+        }
+    }
+    found
 }
 
 /// `GET /v1/models`, over plain HTTP/1.0 (Strata closes after its answer).
@@ -2232,6 +2452,18 @@ mod tests {
         // `droppedWhileWaiting` (`src/lib/chat/chatErrors.ts`) knows it by
         // these words: a notice, never an error.
         assert!(CANCELLED.starts_with("Message non envoyé"));
+    }
+
+    /// On the Mac, the engine a server started in a session of its own is
+    /// killed too, its children with it; a sibling of the server stays.
+    #[test]
+    fn the_mac_finds_every_process_below_the_server() {
+        let ps = "    1     0\n  500     1\n  600   500\n  601   600\n  602   601\n  700     1\n  701   700\n  bad line\n";
+        let mut found = descendants(ps, 500);
+        found.sort_unstable();
+        assert_eq!(found, [600, 601, 602]);
+        assert!(descendants(ps, 999).is_empty());
+        assert!(descendants("", 500).is_empty());
     }
 
     /// Starts the real server from `local-model.json`, waits for it, then
