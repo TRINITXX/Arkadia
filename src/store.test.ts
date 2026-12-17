@@ -77,4 +77,33 @@ describe("saveState", () => {
     expect(data.get("newTabHost")).toBe("mac");
     expect((await loadState({ heal: false })).newTabHost).toBe("mac");
   });
+
+  it("keeps a debug build's project dates apart from the installed app's", async () => {
+    const dates = {
+      projects: { p1: 5 },
+      workspaces: {},
+      deletedProjects: { gone: 9 },
+      deletedWorkspaces: {},
+    };
+    data.set("projects", [project]);
+    data.set("projectSync", dates);
+    vi.resetModules();
+    vi.doMock("@/lib/buildKind", () => ({
+      isDebugBuild: () => Promise.resolve(true),
+    }));
+    const debug = await import("@/store");
+    const state = await debug.loadState({ heal: false });
+    expect(state.projectSync.deletedProjects).toEqual({});
+    await debug.saveState({
+      ...state,
+      projectSync: { ...state.projectSync, deletedProjects: { p1: 7 } },
+    });
+    // The installed app never reads the test deletion, so never sends it.
+    expect(data.get("projectSync")).toEqual(dates);
+    expect(data.get("projectSyncDebug")).toMatchObject({
+      deletedProjects: { p1: 7 },
+    });
+    vi.doUnmock("@/lib/buildKind");
+    vi.resetModules();
+  });
 });

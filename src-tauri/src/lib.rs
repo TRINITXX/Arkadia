@@ -459,6 +459,7 @@ pub fn run() {
             run_detached,
             resolve_path_in_pane,
             path_exists,
+            debug_build,
             save_screenshot,
             conversation::read_conversation,
             conversation::read_conversation_delta,
@@ -785,6 +786,16 @@ fn resolve_path_in_pane(
 #[tauri::command(async)]
 fn path_exists(path: String) -> bool {
     std::path::Path::new(&path).exists()
+}
+
+/// True in a debug build (`tauri dev`, `scripts/mac-check.sh run`), whose
+/// page may come from a release `vite build` and not know it. The list of
+/// projects common to pc1 and the Mac is never exchanged between a debug
+/// build and a release one (`fromSameBuild`, src/lib/sharedProjects.ts): the
+/// Mac's debug app links to the real pc1 (`peer-link.dev.json`).
+#[tauri::command(async)]
+fn debug_build() -> bool {
+    cfg!(debug_assertions)
 }
 
 /// A tool row's `…/.screenshots/x.png`: a display mod keeps only the last parts

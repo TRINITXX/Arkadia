@@ -15,6 +15,7 @@ import {
   remoteTabOfPane,
   settlePending,
   shownTabId,
+  sidebarProjects,
   splitByRoute,
   withFocusedPanes,
   withRemoteActive,
@@ -344,5 +345,39 @@ describe("localSelection", () => {
       localSelection("far", { far: "mac-1", p: "mac-2" }, projects, tabs),
     ).toEqual({ activeProjectId: null, activeTabIdByProject: {} });
     expect(localSelection(null, {}, projects, tabs).activeProjectId).toBeNull();
+  });
+});
+
+describe("sidebarProjects", () => {
+  const p = (id: string, extra: Partial<Project> = {}): Project => ({
+    id,
+    name: id,
+    path: `C:/${id}`,
+    color: "#fff",
+    order: 0,
+    ...extra,
+  });
+
+  it("shows a project without a folder here as the other machine's, in its own place", () => {
+    const list = [
+      p("here"),
+      p("away", { path: "", workspaceId: "w", order: 3 }),
+    ];
+    const remote = [
+      p("away", { path: "/Users/x/away", host: "mac", activeOrder: 10_001 }),
+      p("older", { path: "/Users/x/older", host: "mac" }),
+    ];
+    const shown = sidebarProjects(list, remote, "pc1");
+    expect(shown.map((x) => [x.id, x.host, x.path, x.workspaceId])).toEqual([
+      ["here", undefined, "C:/here", undefined],
+      ["away", "mac", "/Users/x/away", "w"],
+      ["older", "mac", "/Users/x/older", undefined],
+    ]);
+    expect(shown[1].activeOrder).toBe(10_001);
+    // The « Actifs » place chosen here wins over the other machine's.
+    expect(
+      sidebarProjects([{ ...list[1], activeOrder: 2 }], remote, "pc1")[0]
+        .activeOrder,
+    ).toBe(2);
   });
 });

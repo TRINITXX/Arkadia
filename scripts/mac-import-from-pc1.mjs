@@ -27,7 +27,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { macFolderFor } from "../src/lib/macProject.ts";
+import { syncedMacFolder } from "../src/lib/macProject.ts";
 import { SHARED_SETTINGS } from "../src/lib/sharedSettings.ts";
 
 // The list of tastes lives in src/lib/sharedSettings.ts (also what the two
@@ -46,19 +46,11 @@ function slashed(path) {
 
 /**
  * The Mac folder of a pc1 project, or null when the path is not in a place
- * Syncthing brings to the Mac (`macFolderFor` would guess `~/Projets/<name>`
- * for it: right for the dialog's first guess, wrong for an import that must
- * not pick up an unrelated folder of the same name).
+ * Syncthing brings to the Mac: `syncedMacFolder` (src/lib/macProject.ts),
+ * also the rule of a project pc1 adds to the common list.
  */
 export function macPathFor(pc1Path, macHome) {
-  const p = slashed(pc1Path.trim());
-  const synced =
-    /^[a-z]:\/Users\/[^/]+\/Desktop\/.+/i.test(p) ||
-    /^d:\/Assets IA(\/|$)/i.test(p) ||
-    /^[a-z]:\/Users\/[^/]+\/\.claude(\/|$)/i.test(p);
-  if (!synced) return null;
-  const mac = macFolderFor(pc1Path);
-  return mac.startsWith("~") ? macHome + mac.slice(1) : mac;
+  return syncedMacFolder(pc1Path, macHome);
 }
 
 // What only a Windows shell understands.

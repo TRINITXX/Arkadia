@@ -31,6 +31,7 @@ import {
 import { collectPaneIds } from "@/lib/paneTree";
 import { paneTabTitle } from "@/lib/paneTitle";
 import type { SharedSettingsPayload } from "@/lib/sharedSettings";
+import type { ProjectsPayload } from "@/lib/sharedProjects";
 import type { RemoteRemindersSignal } from "@/lib/remoteReminders";
 import type {
   PaneChat,
@@ -232,6 +233,13 @@ export interface RemoteSnapshot {
    *  machine's Arkadia (`mergeSharedSettings`). The phone and the client
    *  devices ignore it. Absent from a desktop built before 17/12/2026. */
   sharedSettings?: SharedSettingsPayload;
+  /** The list of projects and workspaces common to pc1 and the Mac, with
+   *  the date of each one's last change and the tombstones, for the other
+   *  machine's Arkadia (`mergeSharedProjects`). Unlike `active` and
+   *  `groups`, it lists the projects without a folder here too. The phone
+   *  and the client devices ignore it. Absent from a desktop built before
+   *  18/12/2026. */
+  sharedProjects?: ProjectsPayload;
 }
 
 export interface RemoteSnapshotInput {
@@ -254,6 +262,7 @@ export interface RemoteSnapshotInput {
   reminders?: RemoteRemindersSignal;
   artifacts?: ArtifactsByTab;
   sharedSettings?: SharedSettingsPayload;
+  sharedProjects?: ProjectsPayload;
 }
 
 export function badgeOf(state: AgentStateValue | undefined): RemoteBadge {
@@ -462,5 +471,6 @@ export function buildRemoteSnapshot(
     reminders: input.reminders,
     artifacts: input.artifacts && remoteArtifacts(input.artifacts),
     sharedSettings: input.sharedSettings,
+    sharedProjects: input.sharedProjects,
   };
 }

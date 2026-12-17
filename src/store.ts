@@ -52,7 +52,13 @@ import {
   type SharedSettingKey,
 } from "@/lib/sharedSettings";
 import { validateButtons } from "@/lib/sharedButtons";
+import {
+  NO_PROJECT_SYNC,
+  readProjectSync,
+  type ProjectSync,
+} from "@/lib/sharedProjects";
 import { dedupeProjectsByPath } from "@/lib/externalAction";
+import { isDebugBuild } from "@/lib/buildKind";
 import { SLEEP_CHOICES } from "@chat-server/sleep";
 
 // A `tauri dev` copy keeps its own file: it must never rewrite the daily
@@ -90,6 +96,11 @@ const KEY_AUTO_SWITCH_ON_LIMIT = "autoSwitchOnLimit";
 const KEY_NEW_TAB_HOST = "newTabHost";
 const KEY_LIMIT_STATE = "limitState";
 const KEY_SHARED_SETTING_DATES = "sharedSettingDates";
+const KEY_PROJECT_SYNC = "projectSync";
+/** A debug build's dates and tombstones (`isDebugBuild`): the Mac's debug
+ *  app shares the installed one's store.json, and a test deletion saved
+ *  under `projectSync` would be sent to pc1 by the installed app. */
+const KEY_PROJECT_SYNC_DEBUG = "projectSyncDebug";
 
 const FONT_SIZE_MIN = 10;
 const FONT_SIZE_MAX = 28;
@@ -161,6 +172,12 @@ export interface PersistedState {
    * machine's copy wins only when its date is newer. No date reads as 0.
    */
   sharedSettingDates: SettingDates;
+  /**
+   * When each project and workspace of the list common to pc1 and the Mac
+   * last changed here, and the tombstones of the deleted ones
+   * (`sharedProjects.ts`).
+   */
+  projectSync: ProjectSync;
 }
 
 const DEFAULT_STATE: PersistedState = {
@@ -190,6 +207,7 @@ const DEFAULT_STATE: PersistedState = {
   autoSwitchOnLimit: true,
   newTabHost: isMacOS ? "mac" : "pc1",
   sharedSettingDates: {},
+  projectSync: NO_PROJECT_SYNC,
 };
 
 /** Reads a boolean store key, defaulting to `fallback`. */
@@ -635,6 +653,9 @@ export async function loadState(
   const rawSharedSettingDates = await store.get<unknown>(
     KEY_SHARED_SETTING_DATES,
   );
+  const rawProjectSync = await store.get<unknown>(
+    (await isDebugBuild()) ? KEY_PROJECT_SYNC_DEBUG : KEY_PROJECT_SYNC,
+  );
 
   return {
     projects: dedupeProjectsByPath(
@@ -691,6 +712,7 @@ export async function loadState(
     ),
     newTabHost: normalizeNewTabHost(rawNewTabHost),
     sharedSettingDates: readSettingDates(rawSharedSettingDates),
+    projectSync: readProjectSync(rawProjectSync),
   };
 }
 
@@ -778,6 +800,10 @@ export async function saveState(state: PersistedState): Promise<void> {
   await store.set(KEY_AUTO_SWITCH_ON_LIMIT, state.autoSwitchOnLimit);
   await store.set(KEY_NEW_TAB_HOST, state.newTabHost);
   await store.set(KEY_SHARED_SETTING_DATES, state.sharedSettingDates);
+  await store.set(
+    (await isDebugBuild()) ? KEY_PROJECT_SYNC_DEBUG : KEY_PROJECT_SYNC,
+    state.projectSync,
+  );
   // Never clobber the previous session's snapshot with an empty one: after a
   // relaunch the tabs start empty, and this key IS what "restore previous
   // session" reads.

@@ -19,6 +19,11 @@ import {
   type RemoteSnapshotInput,
 } from "./remoteSnapshot";
 import { mergeSharedSettings } from "./sharedSettings";
+import {
+  NO_PROJECT_SYNC,
+  mergeSharedProjects,
+  projectsPayload,
+} from "./sharedProjects";
 import { validateSharedSetting } from "@/store";
 
 const palette: TerminalPalette = {
@@ -716,5 +721,57 @@ describe("buildRemoteSnapshot", () => {
       toolbarButtons: buttons,
       sleepAfterMs: null,
     });
+  });
+
+  it("carries the common project list, folderless projects included, to the other machine's merge", () => {
+    const list = [
+      project("a", { workspaceId: "w", rootOrder: 3 }),
+      project("b", { path: "" }),
+    ];
+    const workspaces = [{ id: "w", name: "W", order: 1, collapsed: true }];
+    const sync = { ...NO_PROJECT_SYNC, projects: { a: 5, b: 6 } };
+    const snap = buildRemoteSnapshot(
+      input({
+        // The sidebar part lists the projects with a folder only.
+        projects: [list[0]],
+        workspaces,
+        sharedProjects: projectsPayload(list, workspaces, sync),
+      }),
+    );
+    expect(snap.groups.flatMap((g) => g.projects).map((p) => p.id)).toEqual([
+      "a",
+    ]);
+    const wire = JSON.parse(JSON.stringify(snap)) as RemoteSnapshot;
+    const merge = mergeSharedProjects(
+      wire.sharedProjects,
+      [],
+      [],
+      NO_PROJECT_SYNC,
+      new Set(),
+    );
+    expect(merge?.projects).toEqual([
+      {
+        id: "a",
+        name: "a",
+        path: "",
+        color: "#f00",
+        order: 0,
+        workspaceId: "w",
+        rootOrder: 3,
+      },
+      {
+        id: "b",
+        name: "b",
+        path: "",
+        color: "#f00",
+        order: 0,
+        workspaceId: null,
+      },
+    ]);
+    expect(merge?.workspaces).toEqual([
+      { id: "w", name: "W", order: 1, collapsed: false },
+    ]);
+    expect(merge?.sync.projects).toEqual({ a: 5, b: 6 });
+    expect(buildRemoteSnapshot(input({})).sharedProjects).toBeUndefined();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { macFolderFor } from "./macProject";
+import { macFolderFor, syncedMacFolder, syncedPc1Folder } from "./macProject";
 
 describe("macFolderFor", () => {
   it("maps a Desktop folder to the same path under ~/Projets", () => {
@@ -26,5 +26,23 @@ describe("macFolderFor", () => {
   it("falls back on the folder's name for an unsynced place", () => {
     expect(macFolderFor("E:\\work\\site")).toBe("~/Projets/site");
     expect(macFolderFor("")).toBe("~/Projets");
+  });
+});
+
+describe("syncedMacFolder and syncedPc1Folder", () => {
+  it("refuse a path that climbs out of a synced place", () => {
+    expect(
+      syncedMacFolder("C:\\Users\\x\\Desktop\\..\\..\\Windows", "/Users/x"),
+    ).toBeNull();
+    expect(
+      syncedPc1Folder(
+        "/Users/x/Projets/../../../etc",
+        "C:\\Users\\x\\Desktop",
+        "C:\\Users\\x",
+      ),
+    ).toBeNull();
+    expect(syncedMacFolder("C:\\Users\\x\\Desktop\\a..b", "/Users/x")).toBe(
+      "/Users/x/Projets/a..b",
+    );
   });
 });

@@ -9,6 +9,7 @@ import { allProjects } from "@/client/clientSidebar";
 import { hostName } from "@/lib/hostUi";
 import { collectPaneIds } from "@/lib/paneTree";
 import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
+import { hasFolderHere } from "@/lib/sharedProjects";
 import type { Host, Project, Tab } from "@/types";
 
 /** A tab or project of the other machine (it carries its host). */
@@ -129,6 +130,36 @@ export function mergeProjects(
     .filter((p) => !ids.has(p.id))
     .map((p) => ({ ...p, order: order++ }));
   return extra.length === 0 ? (local as Project[]) : [...local, ...extra];
+}
+
+/**
+ * The sidebar's projects. `list` is the list common to both machines
+ * (`sharedProjects.ts`): a project with a folder here is this machine's; one
+ * without lives on the other machine, as a remote-only project did, but in
+ * its own place and workspace: tagged with that machine, its folder there as
+ * tooltip, and that machine's « Actifs » place until one is chosen here.
+ * Then the other machine's projects outside the list (`remote`: a machine
+ * built before 18/12/2026, or a project deleted here whose tabs still run
+ * there).
+ */
+export function sidebarProjects(
+  list: readonly Project[],
+  remote: readonly Project[],
+  local: Host,
+): Project[] {
+  const there: Host = local === "mac" ? "pc1" : "mac";
+  const byId = new Map(remote.map((p) => [p.id, p]));
+  const shown = list.map((p): Project => {
+    if (hasFolderHere(p)) return p;
+    const theirs = byId.get(p.id);
+    return {
+      ...p,
+      host: there,
+      path: theirs?.path ?? "",
+      activeOrder: p.activeOrder ?? theirs?.activeOrder,
+    };
+  });
+  return mergeProjects(shown, remote);
 }
 
 /** This machine's tabs, then the other machine's (ids not here). */

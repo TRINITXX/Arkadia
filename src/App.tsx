@@ -21,12 +21,12 @@ import {
   isRemoteHost,
   isTabAway,
   localSelection,
-  mergeProjects,
   mergeTabs,
   newTabPlace,
   peerProjectIds,
   remoteTabOfPane,
   shownTabId,
+  sidebarProjects,
   splitByRoute,
   withFocusedPanes,
   withRemoteActive,
@@ -201,6 +201,8 @@ import {
 import { forgetDictationPane } from "@/lib/dictationMute";
 import { useRemoteSnapshot } from "@/lib/useRemoteSnapshot";
 import { useSharedSettings } from "@/lib/useSharedSettings";
+import { useSharedProjects } from "@/lib/useSharedProjects";
+import { hasFolderHere } from "@/lib/sharedProjects";
 import { useSleepAfter } from "@/lib/chat/chatSleep";
 import { seedFirstSync } from "@/lib/sharedSettings";
 import { useRemoteActions } from "@/lib/useRemoteActions";
@@ -381,7 +383,15 @@ interface TabMenuState {
 
 export function App() {
   const [loaded, setLoaded] = useState(false);
-  const [projects, setProjects] = useState<Project[]>([]);
+  // The list common to pc1 and the Mac (`sharedProjects.ts`): a project
+  // without a folder on this machine lives on the other one.
+  const [projectList, setProjects] = useState<Project[]>([]);
+  // This machine's projects: those of the list with a folder here. What
+  // opens a tab, the phone's snapshot and the saved selection read these.
+  const projects = useMemo(
+    () => projectList.filter(hasFolderHere),
+    [projectList],
+  );
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const { toasts, pushToast } = useToasts();
@@ -729,6 +739,29 @@ export function App() {
     },
   });
   const sharedDates = shared.dates;
+  // The list of projects and workspaces, common to both machines. A project
+  // the other machine deleted stays while a tab here needs it: open, or in
+  // the session left to restore (one being opened holds it with `hold`).
+  const keepProjectIds = useMemo(
+    () =>
+      new Set([
+        ...tabs.map((t) => t.projectId),
+        ...(lastSession?.tabs.map((t) => t.projectId) ?? []),
+      ]),
+    [tabs, lastSession],
+  );
+  const sharedProjects = useSharedProjects({
+    loaded,
+    projects: projectList,
+    workspaces,
+    setProjects,
+    setWorkspaces,
+    keepProjectIds,
+    peer: peerState,
+  });
+  const loadProjectSync = sharedProjects.load;
+  const removeShared = sharedProjects.remove;
+  const holdProjects = sharedProjects.hold;
   const loadSettingDates = shared.loadDates;
   // What the settings dialog calls: the page's setter, then the date.
   const changeShared = shared.change;
@@ -763,8 +796,8 @@ export function App() {
     [tabs, remote.tabs, remoteFocus],
   );
   const allProjects = useMemo(
-    () => mergeProjects(projects, remote.projects),
-    [projects, remote.projects],
+    () => sidebarProjects(projectList, remote.projects, LOCAL_HOST),
+    [projectList, remote.projects],
   );
   const remoteProjectIds = useMemo(
     () => peerProjectIds(peerState),
@@ -924,6 +957,7 @@ export function App() {
       reminders: remindersSignal,
       artifacts,
       sharedSettings: shared.payload,
+      sharedProjects: sharedProjects.payload,
     }),
     [
       projects,
@@ -944,6 +978,7 @@ export function App() {
       remindersSignal,
       artifacts,
       shared.payload,
+      sharedProjects.payload,
     ],
   );
   useRemoteSnapshot(loaded, remoteSnapshotInput);
@@ -1632,6 +1667,7 @@ export function App() {
         setAutoSwitchOnLimit(state.autoSwitchOnLimit);
         setNewTabHost(state.newTabHost);
         loadSettingDates(seedFirstSync(state.sharedSettingDates, isMacOS));
+        loadProjectSync(state.projects, state.workspaces, state.projectSync);
 
         // The Rust side outlives a webview reload — the freeze watchdog forces
         // one — and pane ids ARE its session ids, so the tabs are rebuilt on
@@ -1707,13 +1743,13 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadSettingDates]);
+  }, [loadSettingDates, loadProjectSync]);
 
   useEffect(() => {
     if (!loaded) return;
     const t = setTimeout(() => {
       void saveState({
-        projects,
+        projects: projectList,
         workspaces,
         activeProjectId: selection.activeProjectId,
         toolbarButtons,
@@ -1739,12 +1775,13 @@ export function App() {
         autoSwitchOnLimit,
         newTabHost,
         sharedSettingDates: sharedDates,
+        projectSync: sharedProjects.sync,
       });
     }, 500);
     return () => clearTimeout(t);
   }, [
     loaded,
-    projects,
+    projectList,
     workspaces,
     selection.activeProjectId,
     toolbarButtons,
@@ -1771,6 +1808,7 @@ export function App() {
     autoSwitchOnLimit,
     newTabHost,
     sharedDates,
+    sharedProjects.sync,
   ]);
 
   // The notification is triggered by the Rust backend, so mirror its style and
@@ -1902,11 +1940,14 @@ export function App() {
     } | null> => {
       const { terminal, chat: chatAccount } = newTabAccounts(accountId);
       const paneAccount = terminal === MAIN_ACCOUNT_ID ? undefined : terminal;
-      const paneId = await spawnPane(
-        cwd ?? project.path,
-        initCommand,
-        paneAccount,
-      );
+      // A project the other machine deletes meanwhile stays for this tab.
+      const release = holdProjects([project.id]);
+      let paneId: string | null;
+      try {
+        paneId = await spawnPane(cwd ?? project.path, initCommand, paneAccount);
+      } finally {
+        release();
+      }
       if (!paneId) return null;
       const tabId = newTabId();
       paneToTab.current.set(paneId, tabId);
@@ -1930,7 +1971,7 @@ export function App() {
       );
       return { tabId, paneId, chatAccount };
     },
-    [spawnPane],
+    [spawnPane, holdProjects],
   );
 
   // ─── Session restore ───────────────────────────────────────────
@@ -1939,94 +1980,107 @@ export function App() {
   // ran Claude relaunch it with `ccd --resume` on their old conversation
   // (resolved from the on-disk pane map via the SAVED pane id). One-shot:
   // consumed on first use, best-effort per tab.
+  const reopenTabs = useCallback(
+    async (snap: SessionSnapshot) => {
+      let restored = 0;
+      const taken = new Set<string>();
+      for (const st of snap.tabs) {
+        const project = projects.find((p) => p.id === st.projectId);
+        if (!project) {
+          traceSession(`restore: tab of ${st.projectId} skipped, no project`);
+          continue;
+        }
+        const newIds: string[] = [];
+        const chats: (PaneChat | undefined)[] = [];
+        for (const p of st.panes) {
+          let init: string | undefined;
+          let chat: PaneChat | undefined;
+          if (p.wasClaude) {
+            // A chat pane reopens as a chat, on its own session: its pane
+            // map names its old terminal's.
+            const sid = p.chat
+              ? null
+              : await invoke<string | null>("pane_session_id", {
+                  paneId: p.paneId,
+                }).catch(() => null);
+            ({ chat, init } = restoredLaunch(p.chat, sid, taken));
+          }
+          const paneId = await spawnPane(
+            p.cwd ?? project.path,
+            init,
+            p.accountId,
+          );
+          traceSession(
+            `restore: ${project.name} pane ${p.paneId} (${chatTrace(p.chat)}) ` +
+              `-> ${paneId ?? "spawn failed"} (${chatTrace(chat)}) ` +
+              `on ${p.accountId ?? "main"}`,
+          );
+          if (!paneId) break;
+          newIds.push(paneId);
+          chats.push(chat);
+        }
+        if (newIds.length !== st.panes.length) continue;
+        const tabId = newTabId();
+        const panes: Record<string, PaneState> = {};
+        newIds.forEach((id, i) => {
+          paneToTab.current.set(id, tabId);
+          // A chat's unsent input, kept on disk, follows it to its new id.
+          if (chats[i]) moveDraft(st.panes[i].paneId, id);
+          panes[id] = {
+            id,
+            // A restored chat is at rest until it says otherwise.
+            title: chats[i]
+              ? paneChatTitle(
+                  chats[i],
+                  IDLE_CHAT,
+                  chatLabelOf(st.panes[i].title) ||
+                    st.panes[i].title ||
+                    project.name,
+                )
+              : st.panes[i].title || project.name,
+            cwd: null,
+            // A terminal saved on the local model runs on main (Rust's
+            // `prepare_launch`): it says so, and a chat it turns into too.
+            accountId: paneRunAccount(st.panes[i].accountId, !!chats[i]),
+            ...(chats[i] ? { chat: chats[i] } : {}),
+          };
+        });
+        const tab: Tab = {
+          id: tabId,
+          projectId: st.projectId,
+          tree: materializeTree(st.tree, newIds),
+          activePaneId: newIds[st.activePane] ?? newIds[0],
+          panes,
+        };
+        setTabs((prev) => [...prev, tab]);
+        setActiveTabIdByProject((prev) => ({ ...prev, [st.projectId]: tabId }));
+        // A restored project was in use last session: surface it in the sidebar
+        // "Active" tab right away, without waiting for a first keystroke.
+        markProjectInput(st.projectId);
+        restored++;
+      }
+      pushToast(
+        restored > 0 ? "info" : "error",
+        restored > 0
+          ? `⟳ ${restored} onglet${restored > 1 ? "s" : ""} restauré${restored > 1 ? "s" : ""}`
+          : "rien à restaurer (projets disparus ?)",
+      );
+    },
+    [projects, spawnPane, pushToast, markProjectInput],
+  );
+
   const restoreLastSession = useCallback(async () => {
     const snap = lastSession;
     if (!snap) return;
     setLastSession(null);
-    let restored = 0;
-    const taken = new Set<string>();
-    for (const st of snap.tabs) {
-      const project = projects.find((p) => p.id === st.projectId);
-      if (!project) {
-        traceSession(`restore: tab of ${st.projectId} skipped, no project`);
-        continue;
-      }
-      const newIds: string[] = [];
-      const chats: (PaneChat | undefined)[] = [];
-      for (const p of st.panes) {
-        let init: string | undefined;
-        let chat: PaneChat | undefined;
-        if (p.wasClaude) {
-          // A chat pane reopens as a chat, on its own session: its pane
-          // map names its old terminal's.
-          const sid = p.chat
-            ? null
-            : await invoke<string | null>("pane_session_id", {
-                paneId: p.paneId,
-              }).catch(() => null);
-          ({ chat, init } = restoredLaunch(p.chat, sid, taken));
-        }
-        const paneId = await spawnPane(
-          p.cwd ?? project.path,
-          init,
-          p.accountId,
-        );
-        traceSession(
-          `restore: ${project.name} pane ${p.paneId} (${chatTrace(p.chat)}) ` +
-            `-> ${paneId ?? "spawn failed"} (${chatTrace(chat)}) ` +
-            `on ${p.accountId ?? "main"}`,
-        );
-        if (!paneId) break;
-        newIds.push(paneId);
-        chats.push(chat);
-      }
-      if (newIds.length !== st.panes.length) continue;
-      const tabId = newTabId();
-      const panes: Record<string, PaneState> = {};
-      newIds.forEach((id, i) => {
-        paneToTab.current.set(id, tabId);
-        // A chat's unsent input, kept on disk, follows it to its new id.
-        if (chats[i]) moveDraft(st.panes[i].paneId, id);
-        panes[id] = {
-          id,
-          // A restored chat is at rest until it says otherwise.
-          title: chats[i]
-            ? paneChatTitle(
-                chats[i],
-                IDLE_CHAT,
-                chatLabelOf(st.panes[i].title) ||
-                  st.panes[i].title ||
-                  project.name,
-              )
-            : st.panes[i].title || project.name,
-          cwd: null,
-          // A terminal saved on the local model runs on main (Rust's
-          // `prepare_launch`): it says so, and a chat it turns into too.
-          accountId: paneRunAccount(st.panes[i].accountId, !!chats[i]),
-          ...(chats[i] ? { chat: chats[i] } : {}),
-        };
-      });
-      const tab: Tab = {
-        id: tabId,
-        projectId: st.projectId,
-        tree: materializeTree(st.tree, newIds),
-        activePaneId: newIds[st.activePane] ?? newIds[0],
-        panes,
-      };
-      setTabs((prev) => [...prev, tab]);
-      setActiveTabIdByProject((prev) => ({ ...prev, [st.projectId]: tabId }));
-      // A restored project was in use last session: surface it in the sidebar
-      // "Active" tab right away, without waiting for a first keystroke.
-      markProjectInput(st.projectId);
-      restored++;
+    // Its projects stay while their tabs reopen, deleted meanwhile or not.
+    const release = holdProjects(snap.tabs.map((t) => t.projectId));
+    try {
+      await reopenTabs(snap);
+    } finally {
+      release();
     }
-    pushToast(
-      restored > 0 ? "info" : "error",
-      restored > 0
-        ? `⟳ ${restored} onglet${restored > 1 ? "s" : ""} restauré${restored > 1 ? "s" : ""}`
-        : "rien à restaurer (projets disparus ?)",
-    );
-  }, [lastSession, projects, spawnPane, pushToast, markProjectInput]);
+  }, [lastSession, holdProjects, reopenTabs]);
 
   // Launch-time auto-restore (opt-in setting): same path as the button.
   useEffect(() => {
@@ -2121,7 +2175,7 @@ export function App() {
           name: target.name,
           path: target.path,
           color: parent?.color ?? "#a8a8a8",
-          order: projects.length,
+          order: projectList.length,
           workspaceId: parent?.workspaceId ?? null,
         };
         setProjects((prev) => [...prev, project as Project]);
@@ -2154,7 +2208,7 @@ export function App() {
       pushToast("info", `⟳ ${session.title}`);
       return spawned;
     },
-    [projects, spawnTabFor, markProjectInput, pushToast],
+    [projects, projectList, spawnTabFor, markProjectInput, pushToast],
   );
 
   // ─── Account login ─────────────────────────────────────────────
@@ -3767,7 +3821,7 @@ export function App() {
       name: data.name,
       path: data.path,
       color: data.color,
-      order: projects.length,
+      order: projectList.length,
     };
     setProjects((prev) => [...prev, project]);
     setActiveProjectId(project.id);
@@ -3795,6 +3849,8 @@ export function App() {
       delete copy[id];
       return copy;
     });
+    // Gone from the other machine too (its tabs there keep running).
+    removeShared("project", id);
     setProjects((prev) =>
       prev.filter((p) => p.id !== id).map((p, idx) => ({ ...p, order: idx })),
     );
@@ -3824,6 +3880,7 @@ export function App() {
   // and read fresh values from a ref.
   const externalActionRef = useRef({
     projects,
+    projectList,
     spawnTabFor,
     openReminderChat,
     onDeleteProject,
@@ -3836,6 +3893,7 @@ export function App() {
   useEffect(() => {
     externalActionRef.current = {
       projects,
+      projectList,
       spawnTabFor,
       openReminderChat,
       onDeleteProject,
@@ -3851,6 +3909,7 @@ export function App() {
       const a = event.payload;
       const {
         projects,
+        projectList,
         spawnTabFor,
         openReminderChat,
         onDeleteProject,
@@ -3940,7 +3999,7 @@ export function App() {
           name: a.name,
           path: a.path,
           color: a.color || parent?.color || "#a8a8a8",
-          order: projects.length,
+          order: projectList.length,
           workspaceId: parent?.workspaceId ?? null,
         };
         setProjects((prev) => [...prev, project]);
@@ -4007,6 +4066,7 @@ export function App() {
   };
 
   const onDeleteWorkspace = (id: string) => {
+    removeShared("workspace", id);
     setWorkspaces((prev) =>
       prev.filter((w) => w.id !== id).map((w, idx) => ({ ...w, order: idx })),
     );
@@ -4622,8 +4682,10 @@ export function App() {
           onAdd={() => setAddOpen(true)}
           onAddWorkspace={() => setWorkspaceDialog({ mode: "create" })}
           onProjectContextMenu={(project, x, y, hideTabId) =>
-            // Rename, colour, delete and move only touch this machine's list.
-            isRemoteHost(project.host, LOCAL_HOST)
+            // Rename, colour, delete and move touch the common list: a project
+            // of the other machine outside it (an older build there) has none.
+            isRemoteHost(project.host, LOCAL_HOST) &&
+            !projectList.some((p) => p.id === project.id)
               ? undefined
               : setProjectMenu({ project, x, y, hideTabId })
           }
