@@ -1038,11 +1038,11 @@ function TabStateDot({ state }: { state: AgentStateValue }) {
 }
 
 /**
- * A listed tab's background: grey for the current tab; light orange for a
- * tab whose Claude waits for an answer (a ❓ question or a visual's choices),
- * darker orange when that tab is the current one (Alexis, 17/12/2026: he
- * missed sessions waiting for him). A tab of the other machine whose link is
- * down stays grey: its state is stale.
+ * A listed tab's background: grey for the current tab; light orange for
+ * another tab whose Claude waits for an answer (a ❓ question or a visual's
+ * choices; Alexis, 17/12/2026: he missed sessions waiting for him). The
+ * current tab never turns orange: he is already on it. A tab of the other
+ * machine whose link is down stays grey: its state is stale.
  */
 function tabTone(
   state: AgentStateValue,
@@ -1050,11 +1050,8 @@ function tabTone(
   away: boolean,
   hoverText: string,
 ): string {
+  if (current) return "bg-zinc-800 text-zinc-100";
   const asks = !away && awaitsAnswer(state);
-  if (current)
-    return asks
-      ? "bg-[rgba(234,140,90,0.55)] text-white"
-      : "bg-zinc-800 text-zinc-100";
   if (asks)
     return "bg-[rgba(234,140,90,0.30)] text-white hover:bg-[rgba(234,140,90,0.40)]";
   if (away) return "text-zinc-400";
