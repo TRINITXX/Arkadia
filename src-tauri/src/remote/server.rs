@@ -52,6 +52,8 @@ const MAX_INPUT_PARTS: usize = 64;
 const MAX_INPUT_GAP_MS: u64 = 200;
 /// The answer to a client message from a device that is not one.
 const CLIENT_ONLY: &str = "client devices only";
+/// Refusal of an action only the Mac's own Arkadia asks (`may_act`).
+const PEER_ONLY: &str = "the other machine's Arkadia only";
 
 #[derive(Clone)]
 struct Ctx {
@@ -670,15 +672,50 @@ fn may_send(role: Role, peer: bool, msg: &ClientMsg) -> bool {
     role == Role::Client || !client_only
 }
 
-/// Whether a device of `role` may run `action` on the desktop: the Mac
-/// page's own actions (its artifact panel) need a client device, the rest is
-/// the phone's protocol.
-fn may_act(role: Role, action: &serde_json::Value) -> bool {
-    let client_only = matches!(
-        action.get("kind").and_then(|v| v.as_str()),
-        Some("artifactClose" | "artifactClosePanel")
-    );
+/// Whether a device of `role` may run `action` on the desktop (`peer`: a
+/// peer link): a tab's layout and account need the Mac's own Arkadia
+/// (`peer_link::PEER_ONLY_ACTIONS`), the Mac page's own actions (its
+/// artifact panel) a client device, the rest is the phone's protocol.
+fn may_act(role: Role, peer: bool, action: &serde_json::Value) -> bool {
+    let kind = action.get("kind").and_then(|v| v.as_str());
+    if kind.is_some_and(|k| peer_link::PEER_ONLY_ACTIONS.contains(&k)) {
+        return peer && role == Role::Client;
+    }
+    let client_only = matches!(kind, Some("artifactClose" | "artifactClosePanel"));
     role == Role::Client || !client_only
+}
+
+/// Why `may_act` refused `action`.
+fn act_refusal(action: &serde_json::Value) -> &'static str {
+    let kind = action.get("kind").and_then(|v| v.as_str());
+    if kind.is_some_and(|k| peer_link::PEER_ONLY_ACTIONS.contains(&k)) {
+        PEER_ONLY
+    } else {
+        CLIENT_ONLY
+    }
+}
+
+/// An action as pc1's page gets it (`remote-action`). The Mac's (`peer`)
+/// of `peer_link::ACTIONS`: rebuilt by the check the Mac ran before
+/// sending, on pc1's own ids (`own`, its snapshot), a slash action with
+/// `origin: "peer"` written here. Anyone else's as sent, less an `origin`:
+/// a phone or the thin client never passes for the Mac.
+fn relayed_action(
+    peer: bool,
+    mut action: serde_json::Value,
+    own: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let kind = action.get("kind").and_then(|v| v.as_str());
+    if peer && kind.is_some_and(|k| peer_link::ACTIONS.contains(&k)) {
+        let own = own
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .ok_or("pc1 has not published its tabs yet")?;
+        return peer_link::check_action(&action, &peer_link::ActionIds::own(&own));
+    }
+    if let Some(fields) = action.as_object_mut() {
+        fields.remove("origin");
+    }
+    Ok(action)
 }
 
 /// The pane an `action` makes driven from the phone (`FOLLOW.phone_action`):
@@ -909,15 +946,28 @@ async fn session(
                         }
                     }
                     ClientMsg::Action { id, action } => {
-                        if !may_act(role, &action) {
+                        if !may_act(role, peer, &action) {
                             let refused = serde_json::json!({
                                 "t": "reply",
                                 "id": id,
-                                "result": { "error": CLIENT_ONLY },
+                                "result": { "error": act_refusal(&action) },
                             });
                             let _ = out.send(text(refused.to_string())).await;
                             continue;
                         }
+                        let own = ctx.hub.snapshot();
+                        let action = match relayed_action(peer, action, own.as_deref()) {
+                            Ok(action) => action,
+                            Err(e) => {
+                                let refused = serde_json::json!({
+                                    "t": "reply",
+                                    "id": id,
+                                    "result": { "error": e },
+                                });
+                                let _ = out.send(text(refused.to_string())).await;
+                                continue;
+                            }
+                        };
                         // On a Mac tab, pane or chat: by the link with the
                         // phone's address, or refused, never pc1's page,
                         // which knows none of the Mac's.
@@ -1801,13 +1851,89 @@ mod tests {
             serde_json::json!({ "kind": "artifactClose", "tabId": "t", "key": "artifact-1" }),
             serde_json::json!({ "kind": "artifactClosePanel", "tabId": "t" }),
         ] {
-            assert!(!may_act(Role::Phone, &action), "{action}");
-            assert!(may_act(Role::Client, &action), "{action}");
+            assert!(!may_act(Role::Phone, false, &action), "{action}");
+            assert!(may_act(Role::Client, false, &action), "{action}");
+            assert!(may_act(Role::Client, true, &action), "{action}");
         }
         let shared = serde_json::json!({ "kind": "closeTab", "tabId": "t" });
-        assert!(may_act(Role::Phone, &shared));
-        assert!(may_act(Role::Client, &shared));
-        assert!(may_act(Role::Phone, &serde_json::json!({})));
+        assert!(may_act(Role::Phone, false, &shared));
+        assert!(may_act(Role::Client, false, &shared));
+        assert!(may_act(Role::Phone, false, &serde_json::json!({})));
+    }
+
+    const PC1_PANE: &str = "1d2e3f40-0000-4000-8000-000000000001";
+    const PC1_SNAPSHOT: &str = r#"{"active": [{"id": "proj-1", "tabs": [
+        {"id": "tab-1", "panes": [
+            {"id": "1d2e3f40-0000-4000-8000-000000000001", "chat": true},
+            {"id": "1d2e3f40-0000-4000-8000-000000000002"}
+        ]},
+        {"id": "tab-2", "panes": [{"id": "1d2e3f40-0000-4000-8000-000000000003"}]}
+    ]}], "groups": [], "accounts": {"current": "a1", "max": 2,
+        "accounts": [{"id": "a1"}, {"id": "a2"}], "local": {"id": "local"}}}"#;
+
+    /// A tab's layout and account: the Mac's own Arkadia alone, never a
+    /// phone nor the thin client page.
+    #[test]
+    fn only_the_peer_link_lays_out_a_tab_or_changes_its_account() {
+        for action in [
+            serde_json::json!({"kind": "tabAccount", "tabId": "tab-1", "accountId": "a2"}),
+            serde_json::json!({"kind": "splitPane", "tabId": "tab-1", "paneId": PC1_PANE,
+                "direction": "vertical"}),
+            serde_json::json!({"kind": "closePane", "tabId": "tab-1", "paneId": PC1_PANE}),
+            serde_json::json!({"kind": "setRatio", "tabId": "tab-1", "path": [], "ratio": 0.5}),
+        ] {
+            assert!(may_act(Role::Client, true, &action), "{action}");
+            assert!(!may_act(Role::Client, false, &action), "{action}");
+            assert!(!may_act(Role::Phone, false, &action), "{action}");
+            assert!(!may_act(Role::Phone, true, &action), "{action}");
+            assert_eq!(act_refusal(&action), PEER_ONLY);
+        }
+        // The phone's own chat actions stay its.
+        let toggle = serde_json::json!({"kind": "chatToggle", "paneId": PC1_PANE});
+        assert!(may_act(Role::Phone, false, &toggle));
+    }
+
+    /// The Mac's actions reach pc1's page rebuilt on pc1's ids, slash ones
+    /// marked `peer` by pc1; nobody else's ever carries that mark.
+    #[test]
+    fn the_mac_s_actions_are_rebuilt_on_pc1_s_ids() {
+        let own = Some(PC1_SNAPSHOT);
+        let split = serde_json::json!({"kind": "splitPane", "tabId": "tab-1",
+            "paneId": PC1_PANE, "direction": "horizontal", "cmd": "x"});
+        assert_eq!(
+            relayed_action(true, split, own),
+            Ok(serde_json::json!({"kind": "splitPane", "tabId": "tab-1",
+                "paneId": PC1_PANE, "direction": "horizontal"}))
+        );
+        // A pane of another tab, an unknown account, no snapshot yet.
+        let elsewhere = serde_json::json!({"kind": "closePane", "tabId": "tab-2",
+            "paneId": PC1_PANE});
+        assert!(relayed_action(true, elsewhere, own).is_err());
+        let account = serde_json::json!({"kind": "tabAccount", "tabId": "tab-1",
+            "accountId": "a9"});
+        assert!(relayed_action(true, account, own).is_err());
+        let close = serde_json::json!({"kind": "closeTab", "tabId": "tab-1"});
+        assert!(relayed_action(true, close.clone(), None).is_err());
+        assert_eq!(relayed_action(true, close.clone(), own), Ok(close));
+        let sessions = serde_json::json!({"kind": "chatSessions", "chatId": PC1_PANE,
+            "origin": "phone"});
+        assert_eq!(
+            relayed_action(true, sessions.clone(), own),
+            Ok(
+                serde_json::json!({"kind": "chatSessions", "chatId": PC1_PANE,
+                "origin": "peer"})
+            )
+        );
+        // A phone's or the thin client's: as sent, never marked.
+        let forged = serde_json::json!({"kind": "chatSessions", "chatId": PC1_PANE,
+            "origin": "peer"});
+        assert_eq!(
+            relayed_action(false, forged, own),
+            Ok(serde_json::json!({"kind": "chatSessions", "chatId": PC1_PANE}))
+        );
+        // The Mac page's other actions go as before.
+        let artifact = serde_json::json!({"kind": "artifactClose", "tabId": "t", "key": "k"});
+        assert_eq!(relayed_action(true, artifact.clone(), own), Ok(artifact));
     }
 
     const MAC_PANE: &str = "8f0c7a52-0000-4000-8000-00000000000a";
@@ -2029,7 +2155,7 @@ mod tests {
         // A client-only action stays `may_act`'s, refused first.
         let artifact =
             serde_json::json!({"kind": "artifactClose", "tabId": "tab-mac-1", "key": "k"});
-        assert!(!may_act(Role::Phone, &artifact));
+        assert!(!may_act(Role::Phone, false, &artifact));
         assert_eq!(
             phone_action_on_mac(Role::Phone, 5, &artifact, mac, mac_tab),
             None

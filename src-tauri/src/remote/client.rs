@@ -223,11 +223,12 @@ pub fn client_target(client: u64) -> String {
 /// (`phoneChatCommand`): what the desktop chat pane sends to show and drive a
 /// chat the brain runs. The rest is refused, unknown types included: `start`
 /// is rewritten (`chat_command`), `close`, `relaunch` (/resume, /rewind),
-/// `restore_code`, `mcp_action`, `reload_plugins` and the /resume and
-/// /rewind lists go through the brain's `action` as for the phone,
-/// `visual_open` (a file and an explorer on pc1), `visual_report` (the
-/// brain's page checks visuals), `phone_replay`, `sleep`, `sleep_after` (the
-/// whole server's), `artifact_reply` and `history` (sent by no chat pane).
+/// `restore_code`, `mcp_action` and the /resume and /rewind lists go
+/// through the brain's `action` as for the phone, `visual_open` (a file and
+/// an explorer on pc1), `visual_report` (the brain's page checks visuals),
+/// `phone_replay`, `sleep_after` (the whole server's) and `history` (sent by
+/// no chat pane). `reload_plugins`, `sleep`, `session_prompt` and
+/// `artifact_reply`: the peer link's alone (`CHAT_PEER`).
 /// `wake` stays: the pane sends it for a key typed in a chat asleep.
 ///
 /// The user acting in the chat, as from the phone.
@@ -259,6 +260,78 @@ pub(super) const CHAT_READS: &[&str] = &[
 
 /// Asks whose answer is everyone's (the MCP servers' state, the branch).
 const CHAT_SHARED: &[&str] = &["mcp_status", "refresh_branch"];
+
+/// Chat commands only the other machine's Arkadia sends (the peer link:
+/// `Seat::Peer` here, pc1 on the Mac's chats in `peer_link`), so that a
+/// chat pane of the other machine does what a local one does. Never the
+/// thin client nor a phone (a phone's call carries `phone`). Each is
+/// rebuilt from its own fields (`peer_chat_fields`), and acts on that one
+/// chat of the snapshot alone, as Alexis at its pane:
+/// - `session_prompt`: the first prompt of a past session of the chat's
+///   folder, for the /resume list. A UUID, never a path (checked here and
+///   by `sessionPrompt`), read only: it opens, relaunches nothing.
+/// - `reload_plugins`: the chat's own Claude Code reloads its plugins and
+///   skills, as the « reload » button of its notice does
+///   (`useChatSdkActions`). Nothing runs that the chat's settings on its
+///   own machine do not already list.
+/// - `sleep`: puts the chat asleep only if it is idle (`sleepIfDue(now,
+///   0)`: no turn, task, request nor command running), the next key wakes
+///   it. Nothing is lost.
+/// - `artifact_reply`: tells the chat an artifact it published got a reply;
+///   the server only sends a fixed text with the artifact's link, for an
+///   artifact link alone (`replyRelayText`), less than `send` already can.
+pub(super) const CHAT_PEER: &[&str] = &[
+    "session_prompt",
+    "reload_plugins",
+    "sleep",
+    "artifact_reply",
+];
+
+/// A request id of `session_prompt`, as long as the page's at most.
+const CHAT_REQUEST_MAX: usize = 128;
+/// An artifact link of `artifact_reply` at most.
+const CHAT_URL_MAX: usize = 2048;
+
+/// A `CHAT_PEER` command rebuilt from its listed fields only, each checked:
+/// any other field (an address, an account) never goes.
+pub(super) fn peer_chat_fields(command: &Value) -> Result<Value, String> {
+    let kind = command["type"].as_str().unwrap_or_default();
+    let chat_id = command["chatId"]
+        .as_str()
+        .ok_or("chat command without a chat")?;
+    let mut checked = serde_json::json!({ "type": kind, "chatId": chat_id });
+    let bad = |field: &str| format!("chat command {kind}: bad {field}");
+    match kind {
+        "session_prompt" => {
+            let request = command["requestId"]
+                .as_str()
+                .filter(|r| (1..=CHAT_REQUEST_MAX).contains(&r.len()))
+                .ok_or_else(|| bad("requestId"))?;
+            let session = command["sessionId"]
+                .as_str()
+                .filter(|s| is_uuid(s))
+                .ok_or_else(|| bad("sessionId"))?;
+            checked["requestId"] = Value::from(request);
+            checked["sessionId"] = Value::from(session);
+        }
+        "artifact_reply" => {
+            let url = command["url"]
+                .as_str()
+                .filter(|u| (1..=CHAT_URL_MAX).contains(&u.len()))
+                .ok_or_else(|| bad("url"))?;
+            checked["url"] = Value::from(url);
+        }
+        "reload_plugins" | "sleep" => {}
+        _ => return Err(format!("chat command {kind}: not the peer link's")),
+    }
+    Ok(checked)
+}
+
+/// A UUID as Claude Code writes them (36 characters with dashes): never a
+/// path, nor another of the forms `Uuid::parse_str` takes.
+pub(super) fn is_uuid(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+}
 
 /// Whether a client may run `cmd` with `args`, and the args it runs with.
 /// `snapshot` is the brain's latest one (`remote_publish_state`), `client`
@@ -298,7 +371,12 @@ pub fn check_invoke(
         return Err(format!("{cmd} is not open to a client"));
     }
     match cmd {
-        "chat_command" => chat_command(&args["command"], snapshot, client_target(client)),
+        "chat_command" => chat_command(
+            &args["command"],
+            snapshot,
+            client_target(client),
+            seat == Seat::Peer,
+        ),
         // A launch opens a chat (`launchReminder`): the brain's job. Missing
         // `outcome` is a launch too (`Outcome::default`).
         "reminder_claim" => match args["outcome"].as_str() {
@@ -505,11 +583,18 @@ fn is_session_transcript(root: &Path, path: &str) -> bool {
 /// a server without that chat answers `closed`. Either way the page shows
 /// it ended, and a « Reprendre » goes through the brain (`chatOpen` with
 /// `restart`, the phone's action).
-fn chat_command(command: &Value, snapshot: Option<&str>, to: String) -> Result<Value, String> {
+///
+/// `peer`: the other machine's Arkadia, which may also send `CHAT_PEER`.
+fn chat_command(
+    command: &Value,
+    snapshot: Option<&str>,
+    to: String,
+    peer: bool,
+) -> Result<Value, String> {
     let kind = command["type"]
         .as_str()
         .ok_or("chat command without a type")?;
-    if !chat_kind_allowed(kind) {
+    if !chat_kind_allowed(kind, peer) {
         return Err(format!(
             "chat command {kind}: only the desktop window sends it"
         ));
@@ -523,7 +608,11 @@ fn chat_command(command: &Value, snapshot: Option<&str>, to: String) -> Result<V
     let pane = snapshot
         .and_then(|s| chat_pane(s, chat_id))
         .ok_or("not a chat pane of the desktop window")?;
-    let mut command = command.clone();
+    let mut command = if CHAT_PEER.contains(&kind) {
+        peer_chat_fields(command)?
+    } else {
+        command.clone()
+    };
     if kind == "start" {
         command = serde_json::json!({ "type": "phone_replay", "chatId": chat_id, "to": to });
     } else if CHAT_READS.contains(&kind) {
@@ -542,22 +631,27 @@ fn chat_command(command: &Value, snapshot: Option<&str>, to: String) -> Result<V
 /// by `peer_link::check_invoke`: rewritten as a client's is, on the account
 /// the Mac's own snapshot gives the chat, its replay and reads addressed to
 /// the link (`peer_link::PEER_TARGET`, `RemoteHub::chat_line`), or to pc1's
-/// phone `phone` (`peer:phone:<n>`), which pc1 forwards to it alone.
+/// phone `phone` (`peer:phone:<n>`), which pc1 forwards to it alone. A
+/// phone's never sends `CHAT_PEER`.
 pub(super) fn peer_chat_command(
     command: &Value,
     snapshot: Option<&str>,
     phone: Option<u64>,
 ) -> Result<Value, String> {
-    chat_command(command, snapshot, super::peer_link::peer_target(phone))
+    let to = super::peer_link::peer_target(phone);
+    chat_command(command, snapshot, to, phone.is_none())
 }
 
 /// Whether a chat pane may send a chat command of `kind` from another
-/// machine (a client device here, pc1 to the Mac's chats: `peer_link`).
-pub(super) fn chat_kind_allowed(kind: &str) -> bool {
+/// machine (a client device here, pc1 to the Mac's chats: `peer_link`);
+/// `peer`: the other machine's Arkadia itself, never the thin client nor
+/// a phone, which may send `CHAT_PEER` too.
+pub(super) fn chat_kind_allowed(kind: &str, peer: bool) -> bool {
     kind == "start"
         || [CHAT_DOING, CHAT_READS, CHAT_SHARED]
             .iter()
             .any(|list| list.contains(&kind))
+        || (peer && CHAT_PEER.contains(&kind))
 }
 
 /// What the relay reads of a chat pane in the snapshot.
@@ -1370,6 +1464,88 @@ mod tests {
         assert!(chat(json!({"type": "send", "chatId": "chat-1"}), None).is_err());
         // A chat pane without its account: never guessed.
         assert!(chat(json!({"type": "send", "chatId": "chat-3"}), snap).is_err());
+    }
+
+    /// The peer link's own chat commands: the Mac's Arkadia alone (its
+    /// seat, or pc1 on the Mac's chats without a phone), rebuilt field by
+    /// field; never the thin client nor a phone.
+    #[test]
+    fn only_the_peer_link_sends_its_own_chat_commands() {
+        let snap = Some(SNAPSHOT);
+        let session = "0b1c2d3e-0000-4000-8000-000000000001";
+        let peer = |command: Value| {
+            check_invoke(
+                "chat_command",
+                &json!({ "command": command }),
+                snap,
+                7,
+                Seat::Peer,
+            )
+        };
+        for (command, runs) in [
+            (
+                json!({"type": "session_prompt", "chatId": "chat-1", "requestId": "r1",
+                    "sessionId": session, "accountId": "x", "path": "C:/x"}),
+                json!({"type": "session_prompt", "chatId": "chat-1", "requestId": "r1",
+                    "sessionId": session}),
+            ),
+            (
+                json!({"type": "reload_plugins", "chatId": "chat-1", "extra": 1}),
+                json!({"type": "reload_plugins", "chatId": "chat-1"}),
+            ),
+            (
+                json!({"type": "sleep", "chatId": "chat-1"}),
+                json!({"type": "sleep", "chatId": "chat-1"}),
+            ),
+            (
+                json!({"type": "artifact_reply", "chatId": "chat-1", "url": "https://a"}),
+                json!({"type": "artifact_reply", "chatId": "chat-1", "url": "https://a"}),
+            ),
+        ] {
+            assert_eq!(
+                peer(command.clone()),
+                Ok(json!({"accountId": "1e37cada", "command": runs})),
+                "{command}"
+            );
+            assert!(
+                chat(command.clone(), snap).is_err(),
+                "thin client: {command}"
+            );
+            let kind = command["type"].as_str().unwrap();
+            let bare = json!({"type": kind, "chatId": "chat-2", "requestId": "r",
+                "sessionId": session, "url": "https://a"});
+            assert!(peer_chat_command(&bare, snap, None).is_ok(), "{kind}");
+            assert!(
+                peer_chat_command(&bare, snap, Some(3)).is_err(),
+                "phone: {kind}"
+            );
+        }
+        for bad in [
+            json!({"type": "session_prompt", "chatId": "chat-1", "requestId": "r",
+                "sessionId": "../../secret"}),
+            json!({"type": "session_prompt", "chatId": "chat-1", "sessionId": session}),
+            json!({"type": "artifact_reply", "chatId": "chat-1"}),
+            json!({"type": "sleep", "chatId": "term-1"}),
+            json!({"type": "sleep", "chatId": "chat-1", "to": "client:2"}),
+        ] {
+            assert!(peer(bad.clone()).is_err(), "{bad}");
+        }
+        // The rest stays the owner's actions', the peer's seat or not.
+        for refused in [
+            "sessions",
+            "rewind_points",
+            "relaunch",
+            "restore_code",
+            "mcp_action",
+            "visual_open",
+            "visual_report",
+            "close",
+        ] {
+            assert!(
+                peer(json!({"type": refused, "chatId": "chat-1"})).is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //!   as `peer-state` and `peer-event`;
 //! - pc1 reaches the Mac's panes (`peerInvoke`, `peerAction`, `peerListen`),
 //!   which the Mac checks itself with pc1's own lists (`peer_link::COMMANDS`,
-//!   `ACTIONS`: `closeTab`, `newTab`; `EVENTS`) against its own snapshot, then runs through the
+//!   `ACTIONS`; `EVENTS`) against its own snapshot, then runs through the
 //!   client relay on its hidden `peer` webview (`client::Relay`, `run_as`):
 //!   frames only for the panes pc1 shows (`PaneViewers`);
 //! - the Mac publishes its snapshot (`peerState`) at every open and change;
@@ -279,8 +279,10 @@ pub(super) fn check_invoke(
 }
 
 /// Whether pc1 may ask the Mac's window for `action`, and the action as it
-/// goes: Touch ID first, then pc1's own list on a Mac tab, or a project of
-/// the Mac's own snapshot for `newTab`.
+/// goes: Touch ID first, then pc1's own list on the Mac's tabs and panes
+/// (`mac_registry`), a project or an account of the Mac's own snapshot.
+/// Rebuilt by `peer_link::check_action`: a slash action's `origin` is
+/// written here (`peer`), never as pc1 sent it.
 pub(super) fn check_action(
     unlocked: bool,
     hub: &RemoteHub,
@@ -289,13 +291,13 @@ pub(super) fn check_action(
     if !unlocked {
         return Err(LOCKED.into());
     }
-    let (_, tabs) = mac_registry(hub);
-    let projects = hub
+    let (panes, tabs) = mac_registry(hub);
+    let ids = hub
         .snapshot()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .map(|own| peer_link::snapshot_projects(&own))
+        .map(|own| peer_link::ActionIds::new(&own, &panes, tabs))
         .unwrap_or_default();
-    peer_link::check_action(action, &tabs, &projects)
+    peer_link::check_action(action, &ids)
 }
 
 /// What pc1 sends the Mac.
@@ -1105,6 +1107,54 @@ mod tests {
         let send = json!({"sessionId": MAC_PANE, "bytes": [97]});
         assert!(check_invoke(true, &hub, "send_input", send).is_err());
         assert!(check_action(true, &hub, &close).is_err());
+    }
+
+    /// pc1 acts on a Mac tab as on its own: the Mac rebuilds each action on
+    /// its own ids behind Touch ID, a slash action marked `peer` by the Mac;
+    /// the peer link's own chat commands run, never for pc1's phone.
+    #[test]
+    fn the_mac_rebuilds_pc1_s_actions_on_its_own_ids() {
+        let hub = mac_hub();
+        let mut own: Value = serde_json::from_str(&mac_snapshot()).unwrap();
+        own["accounts"] = json!({"accounts": [{"id": "mac-a1"}]});
+        hub.state.send_replace(Some(own.to_string().into()));
+        let split = json!({"kind": "splitPane", "tabId": "mac-tab-1", "paneId": MAC_PANE,
+            "direction": "horizontal", "extra": true});
+        assert_eq!(
+            check_action(true, &hub, &split),
+            Ok(
+                json!({"kind": "splitPane", "tabId": "mac-tab-1", "paneId": MAC_PANE,
+                "direction": "horizontal"})
+            )
+        );
+        assert_eq!(check_action(false, &hub, &split), Err(LOCKED.into()));
+        let account = json!({"kind": "tabAccount", "tabId": "mac-tab-1", "accountId": "mac-a1"});
+        assert_eq!(check_action(true, &hub, &account), Ok(account.clone()));
+        let resume = json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+            "sessionId": "0b1c2d3e-0000-4000-8000-000000000001", "origin": "phone"});
+        assert_eq!(check_action(true, &hub, &resume).unwrap()["origin"], "peer");
+        for action in [
+            json!({"kind": "tabAccount", "tabId": "mac-tab-1", "accountId": "pc1-a1"}),
+            json!({"kind": "closePane", "tabId": "mac-tab-1", "paneId": PC1_PANE}),
+            json!({"kind": "setRatio", "tabId": "tab-1-a", "path": [], "ratio": 0.5}),
+            json!({"kind": "chatToggle", "paneId": "nope"}),
+        ] {
+            assert!(check_action(true, &hub, &action).is_err(), "{action}");
+        }
+        let sleep = json!({"command": {"type": "sleep", "chatId": MAC_CHAT, "to": null}});
+        assert!(
+            check_invoke(true, &hub, "chat_command", sleep).is_err(),
+            "no `to`"
+        );
+        let sleep = json!({"command": {"type": "sleep", "chatId": MAC_CHAT}});
+        assert_eq!(
+            check_invoke(true, &hub, "chat_command", sleep),
+            Ok(json!({"accountId": "1e37cada", "command": {"type": "sleep", "chatId": MAC_CHAT}}))
+        );
+        let for_phone = json!({"command": {"type": "sleep", "chatId": MAC_CHAT}, "phone": 4});
+        assert!(check_invoke(true, &hub, "chat_command", for_phone).is_err());
+        let relaunch = json!({"command": {"type": "relaunch", "chatId": MAC_CHAT}});
+        assert!(check_invoke(true, &hub, "chat_command", relaunch).is_err());
     }
 
     /// The whole link against a local stand-in for pc1's server: nothing

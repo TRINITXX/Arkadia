@@ -112,8 +112,57 @@ pub const EVENTS: &[&str] = &[
     CHAT_EVENT,
 ];
 
-/// Actions pc1 may ask the Mac's window, on a Mac tab only.
-pub const ACTIONS: &[&str] = &["closeTab", "newTab"];
+/// Actions one machine's page may ask the other's window, on the other's
+/// tabs, panes and projects only (`check_action`, run before the action
+/// leaves and again where it runs). Beyond the tabs, what makes a tab of
+/// the other machine act as a local one: the chat switch and its input
+/// lock, the tab's account, its split panes, and the chat's /resume,
+/// /rewind and /mcp, as the phone's (`src/lib/remoteActions.ts`).
+pub const ACTIONS: &[&str] = &[
+    "closeTab",
+    "newTab",
+    "chatToggle",
+    "chatKeepAccount",
+    "tabAccount",
+    "splitPane",
+    "closePane",
+    "setRatio",
+    "chatSessions",
+    "chatRewindPoints",
+    "chatResume",
+    "chatRewind",
+    "chatMcp",
+];
+
+/// Of `ACTIONS`, those only the other machine's Arkadia asks (the peer
+/// link), never a phone nor the thin client (`server::may_act`): a tab's
+/// layout and account are the desktop's own gestures.
+pub const PEER_ONLY_ACTIONS: &[&str] = &["tabAccount", "splitPane", "closePane", "setRatio"];
+
+/// The chat's /resume, /rewind and /mcp (`slashActions`, `mcpAction`): the
+/// machine that runs them reads `origin` to tell the other machine's from
+/// a phone's. Only the receiving side's Rust writes it (`check_action`,
+/// `server`): never as a page or a phone wrote it.
+pub const SLASH_ACTIONS: &[&str] = &[
+    "chatSessions",
+    "chatRewindPoints",
+    "chatResume",
+    "chatRewind",
+    "chatMcp",
+];
+
+/// `origin` of a slash action from the other machine.
+pub const PEER_ORIGIN: &str = "peer";
+
+/// Steps of a split's path at most (`setRatio`): deeper trees are not made.
+const RATIO_PATH_MAX: usize = 8;
+/// A split's ratio, as the page's divider bounds it.
+const RATIO_MIN: f64 = 0.05;
+const RATIO_MAX: f64 = 0.95;
+/// A session's or a message's id at most (`chatResume`, `chatRewind`).
+const ACTION_ID_MAX: usize = 128;
+/// An MCP server's name at most (`chatMcp`).
+const MCP_SERVER_MAX: usize = 256;
 
 /// What pc1 relays of a phone to the Mac (`send_for_phone`): its terminal
 /// messages on a Mac pane, its chat commands on a Mac chat (with its
@@ -389,9 +438,10 @@ struct Inner {
     link: Option<Link>,
     snapshot: Option<Arc<str>>,
     panes: HashSet<String>,
-    tabs: HashSet<String>,
-    /// The projects of its last snapshot, where `newTab` may open.
-    projects: HashSet<String>,
+    /// What its actions may name (`check_action`): the registry's tabs,
+    /// the tab of each pane, the projects of its last snapshot (where
+    /// `newTab` may open), its accounts.
+    ids: ActionIds,
     /// pc1 only: the registry's tabs as the phone sees them, by project
     /// (`phone_projects`).
     phone: Option<Arc<Value>>,
@@ -483,23 +533,13 @@ fn text(value: Value) -> Message {
 /// The pane ids and tab ids of a snapshot (`RemoteSnapshot`), in the active
 /// projects and the grouped ones.
 pub(super) fn snapshot_ids(snapshot: &Value) -> (HashSet<String>, HashSet<String>) {
-    fn list(v: &Value) -> &[Value] {
-        v.as_array().map(Vec::as_slice).unwrap_or(&[])
-    }
-    let grouped = list(&snapshot["groups"])
-        .iter()
-        .flat_map(|g| list(&g["projects"]));
     let mut panes = HashSet::new();
     let mut tabs = HashSet::new();
-    for tab in list(&snapshot["active"])
-        .iter()
-        .chain(grouped)
-        .flat_map(|p| list(&p["tabs"]))
-    {
+    for tab in snapshot_tabs(snapshot) {
         if let Some(id) = tab["id"].as_str() {
             tabs.insert(id.to_string());
         }
-        for pane in list(&tab["panes"]) {
+        for pane in tab["panes"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
             if let Some(id) = pane["id"].as_str() {
                 panes.insert(id.to_string());
             }
@@ -554,12 +594,19 @@ pub fn check_invoke(
     let kind = command["type"]
         .as_str()
         .ok_or("chat command without a type")?;
-    if !chat_kind_allowed(kind) {
+    // A phone's call (`phone`, pc1's `send_for_phone`) never sends the
+    // peer link's own (`client::CHAT_PEER`).
+    if !chat_kind_allowed(kind, args.get("phone").is_none()) {
         return Err(format!("chat command {kind}: not open on the Mac"));
     }
     if command.get("to").is_some() {
         return Err("a chat command for the Mac names no recipient".into());
     }
+    let command = if client::CHAT_PEER.contains(&kind) {
+        client::peer_chat_fields(command)?
+    } else {
+        command.clone()
+    };
     // The Mac runs it on the account its own snapshot gives the chat, never
     // the caller's. `phone`: pc1's phone it is for, whose replay and reads
     // the Mac addresses to it (`peer_target`).
@@ -586,6 +633,76 @@ fn check_mirror(cmd: &str, args: &Value, panes: &HashSet<String>) -> Result<Valu
     Ok(checked)
 }
 
+/// The tabs of a snapshot (`RemoteSnapshot`), in the active projects and
+/// the grouped ones.
+fn snapshot_tabs(snapshot: &Value) -> impl Iterator<Item = &Value> {
+    fn list(v: &Value) -> &[Value] {
+        v.as_array().map(Vec::as_slice).unwrap_or(&[])
+    }
+    let grouped = list(&snapshot["groups"])
+        .iter()
+        .flat_map(|g| list(&g["projects"]));
+    list(&snapshot["active"])
+        .iter()
+        .chain(grouped)
+        .flat_map(|p| list(&p["tabs"]))
+}
+
+/// The account ids of a snapshot (`AccountsState.accounts`), as the tab
+/// menu offers them: never a pseudo-account (local model, Antigravity).
+fn snapshot_accounts(snapshot: &Value) -> HashSet<String> {
+    snapshot["accounts"]["accounts"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|a| a["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// What an action may name on the machine that runs it (`check_action`):
+/// its tabs and panes in the registry (less any id the other machine has
+/// too), the tab of each pane, its projects and its accounts.
+#[derive(Default, Debug)]
+pub struct ActionIds {
+    pub tabs: HashSet<String>,
+    /// Each pane's tab.
+    pub panes: HashMap<String, String>,
+    pub projects: HashSet<String>,
+    pub accounts: HashSet<String>,
+}
+
+impl ActionIds {
+    /// `snapshot`'s, its panes and tabs only those of the registry
+    /// (`panes`, `tabs`).
+    pub fn new(snapshot: &Value, panes: &HashSet<String>, tabs: HashSet<String>) -> Self {
+        let mut in_tabs = HashMap::new();
+        for tab in snapshot_tabs(snapshot) {
+            let Some(id) = tab["id"].as_str().filter(|t| tabs.contains(*t)) else {
+                continue;
+            };
+            for pane in tab["panes"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                if let Some(p) = pane["id"].as_str().filter(|p| panes.contains(*p)) {
+                    in_tabs.insert(p.to_owned(), id.to_owned());
+                }
+            }
+        }
+        Self {
+            tabs,
+            panes: in_tabs,
+            projects: snapshot_projects(snapshot),
+            accounts: snapshot_accounts(snapshot),
+        }
+    }
+
+    /// All of `snapshot`'s: the machine's own ids, as it checks what the
+    /// other machine asks of it (pc1's `server`).
+    pub fn own(snapshot: &Value) -> Self {
+        let (panes, tabs) = snapshot_ids(snapshot);
+        Self::new(snapshot, &panes, tabs)
+    }
+}
+
 /// The project ids of a snapshot, active and grouped. Shared by both
 /// machines (the Mac's import keeps pc1's): a project is the other's when
 /// its snapshot has it, whether or not this one has it too.
@@ -604,40 +721,168 @@ pub(super) fn snapshot_projects(snapshot: &Value) -> HashSet<String> {
 }
 
 /// Whether pc1 may ask the Mac's window for `action` (or the Mac pc1's,
-/// with pc1's ids), and the action as it goes: `closeTab` on a tab of the
-/// other machine, `newTab` (`chat` optional) in a project it has. Rebuilt
-/// from the listed fields only, as `src/lib/remoteActions.ts` shapes them.
-pub fn check_action(
-    action: &Value,
-    tabs: &HashSet<String>,
-    projects: &HashSet<String>,
-) -> Result<Value, String> {
+/// with pc1's ids), and the action as it goes: rebuilt from the listed
+/// fields only, as `src/lib/remoteActions.ts` shapes them, every id one of
+/// the other machine's (`ids`), any other field dropped. Run where the
+/// action leaves and again where it runs; the slash actions get `origin:
+/// "peer"` here, never as the sender wrote it.
+pub fn check_action(action: &Value, ids: &ActionIds) -> Result<Value, String> {
     let kind = action["kind"].as_str().unwrap_or_default();
     if !ACTIONS.contains(&kind) {
         return Err(format!("action {kind}: not open on the other machine"));
     }
+    let mut checked = serde_json::json!({ "kind": kind });
     match kind {
-        "closeTab" => match action["tabId"].as_str() {
-            Some(tab) if tabs.contains(tab) => {
-                Ok(serde_json::json!({ "kind": kind, "tabId": tab }))
-            }
-            _ => Err(format!("{kind}: not a tab of the other machine")),
-        },
+        "closeTab" => {
+            checked["tabId"] = action_tab(kind, action, ids)?.into();
+        }
         "newTab" => {
             let project = match action["projectId"].as_str() {
-                Some(p) if projects.contains(p) => p,
+                Some(p) if ids.projects.contains(p) => p,
                 _ => return Err(format!("{kind}: not a project of the other machine")),
             };
-            let mut checked = serde_json::json!({ "kind": kind, "projectId": project });
+            checked["projectId"] = project.into();
             match action.get("chat") {
                 None | Some(Value::Null) => {}
                 Some(Value::Bool(chat)) => checked["chat"] = Value::Bool(*chat),
                 Some(_) => return Err(format!("{kind}: chat is not a boolean")),
             }
-            Ok(checked)
         }
-        _ => Err(format!("action {kind}: not open on the other machine")),
+        "chatToggle" => {
+            checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
+        }
+        "chatKeepAccount" => {
+            checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
+            let on = action["on"]
+                .as_bool()
+                .ok_or_else(|| format!("{kind}: on is not a boolean"))?;
+            checked["on"] = on.into();
+        }
+        "tabAccount" => {
+            checked["tabId"] = action_tab(kind, action, ids)?.into();
+            checked["accountId"] = match action.get("accountId") {
+                Some(Value::Null) => Value::Null,
+                Some(Value::String(a)) if ids.accounts.contains(a) => a.as_str().into(),
+                _ => return Err(format!("{kind}: not an account of the other machine")),
+            };
+        }
+        "splitPane" | "closePane" => {
+            let tab = action_tab(kind, action, ids)?;
+            let pane = action_pane(kind, action, "paneId", ids)?;
+            if ids.panes.get(pane).map(String::as_str) != Some(tab) {
+                return Err(format!("{kind}: the pane is not in that tab"));
+            }
+            checked["tabId"] = tab.into();
+            checked["paneId"] = pane.into();
+            if kind == "splitPane" {
+                checked["direction"] =
+                    action_one_of(kind, action, "direction", &["horizontal", "vertical"])?.into();
+            }
+        }
+        "setRatio" => {
+            checked["tabId"] = action_tab(kind, action, ids)?.into();
+            let path = action["path"]
+                .as_array()
+                .filter(|p| p.len() <= RATIO_PATH_MAX)
+                .ok_or_else(|| format!("{kind}: bad path"))?;
+            // `updateTreeRatio`: 0 the first side of a split, 1 the second.
+            let steps = path
+                .iter()
+                .map(|step| step.as_u64().filter(|s| *s <= 1).map(Value::from))
+                .collect::<Option<Vec<Value>>>()
+                .ok_or_else(|| format!("{kind}: bad path"))?;
+            checked["path"] = Value::Array(steps);
+            let ratio = action["ratio"]
+                .as_f64()
+                .filter(|r| r.is_finite())
+                .ok_or_else(|| format!("{kind}: bad ratio"))?;
+            checked["ratio"] = ratio.clamp(RATIO_MIN, RATIO_MAX).into();
+        }
+        _ if SLASH_ACTIONS.contains(&kind) => {
+            checked["chatId"] = action_pane(kind, action, "chatId", ids)?.into();
+            match kind {
+                "chatResume" => {
+                    checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
+                    checked["sessionId"] = action_id(kind, action, "sessionId")?.into();
+                }
+                "chatRewind" => {
+                    checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
+                    checked["before"] = action_id(kind, action, "before")?.into();
+                    checked["mode"] =
+                        action_one_of(kind, action, "mode", &["conversation", "both", "code"])?
+                            .into();
+                }
+                "chatMcp" => {
+                    checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
+                    let server = action["server"]
+                        .as_str()
+                        .filter(|s| (1..=MCP_SERVER_MAX).contains(&s.len()))
+                        .ok_or_else(|| format!("{kind}: bad server"))?;
+                    checked["server"] = server.into();
+                    checked["action"] = action_one_of(
+                        kind,
+                        action,
+                        "action",
+                        &["connect", "reconnect", "enable", "disable"],
+                    )?
+                    .into();
+                }
+                _ => {}
+            }
+            checked["origin"] = PEER_ORIGIN.into();
+        }
+        _ => return Err(format!("action {kind}: not open on the other machine")),
     }
+    Ok(checked)
+}
+
+/// `tabId` of `action`, a tab of the other machine.
+fn action_tab<'a>(kind: &str, action: &'a Value, ids: &ActionIds) -> Result<&'a str, String> {
+    action["tabId"]
+        .as_str()
+        .filter(|t| ids.tabs.contains(*t))
+        .ok_or_else(|| format!("{kind}: not a tab of the other machine"))
+}
+
+/// `field` of `action`, a pane of the other machine (a chat's id is its
+/// pane's).
+fn action_pane<'a>(
+    kind: &str,
+    action: &'a Value,
+    field: &str,
+    ids: &ActionIds,
+) -> Result<&'a str, String> {
+    action[field]
+        .as_str()
+        .filter(|p| ids.panes.contains_key(*p))
+        .ok_or_else(|| format!("{kind}: {field} is not a pane of the other machine"))
+}
+
+/// `field` of `action`, one of `allowed`.
+fn action_one_of<'a>(
+    kind: &str,
+    action: &'a Value,
+    field: &str,
+    allowed: &[&str],
+) -> Result<&'a str, String> {
+    action[field]
+        .as_str()
+        .filter(|v| allowed.contains(v))
+        .ok_or_else(|| format!("{kind}: bad {field}"))
+}
+
+/// `field` of `action`, a session's or a message's id as its chat server
+/// gave it: a UUID for Claude, not for Antigravity (`ag-u-3`). Opaque, the
+/// owner matches it against its own list; never a path nor a control
+/// character.
+fn action_id<'a>(kind: &str, action: &'a Value, field: &str) -> Result<&'a str, String> {
+    action[field]
+        .as_str()
+        .filter(|id| {
+            (1..=ACTION_ID_MAX).contains(&id.len())
+                && !id.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+        })
+        .ok_or_else(|| format!("{kind}: bad {field}"))
 }
 
 /// Copies the `keys` of `from` that pass `keep` into `to`.
@@ -1104,7 +1349,6 @@ impl PeerLink {
         if raw.len() > MAX_SNAPSHOT {
             return Err("peer snapshot too big".into());
         }
-        let projects = snapshot_projects(state);
         let (mut panes, mut tabs) = snapshot_ids(state);
         if let Some(own) = own.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
             let (own_panes, own_tabs) = snapshot_ids(&own);
@@ -1118,6 +1362,7 @@ impl PeerLink {
         // Built off the lock, as the ids.
         let phone =
             (self.side == Side::Pc1).then(|| Arc::new(phone_projects(state, &panes, &tabs)));
+        let ids = ActionIds::new(state, &panes, tabs);
         let mut inner = self.inner.lock();
         if !inner.is_session(session) {
             return Ok(None);
@@ -1141,8 +1386,7 @@ impl PeerLink {
         inner.phone = phone;
         inner.snapshot = Some(raw.into());
         let known = std::mem::replace(&mut inner.panes, panes);
-        inner.tabs = tabs;
-        inner.projects = projects;
+        inner.ids = ids;
         let replayed = if back {
             self.release_held(&mut inner, Instant::now())
         } else {
@@ -1424,7 +1668,7 @@ impl PeerLink {
                 )
             }
             Call::Act { action } => {
-                let action = check_action(&action, &inner.tabs, &inner.projects)?;
+                let action = check_action(&action, &inner.ids)?;
                 (
                     self.side.action_tag(),
                     serde_json::json!({ "action": action }),
@@ -1509,7 +1753,7 @@ impl PeerLink {
 
     /// `routes_phone_pane` for a tab.
     pub fn routes_phone_tab(&self, tab: &str) -> bool {
-        self.side == Side::Pc1 && self.inner.lock().tabs.contains(tab)
+        self.side == Side::Pc1 && self.inner.lock().ids.tabs.contains(tab)
     }
 
     /// The Mac's tabs for the phone (`merge_for_phone`): pc1 only, while
@@ -1771,6 +2015,216 @@ mod tests {
         }
     }
 
+    const MAC_OTHER: &str = "8f0c7a52-0000-4000-8000-00000000000c";
+    const SESSION: &str = "0b1c2d3e-0000-4000-8000-000000000001";
+
+    /// `connected` with a second Mac tab and the Mac's accounts.
+    fn laid_out() -> (PeerLink, mpsc::Receiver<Message>) {
+        let link = PeerLink::new(Side::Pc1);
+        let (out, mut rx) = mpsc::channel(64);
+        link.open(1, out);
+        let mut state = mac_snapshot();
+        state["accounts"] = json!({"current": "mac-a1", "max": 3,
+            "accounts": [{"id": "mac-a1"}], "antigravity": {"id": "agy"}});
+        state["active"][0]["tabs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "tab-mac-2", "panes": [{"id": MAC_OTHER}]}));
+        link.receive_state(1, &state, Some(PC1_SNAPSHOT))
+            .unwrap()
+            .unwrap();
+        texts(&mut rx);
+        (link, rx)
+    }
+
+    /// A Mac tab acts as a local one: each action goes rebuilt from its own
+    /// fields, on the Mac's tabs, panes and accounts, slash actions marked
+    /// as the peer's whatever the page wrote.
+    #[test]
+    fn pc1_acts_on_a_mac_tab_as_on_its_own() {
+        let (link, mut rx) = laid_out();
+        let now = Instant::now();
+        let act = |action: Value| Call::Act { action };
+        for (action, goes) in [
+            (
+                json!({"kind": "chatToggle", "paneId": MAC_CHAT, "x": 1}),
+                json!({"kind": "chatToggle", "paneId": MAC_CHAT}),
+            ),
+            (
+                json!({"kind": "chatKeepAccount", "paneId": MAC_CHAT, "on": true}),
+                json!({"kind": "chatKeepAccount", "paneId": MAC_CHAT, "on": true}),
+            ),
+            (
+                json!({"kind": "tabAccount", "tabId": "tab-mac-1", "accountId": "mac-a1"}),
+                json!({"kind": "tabAccount", "tabId": "tab-mac-1", "accountId": "mac-a1"}),
+            ),
+            (
+                json!({"kind": "tabAccount", "tabId": "tab-mac-1", "accountId": null}),
+                json!({"kind": "tabAccount", "tabId": "tab-mac-1", "accountId": null}),
+            ),
+            (
+                json!({"kind": "splitPane", "tabId": "tab-mac-1", "paneId": MAC_PANE,
+                    "direction": "vertical", "cmd": "rm -rf /"}),
+                json!({"kind": "splitPane", "tabId": "tab-mac-1", "paneId": MAC_PANE,
+                    "direction": "vertical"}),
+            ),
+            (
+                json!({"kind": "closePane", "tabId": "tab-mac-2", "paneId": MAC_OTHER}),
+                json!({"kind": "closePane", "tabId": "tab-mac-2", "paneId": MAC_OTHER}),
+            ),
+            (
+                json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [0, 1], "ratio": 0.3}),
+                json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [0, 1], "ratio": 0.3}),
+            ),
+            (
+                json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [], "ratio": 7}),
+                json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [], "ratio": 0.95}),
+            ),
+            (
+                json!({"kind": "chatSessions", "chatId": MAC_CHAT, "origin": "phone"}),
+                json!({"kind": "chatSessions", "chatId": MAC_CHAT, "origin": "peer"}),
+            ),
+            (
+                json!({"kind": "chatRewindPoints", "chatId": MAC_CHAT}),
+                json!({"kind": "chatRewindPoints", "chatId": MAC_CHAT, "origin": "peer"}),
+            ),
+            (
+                json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "sessionId": SESSION}),
+                json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "sessionId": SESSION, "origin": "peer"}),
+            ),
+            (
+                json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "before": SESSION, "mode": "both"}),
+                json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "before": SESSION, "mode": "both", "origin": "peer"}),
+            ),
+            (
+                json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "before": "ag-u-3", "mode": "code"}),
+                json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "before": "ag-u-3", "mode": "code", "origin": "peer"}),
+            ),
+            (
+                json!({"kind": "chatMcp", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "server": "github", "action": "reconnect"}),
+                json!({"kind": "chatMcp", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                    "server": "github", "action": "reconnect", "origin": "peer"}),
+            ),
+        ] {
+            assert!(link.call(act(action.clone()), now).is_ok(), "{action}");
+            let sent = texts(&mut rx);
+            assert_eq!(sent[0]["t"], "peerAction");
+            assert_eq!(sent[0]["action"], goes, "{action}");
+        }
+        for action in [
+            // Unknown or pc1's ids.
+            json!({"kind": "chatToggle", "paneId": PC1_PANE}),
+            json!({"kind": "chatToggle", "paneId": "nope"}),
+            json!({"kind": "chatKeepAccount", "paneId": MAC_CHAT}),
+            json!({"kind": "tabAccount", "tabId": "tab-1-shared", "accountId": null}),
+            json!({"kind": "tabAccount", "tabId": "tab-mac-1", "accountId": "pc1-a1"}),
+            // A pseudo-account: the tab menu never offers it.
+            json!({"kind": "tabAccount", "tabId": "tab-mac-1", "accountId": "agy"}),
+            json!({"kind": "tabAccount", "tabId": "tab-mac-1"}),
+            // A pane of another tab.
+            json!({"kind": "closePane", "tabId": "tab-mac-1", "paneId": MAC_OTHER}),
+            json!({"kind": "splitPane", "tabId": "tab-mac-2", "paneId": MAC_PANE,
+                "direction": "vertical"}),
+            json!({"kind": "splitPane", "tabId": "tab-mac-1", "paneId": MAC_PANE,
+                "direction": "diagonal"}),
+            json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [2], "ratio": 0.5}),
+            json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": ["first"], "ratio": 0.5}),
+            json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [0, 0, 0, 0, 0, 0, 0, 0, 0], "ratio": 0.5}),
+            json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [], "ratio": "0.5"}),
+            json!({"kind": "chatSessions", "chatId": PC1_PANE}),
+            json!({"kind": "chatResume", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                "sessionId": "../x"}),
+            json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                "before": "", "mode": "both"}),
+            json!({"kind": "chatRewind", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                "before": SESSION, "mode": "all"}),
+            json!({"kind": "chatMcp", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                "server": "github", "action": "remove"}),
+            json!({"kind": "chatMcp", "chatId": MAC_CHAT, "paneId": MAC_CHAT,
+                "server": "", "action": "enable"}),
+        ] {
+            assert!(link.call(act(action.clone()), now).is_err(), "{action}");
+        }
+        assert!(texts(&mut rx).is_empty());
+    }
+
+    /// A phone on a Mac tab keeps its own actions: none of the peer link's.
+    #[test]
+    fn a_phone_never_lays_out_a_mac_tab() {
+        let (link, _rx) = laid_out();
+        let now = Instant::now();
+        for action in [
+            json!({"kind": "tabAccount", "tabId": "tab-mac-1", "accountId": null}),
+            json!({"kind": "closePane", "tabId": "tab-mac-2", "paneId": MAC_OTHER}),
+            json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [], "ratio": 0.5}),
+            json!({"kind": "chatToggle", "paneId": MAC_CHAT}),
+            json!({"kind": "chatSessions", "chatId": MAC_CHAT}),
+        ] {
+            assert!(
+                link.send_for_phone(
+                    Call::Act {
+                        action: action.clone()
+                    },
+                    now
+                )
+                .is_err(),
+                "{action}"
+            );
+        }
+    }
+
+    /// The peer link's own chat commands go from pc1's page, rebuilt; never
+    /// for a phone.
+    #[test]
+    fn pc1_sends_the_peer_link_s_chat_commands_to_a_mac_chat() {
+        let (link, mut rx) = connected(1);
+        let now = Instant::now();
+        let prompt = json!({"type": "session_prompt", "chatId": MAC_CHAT, "requestId": "r",
+            "sessionId": SESSION, "cwd": "/"});
+        let chat = |command: &Value| invoke("chat_command", json!({ "command": command }));
+        assert!(link.call(chat(&prompt), now).is_ok());
+        assert_eq!(
+            texts(&mut rx)[0]["args"],
+            json!({"command": {"type": "session_prompt", "chatId": MAC_CHAT,
+                "requestId": "r", "sessionId": SESSION}})
+        );
+        for kind in ["reload_plugins", "sleep"] {
+            let command = json!({"type": kind, "chatId": MAC_CHAT});
+            assert!(link.call(chat(&command), now).is_ok(), "{kind}");
+        }
+        let reply = json!({"type": "artifact_reply", "chatId": MAC_CHAT, "url": "https://a"});
+        assert!(link.call(chat(&reply), now).is_ok());
+        let mut panes = HashSet::new();
+        panes.insert(MAC_CHAT.to_owned());
+        for kind in ["sleep", "reload_plugins"] {
+            let args = json!({"command": {"type": kind, "chatId": MAC_CHAT}, "phone": 2});
+            assert!(
+                check_invoke("chat_command", args, &panes).is_err(),
+                "{kind}"
+            );
+        }
+        for kind in [
+            "sessions",
+            "rewind_points",
+            "relaunch",
+            "restore_code",
+            "mcp_action",
+            "visual_open",
+            "visual_report",
+            "close",
+        ] {
+            let command = json!({"type": kind, "chatId": MAC_CHAT});
+            assert!(link.call(chat(&command), now).is_err(), "{kind}");
+        }
+    }
+
     #[tokio::test]
     async fn an_answer_reaches_its_call_alone() {
         let (link, mut rx) = connected(1);
@@ -1886,8 +2340,8 @@ mod tests {
         assert!(link.owns(MAC_PANE) && link.owns(MAC_CHAT));
         assert!(!link.owns(PC1_PANE));
         let inner = link.inner.lock();
-        assert!(inner.tabs.contains("tab-mac-1"));
-        assert!(!inner.tabs.contains("tab-1-shared"));
+        assert!(inner.ids.tabs.contains("tab-mac-1"));
+        assert!(!inner.ids.tabs.contains("tab-1-shared"));
     }
 
     #[test]
