@@ -68,8 +68,8 @@
     "mac": "Claude's Chrome tidy before launch: chrome_view on Windows, mac_chrome/profiles.rs on macOS."
   },
   "src-tauri/src/chrome_view.rs": {
-    "count": 41,
-    "mac": "Real Chrome window glued to the panel on Windows; macOS shows Claude's Chrome by screencast (mac_chrome/)."
+    "count": 42,
+    "mac": "Real Chrome windows glued to the panel on Windows; the Mac films Claude's Chrome and OpenCLI's « X / Reddit » profile by screencast (mac_chrome/)."
   },
   "src-tauri/src/credits.rs": {
     "count": 3,
