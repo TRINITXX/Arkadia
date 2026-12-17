@@ -1626,10 +1626,13 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
         launch_reference(&inner, RESERVED.load(Ordering::SeqCst), win::alive)
     });
     // Reserved since (`launch_reference` read it under the lock): not it.
-    if let Some(reference) = reference.filter(|r| *r != RESERVED.load(Ordering::SeqCst)) {
+    let reference = reference.filter(|r| *r != RESERVED.load(Ordering::SeqCst));
+    if let Some(reference) = reference {
         win::make_most_recent(reference);
     }
     if !crate::chrome_profile::launch_window(&dir, &title) {
+        // The parked window activated above would keep the foreground.
+        win::hand_back(reference.unwrap_or(0), before);
         win::steering_done();
         log(&format!("launch {title}: Chrome could not be started"));
         return Err("Chrome could not be started".into());
@@ -1644,6 +1647,9 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
             break h;
         }
         if std::time::Instant::now() > deadline {
+            // Same: no new window took the foreground, the parked one has it
+            // (`catch_late` hands it back again if the window shows later).
+            win::hand_back(reference.unwrap_or(0), before);
             win::steering_done();
             log(&format!(
                 "launch {title}: no window after {} s",
