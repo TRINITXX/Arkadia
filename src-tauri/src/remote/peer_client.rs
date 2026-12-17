@@ -57,6 +57,7 @@ use super::mac::NOTIFICATION_EVENT;
 use super::mac_presence;
 use super::pc1;
 use super::peer_link::{self, snapshot_ids, Answer, Side};
+use super::touch::Seen;
 use super::RemoteHub;
 use crate::popup::log_line;
 
@@ -227,8 +228,9 @@ pub(super) trait Host: Send + Sync + 'static {
     /// Asks the Mac's window for a checked action, as a phone's: its answer
     /// comes back through `remote_reply` to `client`.
     fn act(&self, client: u64, id: u64, action: Value) -> Result<(), String>;
-    /// Whether Alexis is in front of the Mac, kept fresh (`mac_presence`).
-    fn presence(&self) -> watch::Receiver<bool>;
+    /// Whether Alexis is in front of the Mac and since when the Mac is
+    /// idle, kept fresh (`mac_presence`).
+    fn presence(&self) -> watch::Receiver<Seen>;
     /// A pc1 session finished or asks: the Mac's popup shows it. The id
     /// pc1 waits for the word on (`peerNotified`), when the popup took it.
     fn notify(&self, payload: &str) -> Option<u64>;
@@ -328,9 +330,14 @@ enum FromPc1 {
     #[serde(rename = "peerAction")]
     PeerAction { id: u64, action: Value },
     /// Whether Alexis is at pc1 (`pc1_presence`), for the Mac's own
-    /// notifications (`remote::pc1`).
+    /// notifications (`remote::pc1`). `idle`: whole seconds since pc1's
+    /// last input, absent from an older pc1 (`touch::who_rings`).
     #[serde(rename = "pc1Presence")]
-    Pc1Presence { present: bool },
+    Pc1Presence {
+        present: bool,
+        #[serde(default)]
+        idle: Option<u64>,
+    },
     /// pc1's popup took the Mac's notification `id` (`pc1::NOTIFIED`).
     #[serde(rename = "notified")]
     Notified { id: u64 },
@@ -524,13 +531,14 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
                 {
                     if name == NOTIFICATION_EVENT {
                         // One that lands while the Mac is away (lid shut,
-                        // locked, window closed, before Touch ID: its
-                        // `presence: false` still on the way) chimes as a
-                        // local session's would, its popup held until the
-                        // unlock (`popup::show_if_queued`), but gets no
-                        // word: pc1 and the iPhone ring (`mac::tell`).
+                        // locked, window closed, before Touch ID, untouched
+                        // for `touch::IDLE`: its report still on the way)
+                        // chimes as a local session's would, its popup held
+                        // until the unlock (`popup::show_if_queued`), but
+                        // gets no word: pc1 and the iPhone ring
+                        // (`mac::tell`).
                         let shown = host.notify(payload);
-                        if let Some(id) = shown.filter(|_| *presence.borrow()) {
+                        if let Some(id) = shown.filter(|_| presence.borrow().counts()) {
                             let taken = serde_json::json!({ "t": PEER_NOTIFIED, "id": id });
                             if out.send(text(taken.to_string())).await.is_err() {
                                 break;
@@ -606,7 +614,9 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
                             }
                         }
                     }
-                    FromPc1::Pc1Presence { present } => pc1::report(link, present),
+                    FromPc1::Pc1Presence { present, idle } => {
+                        pc1::report(link, Seen::from_message(present, idle));
+                    }
                     FromPc1::Notified { id } => pc1::taken(id),
                     FromPc1::Other => {}
                 }
@@ -756,7 +766,7 @@ impl Host for AppHost {
             .map_err(|e| format!("the Mac's window is unreachable: {e}"))
     }
 
-    fn presence(&self) -> watch::Receiver<bool> {
+    fn presence(&self) -> watch::Receiver<Seen> {
         mac_presence::watch(&self.app)
     }
 
@@ -824,6 +834,13 @@ mod tests {
         ]}]}], "groups": []})
     }
 
+    /// The Mac with Alexis in front of it, as an older Mac says it (no
+    /// idle): the opening messages keep their shape.
+    const HERE: Seen = Seen {
+        present: true,
+        idle: None,
+    };
+
     struct Fake {
         hub: RemoteHub,
         locked: AtomicBool,
@@ -831,7 +848,7 @@ mod tests {
         ran: Mutex<Vec<(String, Value)>>,
         listening: Mutex<Vec<String>>,
         events: Mutex<Option<mpsc::UnboundedSender<Message>>>,
-        present: watch::Sender<bool>,
+        present: watch::Sender<Seen>,
         notified: Mutex<Vec<String>>,
     }
 
@@ -851,7 +868,7 @@ mod tests {
             ran: Mutex::default(),
             listening: Mutex::default(),
             events: Mutex::default(),
-            present: watch::channel(true).0,
+            present: watch::channel(HERE).0,
             notified: Mutex::default(),
         })
     }
@@ -897,7 +914,7 @@ mod tests {
             out.try_send(text(reply.to_string())).unwrap();
             Ok(())
         }
-        fn presence(&self) -> watch::Receiver<bool> {
+        fn presence(&self) -> watch::Receiver<Seen> {
             self.present.subscribe()
         }
         fn notify(&self, payload: &str) -> Option<u64> {
@@ -1139,7 +1156,7 @@ mod tests {
         assert_eq!(state.unwrap()["active"][0]["tabs"][0]["id"], "mac-tab-1");
         assert_eq!(present, Some(true));
         // Alexis leaves the Mac: pc1 hears it at once.
-        fake.present.send_replace(false);
+        fake.present.send_replace(Seen::default());
         assert_eq!(
             next_json(&mut pc1).await,
             json!({"t": "presence", "present": false})
@@ -1153,7 +1170,7 @@ mod tests {
         until(|| fake.notified.lock().len() == 1).await;
         // Back at the Mac: the next one reaches the Mac's popup, never its
         // page, and the Mac says it took it (no word on 6 came before).
-        fake.present.send_replace(true);
+        fake.present.send_replace(HERE);
         assert_eq!(
             next_json(&mut pc1).await,
             json!({"t": "presence", "present": true})

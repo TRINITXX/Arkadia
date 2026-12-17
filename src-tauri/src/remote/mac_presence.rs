@@ -5,7 +5,13 @@
 //! each (re)connection.
 //!
 //! Present = the main window open past Touch ID, the lid open and the screen
-//! unlocked, read every 2 s (IOKit, CGSession). The shell also heard sleep
+//! unlocked, read every 2 s (IOKit, CGSession). The message also says since
+//! when the Mac's keyboard, mouse or trackpad is idle (`idle`, CGEventSource,
+//! no permission needed): Alexis counts at the Mac only when touched within
+//! `touch::IDLE`, and the machine touched last rings (`touch::who_rings`).
+//! His input in the Mac's views of pc1's Chrome is the Mac's own, so it
+//! counts here. `present` alone keeps its meaning: pc1's Chrome mirror reads
+//! it (`mac::present_now`). The shell also heard sleep
 //! and wake from NSWorkspace; here a Mac asleep sends nothing, so pc1 cuts
 //! its silent socket (`watch_pongs`) and drops its report with it, the
 //! staleness rule (`mac::PRESENCE_TTL`) behind. This Mac never sleeps
@@ -14,10 +20,12 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
+
+use super::touch::{self, Seen};
 
 /// How often lid and lock are read.
 const TICK: Duration = Duration::from_secs(2);
@@ -41,15 +49,16 @@ impl Signals {
     }
 }
 
-static PRESENT: OnceLock<watch::Sender<bool>> = OnceLock::new();
+static PRESENT: OnceLock<watch::Sender<Seen>> = OnceLock::new();
 
-/// The verdict, kept fresh by a thread of its own, started at the first call
-/// (the link's start: no link, no polling).
-pub fn watch(app: &AppHandle) -> watch::Receiver<bool> {
+/// The Mac as it stands, kept fresh by a thread of its own (each tick, the
+/// receivers woken only by `touch::worth_telling`), started at the first
+/// call (the link's start: no link, no polling).
+pub fn watch(app: &AppHandle) -> watch::Receiver<Seen> {
     let mut started = false;
     let sender = PRESENT.get_or_init(|| {
         started = true;
-        watch::channel(false).0
+        watch::channel(Seen::default()).0
     });
     if started {
         let app = app.clone();
@@ -58,19 +67,36 @@ pub fn watch(app: &AppHandle) -> watch::Receiver<bool> {
     sender.subscribe()
 }
 
-/// The verdict now, for a Mac session's finish (`remote::pc1`): false before
-/// the link started the watch, when pc1 hears nothing of the Mac anyway.
-pub fn present_now() -> bool {
-    PRESENT.get().is_some_and(|sender| *sender.borrow())
+/// The Mac now (as of the last tick), for a Mac session's finish
+/// (`remote::pc1`): away before the link started the watch, when pc1 hears
+/// nothing of the Mac anyway.
+pub fn now() -> Seen {
+    PRESENT
+        .get()
+        .map(|sender| *sender.borrow())
+        .unwrap_or_default()
 }
 
 fn run(app: &AppHandle) {
     let Some(sender) = PRESENT.get() else {
         return;
     };
+    let mut told = (*sender.borrow(), Instant::now());
     loop {
-        let present = signals(app).present();
-        sender.send_if_modified(|was| std::mem::replace(was, present) != present);
+        let now = Seen {
+            present: signals(app).present(),
+            idle: platform::idle(),
+        };
+        let at = Instant::now();
+        let tell = touch::worth_telling(told.0, at.duration_since(told.1), now);
+        // Stored every tick (the beat reads it fresh), woken only to tell.
+        sender.send_if_modified(|was| {
+            *was = now;
+            tell
+        });
+        if tell {
+            told = (now, at);
+        }
         std::thread::sleep(TICK);
     }
 }
@@ -87,9 +113,15 @@ fn signals(app: &AppHandle) -> Signals {
     }
 }
 
-/// The message pc1 reads (`ClientMsg::Presence`).
-pub fn message(present: bool) -> String {
-    serde_json::json!({ "t": "presence", "present": present }).to_string()
+/// The message pc1 reads (`ClientMsg::Presence`): `idle` in whole seconds,
+/// absent when unknown (pc1 then lets a present Mac take its sessions'
+/// notes, as before).
+pub fn message(seen: Seen) -> String {
+    let mut msg = serde_json::json!({ "t": "presence", "present": seen.present });
+    if let Some(idle) = seen.idle_secs() {
+        msg["idle"] = idle.into();
+    }
+    msg.to_string()
 }
 
 #[cfg(target_os = "macos")]
@@ -130,6 +162,21 @@ mod platform {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGSessionCopyCurrentDictionary() -> CFTypeRef;
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+    }
+
+    /// `kCGEventSourceStateHIDSystemState`: the hardware's own input, not
+    /// events an app posts.
+    const HID_SYSTEM_STATE: i32 = 1;
+    /// `kCGAnyInputEventType`.
+    const ANY_INPUT: u32 = !0;
+
+    /// Since the last key, click, move or scroll of the Mac's keyboard,
+    /// mouse or trackpad. No permission needed (unlike an event tap).
+    pub fn idle() -> Option<std::time::Duration> {
+        // SAFETY: a plain read of the HID system's state.
+        let secs = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, ANY_INPUT) };
+        std::time::Duration::try_from_secs_f64(secs).ok()
     }
 
     /// A CFString for `s`, released when dropped.
@@ -214,6 +261,10 @@ mod platform {
     pub fn unlocked() -> bool {
         true
     }
+
+    pub fn idle() -> Option<std::time::Duration> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -249,7 +300,29 @@ mod tests {
 
     #[test]
     fn the_message_is_pc1_s_presence() {
-        let sent: serde_json::Value = serde_json::from_str(&message(true)).unwrap();
+        let old = Seen {
+            present: true,
+            idle: None,
+        };
+        let sent: serde_json::Value = serde_json::from_str(&message(old)).unwrap();
         assert_eq!(sent, serde_json::json!({"t": "presence", "present": true}));
+        let touched = Seen {
+            present: true,
+            idle: Some(Duration::from_millis(12_700)),
+        };
+        let sent: serde_json::Value = serde_json::from_str(&message(touched)).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({"t": "presence", "present": true, "idle": 12})
+        );
+    }
+
+    /// On the Mac itself: the HID idle reads without a permission, over ssh
+    /// too (`scripts/mac-check.sh test mac_presence`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_reads_its_idle_time() {
+        let idle = platform::idle().expect("CGEventSource answers");
+        eprintln!("Mac idle: {idle:?}");
     }
 }

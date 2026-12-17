@@ -1,13 +1,15 @@
 //! Where a Mac session's finishes and questions ring while Alexis is at pc1
 //! (Alexis, 17/12/2026: the same both ways), the mirror of `mac`. pc1 tells
 //! the Mac over the peer link whether Alexis is at it (`pc1Presence`,
-//! `pc1_presence`) at each open, on each change and every 60 s. Away from
-//! the Mac (`mac_presence`) and at pc1, a Mac session's finish or question
-//! goes to pc1 (`peerNotify`), shown there as its own popup with the Mac's
+//! `pc1_presence`) at each open, on each change and every 60 s, with since
+//! when it is idle. Alexis at pc1 and away from the Mac (`mac_presence`),
+//! or at both and pc1 touched last (`touch::who_rings`), a Mac session's
+//! finish or question goes to pc1 (`peerNotify`), shown there as its own
+//! popup with the Mac's
 //! logo (`popup::show_remote_signal`), and pc1 says it took it (`notified`,
 //! by the notification's `id`). Only that word silences the Mac: without it
 //! within `mac::ACK_WAIT` (a link half dead keeps pc1 present until
-//! `mac::PRESENCE_TTL`), the Mac rings as before. In front of the Mac, or
+//! `mac::PRESENCE_TTL`), the Mac rings as before. The Mac touched last, or
 //! nobody at pc1, nothing changes: the Mac rings its own.
 //!
 //! The iPhone keeps today's rule for a Mac session (`phone`, on the Mac),
@@ -23,6 +25,7 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
 use super::mac::{self, Acks, MacNotification, Ring, Sent, Verdict, ACK_WAIT, PRESENCE_TTL};
+use super::touch::{self, Rings, Seen};
 use crate::popup::log_line;
 
 /// `t` of a Mac session's notification for pc1: `{"t":"peerNotify","note":…}`.
@@ -36,7 +39,7 @@ pub struct Pc1 {
     /// The link's session and outbox.
     link: Option<(u64, mpsc::Sender<Message>)>,
     /// pc1's last report on that link, and when it came.
-    report: Option<(bool, Instant)>,
+    report: Option<(Seen, Instant)>,
 }
 
 impl Pc1 {
@@ -48,12 +51,12 @@ impl Pc1 {
 
     /// pc1 says on link `link` whether Alexis is at it. Whether that changes
     /// the verdict (for the log).
-    pub fn report(&mut self, link: u64, present: bool, now: Instant) -> bool {
+    pub fn report(&mut self, link: u64, seen: Seen, now: Instant) -> bool {
         if !self.is_link(link) {
             return false;
         }
         let before = self.is_present(now);
-        self.report = Some((present, now));
+        self.report = Some((seen, now));
         before != self.is_present(now)
     }
 
@@ -72,17 +75,24 @@ impl Pc1 {
         self.link.as_ref().is_some_and(|(open, _)| *open == link)
     }
 
-    /// At pc1 by a fresh report of the open link.
-    pub fn is_present(&self, now: Instant) -> bool {
-        self.link.is_some()
-            && self
-                .report
-                .is_some_and(|(present, at)| present && now.duration_since(at) < PRESENCE_TTL)
+    /// pc1 as last heard on the open link, aged to `now`; None without a
+    /// link or a report fresher than `PRESENCE_TTL`.
+    pub fn seen(&self, now: Instant) -> Option<Seen> {
+        self.link.as_ref()?;
+        let (seen, at) = self.report?;
+        let elapsed = now.duration_since(at);
+        (elapsed < PRESENCE_TTL).then(|| seen.aged(elapsed))
     }
 
-    /// Where a notification for pc1 leaves, when Alexis is at it.
-    fn outbox(&self, now: Instant) -> Option<mpsc::Sender<Message>> {
-        self.is_present(now)
+    /// At pc1 by a fresh report of the open link.
+    pub fn is_present(&self, now: Instant) -> bool {
+        self.seen(now).is_some_and(Seen::counts)
+    }
+
+    /// Where a Mac session's note for pc1 leaves, when it rings there
+    /// (`touch::who_rings`, the Mac being `mac`).
+    fn outbox(&self, mac: Seen, now: Instant) -> Option<mpsc::Sender<Message>> {
+        (touch::who_rings(mac, self.seen(now), false) == Rings::There)
             .then(|| self.link.as_ref().map(|(_, out)| out.clone()))
             .flatten()
     }
@@ -105,9 +115,9 @@ pub fn open(link: u64, out: mpsc::Sender<Message>) {
 }
 
 /// pc1's report on link `link`.
-pub fn report(link: u64, present: bool) {
-    if PC1.lock().report(link, present, Instant::now()) {
-        log_change(present);
+pub fn report(link: u64, seen: Seen) {
+    if PC1.lock().report(link, seen, Instant::now()) {
+        log_change(seen.counts());
     }
 }
 
@@ -123,12 +133,6 @@ pub fn taken(id: u64) {
     if !ACKS.lock().taken(id) {
         log_line(&format!("[pc1] pc1 took notification {id} too late"));
     }
-}
-
-/// Whether a Mac session's finish or question goes to pc1: Alexis away from
-/// the Mac and at pc1. In front of the Mac, the Mac tells him itself.
-pub fn tells_pc1(mac_present: bool, pc1_present: bool) -> bool {
-    !mac_present && pc1_present
 }
 
 /// Once pc1 had its say (`taken`: its popup took it): the Mac stays silent
@@ -148,21 +152,14 @@ pub fn decide(taken: bool, phone_rings: impl FnOnce() -> bool) -> Verdict {
     }
 }
 
-/// Tells pc1 of a Mac session's finish or question when Alexis is at pc1
-/// and away from the Mac, and decides where else it rings (`decide`).
-/// Blocks up to `ACK_WAIT` when it went to pc1: on the signal's own thread
+/// Tells pc1 of a Mac session's finish or question when it rings there
+/// (`touch::who_rings`: Alexis at pc1, and away from the Mac or touching
+/// pc1 last), and decides where else it rings (`decide`). Blocks up to
+/// `ACK_WAIT` when it went to pc1: on the signal's own thread
 /// (`popup::show_signal`). Otherwise nothing sent, no wait, today's rule.
 pub fn tell(note: &MacNotification<'_>, phone_rings: impl FnOnce() -> bool) -> Verdict {
-    let mac_present = super::mac_presence::present_now();
-    let out = {
-        let pc1 = PC1.lock();
-        let now = Instant::now();
-        if tells_pc1(mac_present, pc1.is_present(now)) {
-            pc1.outbox(now)
-        } else {
-            None
-        }
-    };
+    let mac = super::mac_presence::now();
+    let out = PC1.lock().outbox(mac, Instant::now());
     let taken = out.is_some_and(|out| send(&out, note));
     decide(taken, phone_rings)
 }
@@ -204,12 +201,63 @@ mod tests {
         mpsc::channel(4)
     }
 
+    /// Touched `secs` ago (present: unlocked, or the Mac's window open).
+    fn idle(secs: u64) -> Seen {
+        Seen::from_message(true, Some(secs))
+    }
+
+    /// pc1 as an older pc1 says it: present alone.
+    const PRESENT: Seen = Seen {
+        present: true,
+        idle: None,
+    };
+    const AWAY: Seen = Seen {
+        present: false,
+        idle: None,
+    };
+
+    /// Whether a Mac session's note goes to pc1, pc1 having said `pc1`.
+    fn goes_to_pc1(mac: Seen, pc1: Seen) -> bool {
+        let mut link = Pc1::default();
+        let t = Instant::now();
+        let (out, _rx) = outbox();
+        link.open(1, out);
+        link.report(1, pc1, t);
+        link.outbox(mac, t).is_some()
+    }
+
     #[test]
-    fn only_away_from_the_mac_and_at_pc1_goes_to_pc1() {
-        assert!(tells_pc1(false, true));
-        assert!(!tells_pc1(true, true), "in front of the Mac, the Mac rings");
-        assert!(!tells_pc1(false, false), "nobody at pc1");
-        assert!(!tells_pc1(true, false));
+    fn the_note_goes_to_pc1_when_pc1_was_touched_last() {
+        // Alexis types on pc1, the Mac open beside it: pc1 rings.
+        assert!(goes_to_pc1(idle(180), idle(2)));
+        // He types on the Mac: the Mac keeps it.
+        assert!(!goes_to_pc1(idle(2), idle(180)));
+        // Away from the Mac (locked, lid shut, 10 min untouched), at pc1.
+        assert!(goes_to_pc1(AWAY, idle(500)));
+        assert!(goes_to_pc1(idle(700), idle(500)));
+        // Nobody at pc1.
+        assert!(!goes_to_pc1(AWAY, AWAY));
+        assert!(!goes_to_pc1(
+            idle(700),
+            Seen::from_message(false, Some(700))
+        ));
+        // An older pc1 without its idle: only with the Mac away, as before.
+        assert!(goes_to_pc1(AWAY, PRESENT));
+        assert!(!goes_to_pc1(idle(300), PRESENT));
+    }
+
+    #[test]
+    fn pc1_s_report_ages_from_its_arrival() {
+        let mut pc1 = Pc1::default();
+        let t = Instant::now();
+        let (out, _rx) = outbox();
+        pc1.open(1, out);
+        pc1.report(1, idle(10), t);
+        let later = t + Duration::from_secs(50);
+        assert_eq!(pc1.seen(later), Some(idle(60)));
+        // The Mac touched 30 s ago beats pc1's report aged to 60 s.
+        assert!(pc1.outbox(idle(30), later).is_none());
+        assert!(pc1.outbox(idle(90), later).is_some());
     }
 
     #[test]
@@ -256,20 +304,20 @@ mod tests {
         let (out, _rx) = outbox();
         assert!(!pc1.is_present(t));
         // A report before the link opened is no one's.
-        assert!(!pc1.report(1, true, t));
+        assert!(!pc1.report(1, PRESENT, t));
         pc1.open(1, out);
         assert!(!pc1.is_present(t));
-        assert!(pc1.report(1, true, t));
+        assert!(pc1.report(1, PRESENT, t));
         assert!(pc1.is_present(t + Duration::from_secs(149)));
-        assert!(pc1.outbox(t).is_some());
+        assert!(pc1.outbox(AWAY, t).is_some());
         assert!(!pc1.is_present(t + PRESENCE_TTL));
-        assert!(pc1.outbox(t + PRESENCE_TTL).is_none());
+        assert!(pc1.outbox(AWAY, t + PRESENCE_TTL).is_none());
         // pc1's beat keeps it.
-        assert!(!pc1.report(1, true, t + Duration::from_secs(60)));
+        assert!(!pc1.report(1, PRESENT, t + Duration::from_secs(60)));
         assert!(pc1.is_present(t + Duration::from_secs(200)));
         // Nobody at pc1 any more.
-        assert!(pc1.report(1, false, t + Duration::from_secs(61)));
-        assert!(pc1.outbox(t + Duration::from_secs(61)).is_none());
+        assert!(pc1.report(1, AWAY, t + Duration::from_secs(61)));
+        assert!(pc1.outbox(AWAY, t + Duration::from_secs(61)).is_none());
     }
 
     #[test]
@@ -278,16 +326,16 @@ mod tests {
         let t = Instant::now();
         let (old, _old_rx) = outbox();
         pc1.open(1, old);
-        pc1.report(1, true, t);
+        pc1.report(1, PRESENT, t);
         assert!(pc1.close(1, t));
         assert!(!pc1.is_present(t));
         // A newer link opened before the old one's end was seen.
         let (new, _new_rx) = outbox();
         pc1.open(2, new);
         assert!(!pc1.is_present(t), "the new link reports afresh");
-        pc1.report(2, true, t);
+        pc1.report(2, PRESENT, t);
         // The old link's late report and close change nothing.
-        assert!(!pc1.report(1, false, t));
+        assert!(!pc1.report(1, AWAY, t));
         assert!(!pc1.close(1, t));
         assert!(pc1.is_present(t));
     }

@@ -11,7 +11,7 @@ Les deux Arkadia se joignent par un seul WebSocket, ouvert par le Mac vers pc1. 
 
 ## Mac vers pc1
 
-Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, `EVENTS`, `chat_command`, `may_act`) : `state` (cliché de pc1), `invoke` / `reply`, `listen` / `unlisten` / `event`, `action` (`newTab`, `closeTab`…). Ses `set_shown_panes` portent sur la vue `peer`, à part de la vue `client`. La présence aussi : `presence` (à chaque changement, toutes les 60 s et à chaque ouverture, `mac_presence.rs`) et l'écoute de `mac-notification` du lien comptent à côté de celles du client léger, `mac.rs` gardant un état par socket.
+Tout ce que fait le client léger, avec les mêmes règles (`client::COMMANDS`, `EVENTS`, `chat_command`, `may_act`) : `state` (cliché de pc1), `invoke` / `reply`, `listen` / `unlisten` / `event`, `action` (`newTab`, `closeTab`…). Ses `set_shown_panes` portent sur la vue `peer`, à part de la vue `client`. La présence aussi : `presence` (à chaque changement, toutes les 60 s et à chaque ouverture, `mac_presence.rs`), avec en plus du client léger `"idle":N`, secondes entières depuis la dernière entrée du Mac (clavier, souris, trackpad), renvoyée dès une reprise après une pause (`touch::worth_telling`), absente d'un ancien Mac (qui prend alors les notifications de pc1 dès qu'il est présent, comme avant), et l'écoute de `mac-notification` du lien comptent à côté de celles du client léger, `mac.rs` gardant un état par socket.
 
 Chrome de Claude du Mac (lot 9) : plus rien ne passe par le lien depuis le 16/12/2026. Une session de pc1 prend toujours le Chrome de pc1, une session du Mac celui du Mac, que le Mac apparie lui-même (`docs/portage-mac.md`, « Lot 9 »). Les événements `chrome-mac-setup-link` et `chrome-pairing-link`, la commande `chrome_mac_report` et la veille `peer_chrome.rs` n'existent plus, et la présence du Mac ne compte plus pour Chrome.
 
@@ -29,7 +29,7 @@ Messages propres au lien, refusés à toute autre socket (`may_send`) :
 | `{"t":"peerReply","id":N,"result":…}` ou `{"t":"peerReply","id":N,"error":"…"}` | Réponse à un appel de pc1. |
 | `{"t":"peerEvent","name":"…","payload":<json>}` | Événement du Mac que pc1 écoute. Écrit exactement dans cet ordre de clés : pc1 lit une trame sans l'analyser (`split_event`). |
 | `{"t":"peerNotified","id":N}` | La popup du Mac a pris la notification `mac-notification` d'`id` N. pc1 ne se tait que sur ce mot (`mac::tell`). |
-| `{"t":"peerNotify","note":{"id":N,"paneId":"…","kind":"done"\|"question","selfWoken":b,"round":b,"project":"…","tab":"…"}}` | Fin ou question d'un volet du Mac, Mac absent et Alexis à pc1 (`pc1::tell`). pc1 la montre comme la sienne, logo du Mac (`popup::show_remote_signal` : `paneId` en UUID, `kind` vérifié, libellés nettoyés). |
+| `{"t":"peerNotify","note":{"id":N,"paneId":"…","kind":"done"\|"question","selfWoken":b,"round":b,"project":"…","tab":"…"}}` | Fin ou question d'un volet du Mac, quand pc1 l'emporte (`touch::who_rings` : Alexis à pc1, et absent du Mac ou pc1 touché en dernier ; `pc1::tell`). pc1 la montre comme la sienne, logo du Mac (`popup::show_remote_signal` : `paneId` en UUID, `kind` vérifié, libellés nettoyés). |
 
 ## pc1 vers Mac
 
@@ -38,7 +38,7 @@ Messages propres au lien, refusés à toute autre socket (`may_send`) :
 | `{"t":"peerListen","event":"…"}` / `peerUnlisten` | Événements que pc1 écoute (`peer_link::EVENTS`). Envoyés par pc1 à chaque ouverture du lien. |
 | `{"t":"peerInvoke","id":N,"cmd":"…","args":{…}}` | Commande sur un volet du Mac, liste `peer_link::COMMANDS`. |
 | `{"t":"peerAction","id":N,"action":{"kind":"closeTab","tabId":"…"}}` | Action de la fenêtre du Mac (`closeTab` d'un onglet du Mac, `newTab` dans un projet du Mac), liste `peer_link::ACTIONS`. |
-| `{"t":"pc1Presence","present":b}` | Alexis est-il à pc1 (`pc1_presence.rs` : session ouverte, clavier ou souris depuis moins de 10 min, rejeux du Chrome filmé exclus). À l'ouverture du lien, à chaque changement et toutes les 60 s ; le Mac l'oublie après 150 s ou à la fermeture du lien (`remote/pc1.rs`). |
+| `{"t":"pc1Presence","present":b,"idle":N}` | Alexis est-il à pc1 (`pc1_presence.rs` : session ouverte, clavier ou souris depuis moins de 10 min, rejeux du Chrome filmé exclus). `idle` (ajouté le 17/12, absent d'un ancien pc1 ou derrière un rejeu) : secondes entières depuis la dernière entrée de pc1, jamais une heure (les horloges diffèrent), que le Mac vieillit depuis l'arrivée. À l'ouverture du lien, à chaque changement, à chaque reprise après une pause et toutes les 60 s ; le Mac l'oublie après 150 s ou à la fermeture du lien (`remote/pc1.rs`). |
 | `{"t":"notified","id":N}` | La popup de pc1 a pris le `peerNotify` d'`id` N, Alexis encore à pc1 (`pc1_took`). Le Mac ne se tait que sur ce mot, attendu 3 s (`mac::ACK_WAIT`) ; sans lui il sonne, et l'iPhone suit sa règle. |
 
 Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réception (même code) :

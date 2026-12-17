@@ -650,7 +650,8 @@ fn show_signal(
         crate::terminal::session_title(sessions.inner(), &pane_id).unwrap_or_default()
     });
 
-    // In front of the Mac, it is told and the iPhone stays quiet; the PC
+    // In front of the Mac, and touched last when Alexis is at pc1 too
+    // (`remote::touch::who_rings`), it is told and the iPhone stays quiet; the PC
     // falls silent only once the unified Mac says it took it, up to
     // `mac::ACK_WAIT` later (`remote::mac::tell`). Otherwise the iPhone rings
     // whatever the PC shows: away from home for every pane, else for the
@@ -665,8 +666,9 @@ fn show_signal(
         project: &project_name,
         tab: &tab_title,
     };
-    // The same both ways (Alexis, 17/12/2026): on the Mac, away from it and
-    // at pc1, a Mac session's goes to pc1 (`remote::pc1::tell`).
+    // The same both ways (Alexis, 17/12/2026): on the Mac, at pc1 and away
+    // from the Mac or touching pc1 last, a Mac session's goes to pc1
+    // (`remote::pc1::tell`).
     let phone_rings =
         || crate::remote::phone::FOLLOW.should_notify(&pane_id, crate::remote::presence::current());
     let verdict = match crate::remote::peer_link::Side::here() {

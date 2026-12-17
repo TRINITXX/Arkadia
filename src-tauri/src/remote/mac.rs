@@ -14,13 +14,21 @@
 //! within `ACK_WAIT` (a link half dead keeps counting present until
 //! `PRESENCE_TTL`), the PC rings and today's rule asks the iPhone, as if the
 //! Mac were away (`decide`). Both apps may be open at once: each socket
-//! keeps its own report, and any one present is enough to tell the Mac.
+//! keeps its own report, and any one that takes it is enough to tell the
+//! Mac (`MacPresence::takes`).
 //!
 //! The shell repeats its state every 60 s: without news for `PRESENCE_TTL`,
 //! or once the client socket closes, the Mac counts as gone. So does a page
 //! that does not hear `NOTIFICATION_EVENT` (still loading, opened elsewhere,
 //! its view torn down): presence comes from the shell, the listen from the
 //! view. A lost Mac must never silence the iPhone.
+//!
+//! Since 17/12, the unified Mac also says since when its keyboard, mouse or
+//! trackpad is idle (`idle`): with Alexis at both machines, the one touched
+//! last rings (`touch::who_rings`, pc1's own idle from `pc1_presence`), so
+//! the Mac open beside pc1 no longer takes pc1's notifications while he
+//! types on pc1. The thin client, which does not say it, takes them as
+//! before.
 
 use std::collections::HashMap;
 use std::sync::{mpsc, LazyLock};
@@ -30,6 +38,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use super::touch::{self, Rings, Seen};
 use crate::popup::log_line;
 
 /// How long a presence report holds: two and a half of the shell's beats.
@@ -55,7 +64,7 @@ pub struct MacPresence {
 #[derive(Default)]
 struct Socket {
     /// The last report, and when it came.
-    report: Option<(bool, Instant)>,
+    report: Option<(Seen, Instant)>,
     /// Its page hears `NOTIFICATION_EVENT`.
     listening: bool,
     /// The unified app's peer link, which says it took each notification.
@@ -79,20 +88,28 @@ impl Present {
 }
 
 impl Socket {
+    /// Its fresh report, aged to `now`, when its page hears the
+    /// notification.
+    fn seen(&self, now: Instant) -> Option<Seen> {
+        if !self.listening {
+            return None;
+        }
+        let (seen, at) = self.report?;
+        let elapsed = now.duration_since(at);
+        (elapsed < PRESENCE_TTL).then(|| seen.aged(elapsed))
+    }
+
     fn is_present(&self, now: Instant) -> bool {
-        self.listening
-            && self
-                .report
-                .is_some_and(|(present, at)| present && now.duration_since(at) < PRESENCE_TTL)
+        self.seen(now).is_some_and(|seen| seen.present)
     }
 }
 
 impl MacPresence {
     /// The page of `client` says whether Alexis is in front of the Mac.
     /// Whether that changes the verdict (for the log).
-    pub fn report(&mut self, client: u64, present: bool, now: Instant) -> bool {
+    pub fn report(&mut self, client: u64, seen: Seen, now: Instant) -> bool {
         let before = self.is_present(now);
-        self.sockets.entry(client).or_default().report = Some((present, now));
+        self.sockets.entry(client).or_default().report = Some((seen, now));
         before != self.is_present(now)
     }
 
@@ -129,8 +146,32 @@ impl MacPresence {
 
     /// `is_present`, told apart by the kind of socket.
     pub fn present(&self, now: Instant) -> Present {
+        self.sockets_where(|s| s.is_present(now))
+    }
+
+    /// The sockets a pc1 session's finish or question rings on, pc1 being
+    /// `pc1` (`touch::who_rings`): present, and touched last when Alexis is
+    /// at pc1 too.
+    /// The thin client says no idle and would take it anyway: while the
+    /// unified app reports, both being the same Mac, the thin page follows
+    /// its verdict, or the unified app would hear the event and ring beside
+    /// pc1 (its popup shows any `NOTIFICATION_EVENT`).
+    pub fn takes(&self, pc1: Seen, now: Instant) -> Present {
+        let mut takes =
+            self.sockets_where(|s| touch::who_rings(pc1, s.seen(now), true) == Rings::There);
+        let unified_reports = self
+            .sockets
+            .values()
+            .any(|s| s.peer && s.seen(now).is_some_and(|seen| seen.present));
+        if unified_reports && !takes.peer {
+            takes.thin = false;
+        }
+        takes
+    }
+
+    fn sockets_where(&self, keep: impl Fn(&Socket) -> bool) -> Present {
         let mut present = Present::default();
-        for socket in self.sockets.values().filter(|s| s.is_present(now)) {
+        for socket in self.sockets.values().filter(|s| keep(s)) {
             if socket.peer {
                 present.peer = true;
             } else {
@@ -173,9 +214,9 @@ fn update(client: u64, peer: bool, change: impl FnOnce(&mut MacPresence, Instant
 
 /// A presence report from the page of socket `client` (`peer`: the peer
 /// link).
-pub fn report(client: u64, peer: bool, present: bool) {
+pub fn report(client: u64, peer: bool, seen: Seen) {
     update(client, peer, |mac, now| {
-        mac.report(client, present, now);
+        mac.report(client, seen, now);
     });
 }
 
@@ -324,17 +365,19 @@ pub fn taken(id: u64) {
     }
 }
 
-/// Tells the Mac of Claude's finish or question, when Alexis is in front of
-/// it, and decides where else it rings (`decide`). Blocks up to `ACK_WAIT`
-/// while the peer link is present: on the signal's own thread
-/// (`popup::show_signal`). No Mac present: nothing sent, no wait, today's
-/// rule.
+/// Tells the Mac of Claude's finish or question, when it rings there
+/// (`MacPresence::takes`: Alexis in front of it, and away from pc1 or
+/// touching the Mac last), and decides where else it rings (`decide`).
+/// Blocks up to `ACK_WAIT` while the peer link takes it: on the signal's
+/// own thread (`popup::show_signal`). Otherwise nothing sent, no wait,
+/// today's rule.
 pub fn tell(
     app: &AppHandle,
     note: &MacNotification<'_>,
     phone_rings: impl FnOnce() -> bool,
 ) -> Verdict {
-    let present = MAC.lock().present(Instant::now());
+    let pc1 = super::pc1_presence::now();
+    let present = MAC.lock().takes(pc1, Instant::now());
     let taken = present.any() && emit(app, note, present.peer);
     decide(present, taken, phone_rings)
 }
@@ -374,6 +417,21 @@ mod tests {
     use super::*;
     use crate::remote::phone::PhoneFollow;
     use crate::remote::presence::Mode;
+
+    /// A report as the thin client (or an older Mac) says it: no idle.
+    const ON: Seen = Seen {
+        present: true,
+        idle: None,
+    };
+    const OFF: Seen = Seen {
+        present: false,
+        idle: None,
+    };
+
+    /// Touched `secs` ago, present.
+    fn idle(secs: u64) -> Seen {
+        Seen::from_message(true, Some(secs))
+    }
 
     fn route_for(mac_present: bool, mode: Mode) -> Ring {
         let follow = PhoneFollow::default();
@@ -419,11 +477,11 @@ mod tests {
         let t = Instant::now();
         assert!(!mac.is_present(t));
         assert!(!mac.listening(1, true, t));
-        assert!(mac.report(1, true, t));
+        assert!(mac.report(1, ON, t));
         assert!(mac.is_present(t + Duration::from_secs(149)));
         assert!(!mac.is_present(t + PRESENCE_TTL));
         // The shell's beat keeps it.
-        assert!(!mac.report(1, true, t + Duration::from_secs(60)));
+        assert!(!mac.report(1, ON, t + Duration::from_secs(60)));
         assert!(mac.is_present(t + Duration::from_secs(200)));
     }
 
@@ -432,8 +490,8 @@ mod tests {
         let mut mac = MacPresence::default();
         let t = Instant::now();
         mac.listening(1, true, t);
-        mac.report(1, true, t);
-        assert!(mac.report(1, false, t + Duration::from_secs(1)));
+        mac.report(1, ON, t);
+        assert!(mac.report(1, OFF, t + Duration::from_secs(1)));
         assert!(!mac.is_present(t + Duration::from_secs(1)));
     }
 
@@ -442,12 +500,12 @@ mod tests {
         let mut mac = MacPresence::default();
         let t = Instant::now();
         mac.listening(1, true, t);
-        mac.report(1, true, t);
+        mac.report(1, ON, t);
         assert!(mac.left(1, t));
         assert!(!mac.is_present(t));
         // A newer page listened and reported before the old socket closed.
         mac.listening(2, true, t);
-        mac.report(2, true, t);
+        mac.report(2, ON, t);
         assert!(!mac.left(1, t));
         assert!(mac.is_present(t));
     }
@@ -457,7 +515,7 @@ mod tests {
         let mut mac = MacPresence::default();
         let t = Instant::now();
         // The shell says present before the view listens (first load).
-        assert!(!mac.report(1, true, t));
+        assert!(!mac.report(1, ON, t));
         assert!(!mac.is_present(t));
         assert_eq!(route(mac.is_present(t), || true), Ring::Phone);
         // The view mounts.
@@ -479,9 +537,9 @@ mod tests {
         mac.link(link);
         mac.listening(thin, true, t);
         mac.listening(link, true, t);
-        assert!(mac.report(thin, true, t));
+        assert!(mac.report(thin, ON, t));
         // The link saying away leaves the thin client's present.
-        assert!(!mac.report(link, false, t));
+        assert!(!mac.report(link, OFF, t));
         assert!(mac.is_present(t));
         assert_eq!(
             mac.present(t),
@@ -490,7 +548,7 @@ mod tests {
                 peer: false
             }
         );
-        assert!(!mac.report(link, true, t + Duration::from_secs(100)));
+        assert!(!mac.report(link, ON, t + Duration::from_secs(100)));
         assert_eq!(
             mac.present(t + Duration::from_secs(100)),
             Present {
@@ -518,7 +576,7 @@ mod tests {
         let mut mac = MacPresence::default();
         let t = Instant::now();
         mac.listening(1, true, t);
-        mac.report(2, true, t);
+        mac.report(2, ON, t);
         assert!(!mac.is_present(t));
         // An old socket's unlisten leaves the newer page's listen alone.
         mac.listening(2, true, t);
@@ -618,6 +676,70 @@ mod tests {
             assert_eq!(verdict.ring, route_for(false, mode));
             assert!(!verdict.silent);
         }
+    }
+
+    #[test]
+    fn the_mac_takes_pc1_s_notes_only_when_touched_last() {
+        let mut mac = MacPresence::default();
+        let t = Instant::now();
+        let link = 2;
+        mac.link(link);
+        mac.listening(link, true, t);
+        mac.report(link, idle(180), t);
+        // The Mac open beside pc1, Alexis typing on pc1: pc1 keeps it.
+        assert_eq!(mac.takes(idle(2), t), Present::default());
+        // Still present for pc1's Chrome mirror.
+        assert!(mac.is_present(t));
+        // He typed on the Mac since (the Mac told it at once).
+        mac.report(link, idle(1), t + Duration::from_secs(5));
+        let later = t + Duration::from_secs(5);
+        assert_eq!(mac.takes(idle(7), later), PEER);
+        // Nobody at pc1 (locked, or 10 min untouched): the Mac takes it.
+        assert_eq!(mac.takes(OFF, later), PEER);
+        // The Mac untouched for 10 min (its report aged): pc1 keeps it.
+        mac.report(link, idle(599), later);
+        assert_eq!(
+            mac.takes(OFF, later + Duration::from_secs(1)),
+            Present::default()
+        );
+    }
+
+    #[test]
+    fn beside_the_unified_app_the_thin_client_follows_its_verdict() {
+        let mut mac = MacPresence::default();
+        let t = Instant::now();
+        let (thin, link) = (1, 2);
+        mac.link(link);
+        for socket in [thin, link] {
+            mac.listening(socket, true, t);
+        }
+        mac.report(thin, ON, t);
+        mac.report(link, idle(180), t);
+        // Alexis types on pc1: neither page hears it, pc1 rings alone.
+        assert_eq!(mac.takes(idle(2), t), Present::default());
+        // He touches the Mac: both take it.
+        mac.report(link, idle(0), t);
+        assert_eq!(
+            mac.takes(idle(2), t),
+            Present {
+                thin: true,
+                peer: true
+            }
+        );
+        // The unified app away (window closed): the thin page as before.
+        mac.report(link, OFF, t);
+        assert_eq!(mac.takes(idle(2), t), THIN);
+    }
+
+    #[test]
+    fn the_thin_client_takes_them_as_before() {
+        let mut mac = MacPresence::default();
+        let t = Instant::now();
+        mac.listening(1, true, t);
+        mac.report(1, ON, t);
+        // No idle said: present is enough, Alexis at pc1 or not.
+        assert_eq!(mac.takes(idle(0), t), THIN);
+        assert_eq!(mac.takes(OFF, t), THIN);
     }
 
     #[test]

@@ -363,10 +363,18 @@ fn recent_local_input(now: u64, input_at: u64, injected: (u64, u64)) -> bool {
 /// `recent_local_input` over `quiet` ms.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn local_input_within(now: u64, input_at: u64, injected: (u64, u64), quiet: u64) -> bool {
+    local_idle(now, input_at, injected).is_some_and(|idle| idle < quiet)
+}
+
+/// How long ago someone used pc1, in ms (`recent_local_input`'s terms):
+/// None when its last input is the echo of our injection, the real one
+/// before it unknown.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn local_idle(now: u64, input_at: u64, injected: (u64, u64)) -> Option<u64> {
     let (began, last) = injected;
     let echo =
         began != 0 && input_at + TICK_SLACK_MS >= began && input_at <= last.max(began) + ECHO_MS;
-    now.saturating_sub(input_at) < quiet && !echo
+    (!echo).then(|| now.saturating_sub(input_at))
 }
 
 /// Whether a pause kept for a pane (taken on its window `paused_on`) still
@@ -838,18 +846,18 @@ pub async fn chrome_mirror_input(
     }
 }
 
-/// Whether someone is at pc1 (`remote::pc1_presence`): its session
-/// unlocked, its keyboard or mouse used within `within`, our replays of the
-/// Mac's input aside. The Mac's side is `remote::mac_presence`.
-pub fn someone_at_pc1(within: std::time::Duration) -> bool {
+/// How long since someone used pc1's keyboard or mouse
+/// (`remote::pc1_presence`), our replays of the Mac's input aside. None:
+/// its session locked, its input unread, or its last input such a replay.
+/// The Mac's side is `remote::mac_presence`.
+pub fn pc1_idle() -> Option<std::time::Duration> {
     #[cfg(windows)]
     {
-        engine::someone_at_pc1(within)
+        engine::pc1_idle()
     }
     #[cfg(not(windows))]
     {
-        let _ = within;
-        false
+        None
     }
 }
 
@@ -874,12 +882,12 @@ async fn blocking(
 #[cfg(windows)]
 mod engine {
     use super::{
-        belongs_to_filmed, copy_for_mac, copy_gate, fingerprint, input_gate, local_input_within,
-        log, may_copy, modifier_keys, on_caption_buttons, opening, ours, pause_holds,
-        picture_point, placement, play_gate, recent_local_input, sent_size, short, start_paused,
-        text_strokes, to_absolute, virtual_key, wheel_units, Button, ClipboardChange, HookSlot,
-        Margins, MirrorClipboard, MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press,
-        Rect, Stroke, Under, COPY_MAX_BYTES, COVER_CHECK_MS, FRAME_MS, IDLE_STOP_MS, INPUT_MARK,
+        belongs_to_filmed, copy_for_mac, copy_gate, fingerprint, input_gate, local_idle, log,
+        may_copy, modifier_keys, on_caption_buttons, opening, ours, pause_holds, picture_point,
+        placement, play_gate, recent_local_input, sent_size, short, start_paused, text_strokes,
+        to_absolute, virtual_key, wheel_units, Button, ClipboardChange, HookSlot, Margins,
+        MirrorClipboard, MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press, Rect,
+        Stroke, Under, COPY_MAX_BYTES, COVER_CHECK_MS, FRAME_MS, IDLE_STOP_MS, INPUT_MARK,
         JPEG_QUALITY, VK_RETURN, VK_SHIFT,
     };
     use crate::chrome_view;
@@ -1039,10 +1047,10 @@ mod engine {
         recent_local_input(now_ms(), input_at, injected)
     }
 
-    /// `super::someone_at_pc1`. Unread input: nobody, the Mac rings its own.
-    pub(super) fn someone_at_pc1(within: std::time::Duration) -> bool {
+    /// `super::pc1_idle`. Unread input: nobody, the Mac rings its own.
+    pub(super) fn pc1_idle() -> Option<std::time::Duration> {
         if locked() {
-            return false;
+            return None;
         }
         let mut info = LASTINPUTINFO {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -1050,14 +1058,13 @@ mod engine {
         };
         // SAFETY: a plain read, `info` sized for the call.
         if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
-            return false;
+            return None;
         }
         let injected = (
             INJECTION_BEGAN.load(Ordering::SeqCst),
             LAST_INJECTED.load(Ordering::SeqCst),
         );
-        let quiet = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
-        local_input_within(now_ms(), tick_ms(info.dwTime), injected, quiet)
+        local_idle(now_ms(), tick_ms(info.dwTime), injected).map(std::time::Duration::from_millis)
     }
 
     fn emit_state(app: &AppHandle, pane_id: &str, state: &str) {
@@ -2806,7 +2813,7 @@ mod tests {
     }
 
     #[test]
-    fn someone_at_pc1_counts_over_the_window_asked_our_replays_aside() {
+    fn pc1_idle_counts_from_the_last_input_our_replays_aside() {
         let now = 10_000_000;
         let ten_minutes = 600_000;
         // Alexis typed 9 minutes ago: at pc1; 10 minutes: gone.
@@ -2816,6 +2823,9 @@ mod tests {
         let replay = (now - 60_000, now - 60_000);
         assert!(!local_input_within(now, now - 60_000, replay, ten_minutes));
         assert!(local_input_within(now, now - 30_000, replay, ten_minutes));
+        // The idle itself: unknown behind a replay.
+        assert_eq!(local_idle(now, now - 540_000, (0, 0)), Some(540_000));
+        assert_eq!(local_idle(now, now - 60_000, replay), None);
     }
 
     #[test]

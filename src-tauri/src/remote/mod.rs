@@ -20,6 +20,7 @@ pub(crate) mod peer_link;
 pub(crate) mod phone;
 pub(crate) mod presence;
 mod server;
+pub(crate) mod touch;
 mod upload;
 
 use std::collections::HashMap;

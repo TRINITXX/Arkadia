@@ -26,6 +26,7 @@ use super::pc1_presence;
 use super::peer::is_tailscale_daemon;
 use super::peer_link;
 use super::phone::{save_push_token, FOLLOW};
+use super::touch::Seen;
 use super::upload;
 use super::{RemoteHub, PORT};
 use crate::conversation::{
@@ -595,9 +596,13 @@ enum ClientMsg {
         event: String,
     },
     /// Client devices only: whether Alexis is in front of the Mac, from its
-    /// shell, on every change and every 60 s (`mac`).
+    /// shell, on every change and every 60 s (`mac`). `idle`: whole seconds
+    /// since the Mac's last input, from the unified app only
+    /// (`touch::who_rings`).
     Presence {
         present: bool,
+        #[serde(default)]
+        idle: Option<u64>,
     },
     /// Peer links only: the Mac's own snapshot (`RemoteSnapshot`).
     #[serde(rename = "peerState")]
@@ -700,7 +705,7 @@ fn text(json: String) -> Message {
 
 /// The next change of whether Alexis is at pc1, for a peer link; never for
 /// another socket (`None`).
-async fn pc1_presence_changed(presence: &mut Option<watch::Receiver<bool>>) -> Option<bool> {
+async fn pc1_presence_changed(presence: &mut Option<watch::Receiver<Seen>>) -> Option<Seen> {
     match presence {
         Some(rx) => {
             rx.changed().await.ok()?;
@@ -990,12 +995,12 @@ async fn session(
                         })
                         .await;
                     }
-                    ClientMsg::Presence { present } => {
+                    ClientMsg::Presence { present, idle } => {
                         // A replaced session's page no longer speaks for the Mac.
                         // The thin client page and the peer link each keep
                         // their own report (`mac`).
                         if relay.as_ref().is_some_and(Relay::is_current) {
-                            mac::report(client, peer, present);
+                            mac::report(client, peer, Seen::from_message(present, idle));
                         }
                     }
                     ClientMsg::Listen { event } => {
@@ -1090,7 +1095,7 @@ async fn session(
                 }
             }
             _ = pc1_beat.tick(), if peer => {
-                if out.send(text(pc1_presence::message(pc1_presence::present_now()))).await.is_err() {
+                if out.send(text(pc1_presence::message(pc1_presence::now()))).await.is_err() {
                     break;
                 }
             }
