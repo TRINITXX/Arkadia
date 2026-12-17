@@ -25,6 +25,9 @@ const IDLE_STOP_MS: u64 = 30_000;
 /// At most 15 pictures a second.
 #[cfg_attr(not(windows), allow(dead_code))]
 const FRAME_MS: u64 = 1000 / 15;
+/// How often the filming checks that no window covers the filmed one.
+#[cfg_attr(not(windows), allow(dead_code))]
+const COVER_CHECK_MS: u64 = 500;
 /// Our `SendInput`'s mark (`dwExtraInfo`): the hooks tell it from input
 /// of someone at pc1 ("ARKM").
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -269,6 +272,39 @@ fn on_caption_buttons(shot: Rect, dpi: u32, x: i32, y: i32) -> bool {
     use crate::chrome_view::{CAPTION_BUTTONS_DIP, CAPTION_HEIGHT_DIP};
     x >= shot.right() - scale(CAPTION_BUTTONS_DIP, dpi)
         && y < shot.y + scale(CAPTION_HEIGHT_DIP, dpi)
+}
+
+/// What the window at a screen point is, next to the filmed window (read
+/// by the engine's `under`): its root (`GA_ROOT`) and that root's styles.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Under {
+    /// The root is the filmed window.
+    filmed: bool,
+    /// The point's root owner (`GA_ROOTOWNER`) is the filmed window: a
+    /// popup of its own (a menu, a list, the passwords' list).
+    owned_by_filmed: bool,
+    /// The root belongs to the filmed window's process.
+    same_process: bool,
+    /// The root has a caption (`WS_CAPTION`): a browser window.
+    caption: bool,
+    /// The root is a popup (`WS_POPUP`).
+    popup: bool,
+    /// The root has an owner, another window than the filmed one.
+    owned: bool,
+}
+
+/// Whether the window at a point is the filmed window's: the window, a
+/// popup it owns, or an unowned popup of its process (no caption), which
+/// may be one of its own. Every Chrome profile runs in one browser process:
+/// the process alone let in Alexis's own Chrome (another profile, captioned)
+/// and the bubbles its windows own (measured 17/12).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn belongs_to_filmed(under: Under) -> bool {
+    if under.filmed || under.owned_by_filmed {
+        return true;
+    }
+    under.same_process && under.popup && !under.caption && !under.owned
 }
 
 /// Whether input `pane` may reach the mirror (`mirror`: its pane and
@@ -705,11 +741,12 @@ async fn blocking(
 #[cfg(windows)]
 mod engine {
     use super::{
-        fingerprint, input_gate, log, modifier_keys, on_caption_buttons, opening, ours,
-        pause_holds, picture_point, placement, play_gate, recent_local_input, sent_size, short,
-        start_paused, text_strokes, to_absolute, virtual_key, wheel_units, Button, HookSlot,
-        Margins, MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press, Rect, Stroke,
-        FRAME_MS, IDLE_STOP_MS, INPUT_MARK, JPEG_QUALITY, VK_RETURN, VK_SHIFT,
+        belongs_to_filmed, fingerprint, input_gate, log, modifier_keys, on_caption_buttons,
+        opening, ours, pause_holds, picture_point, placement, play_gate, recent_local_input,
+        sent_size, short, start_paused, text_strokes, to_absolute, virtual_key, wheel_units,
+        Button, HookSlot, Margins, MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press,
+        Rect, Stroke, Under, COVER_CHECK_MS, FRAME_MS, IDLE_STOP_MS, INPUT_MARK, JPEG_QUALITY,
+        VK_RETURN, VK_SHIFT,
     };
     use crate::chrome_view;
     use base64::Engine as _;
@@ -717,7 +754,10 @@ mod engine {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{mpsc, Arc, OnceLock};
     use tauri::{AppHandle, Emitter};
-    use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{
+        CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    };
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
@@ -728,7 +768,10 @@ mod engine {
         DESKTOP_READOBJECTS, UOI_NAME,
     };
     use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::System::Threading::{
+        AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetLastInputInfo, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
@@ -739,14 +782,15 @@ mod engine {
         MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, PeekMessageW,
-        PostMessageW, PostThreadMessageW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
-        ShowWindow, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, KBDLLHOOKSTRUCT,
-        LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SC_RESTORE,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL,
-        WH_MOUSE_LL, WM_QUIT, WM_SYSCOMMAND,
+        CallNextHookEx, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
+        GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+        IsWindow, IsZoomed, PeekMessageW, PostMessageW, PostThreadMessageW, SetForegroundWindow,
+        SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT,
+        GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SC_RESTORE, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL,
+        WH_MOUSE_LL, WM_QUIT, WM_SYSCOMMAND, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP,
     };
 
     /// The mirror, filmed or paused. One at a time.
@@ -767,6 +811,9 @@ mod engine {
         held_buttons: u8,
         held_keys: Vec<(u16, bool)>,
         wheel_rest: (f64, f64),
+        /// The last click or wheel was refused (`may_land`): a burst of
+        /// refusals is logged once.
+        refused: bool,
     }
 
     static MIRROR: Mutex<Option<Mirror>> = Mutex::new(None);
@@ -1092,6 +1139,7 @@ mod engine {
             held_buttons: 0,
             held_keys: Vec::new(),
             wheel_rest: (0.0, 0.0),
+            refused: false,
         });
         let worker = app.clone();
         let pane = pane_id.to_string();
@@ -1333,6 +1381,9 @@ mod engine {
         let started = now_ms();
         let mut relaid = false;
         let mut last: Option<(u64, Rect)> = None;
+        // First checked after `reserve`'s async z-order change had time.
+        let mut checked = started;
+        let mut covered = false;
         while run.load(Ordering::SeqCst) {
             let tick = now_ms();
             // SAFETY: plain read.
@@ -1370,6 +1421,10 @@ mod engine {
                 }
             }
             if let Some(shot) = frame_bounds(raw).and_then(|r| r.intersect(&virtual_screen())) {
+                if tick.saturating_sub(checked) >= COVER_CHECK_MS {
+                    checked = tick;
+                    covered = heal_cover(&pane_id, raw, &run, shot, covered);
+                }
                 match grab(shot) {
                     Ok((pixels, print)) if last != Some((print, shot)) => {
                         last = Some((print, shot));
@@ -1387,6 +1442,134 @@ mod engine {
                 FRAME_MS.saturating_sub(spent).max(5),
             ));
         }
+    }
+
+    /// Whether a window covers the filmed one at the centre of `shot` (`was`:
+    /// covered at the last check). Covered, the filmed window is put above
+    /// every window again, without activating it: Alexis's own Chrome was
+    /// seen over it on 17/12, cause unknown (`reserve`'s change is async).
+    /// Logged once as it gets covered, with what covers it (process and
+    /// class, never a title: it may be private) and whether the filmed
+    /// window still was above every window, and once as it is free again.
+    fn heal_cover(pane_id: &str, raw: isize, run: &Arc<AtomicBool>, shot: Rect, was: bool) -> bool {
+        let centre = (shot.x + shot.width / 2, shot.y + shot.height / 2);
+        let Some((at, root)) = under(raw, centre.0, centre.1) else {
+            return was;
+        };
+        if belongs_to_filmed(at) {
+            if was {
+                log(&format!(
+                    "pane {}: the filmed window is on top again",
+                    short(pane_id)
+                ));
+            }
+            return false;
+        }
+        // Done holding the mirror, still this capture's: a `stop` or a
+        // `pause` meanwhile would queue its `unreserve` (no longer above
+        // every window) before this, and the window would stay on top.
+        let guard = MIRROR.lock();
+        let current = guard
+            .as_ref()
+            .and_then(|m| m.run.as_ref())
+            .is_some_and(|r| Arc::ptr_eq(r, run) && r.load(Ordering::SeqCst));
+        if !current {
+            return was;
+        }
+        // SAFETY: a plain read, then an async z-order change of a window
+        // that exists (never waits on Chrome, moves no other window).
+        let topmost = unsafe {
+            let topmost = GetWindowLongPtrW(hwnd(raw), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            let _ = SetWindowPos(
+                hwnd(raw),
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+            topmost
+        };
+        drop(guard);
+        if !was {
+            log(&format!(
+                "pane {}: the filmed window is covered by {} ({}), {}; put above every window again",
+                short(pane_id),
+                process_name(root),
+                class_name(root),
+                if topmost {
+                    "it still was topmost"
+                } else {
+                    "it was no longer topmost"
+                }
+            ));
+        }
+        true
+    }
+
+    /// The window at (`x`, `y`) next to the filmed window `raw`, and its
+    /// root (named in the log). None: no window there.
+    fn under(raw: isize, x: i32, y: i32) -> Option<(Under, HWND)> {
+        // SAFETY: plain reads.
+        unsafe {
+            let at = WindowFromPoint(POINT { x, y });
+            if at.0.is_null() {
+                return None;
+            }
+            let root = GetAncestor(at, GA_ROOT);
+            let owner = GetAncestor(at, GA_ROOTOWNER);
+            let style = GetWindowLongPtrW(root, GWL_STYLE) as u32;
+            let (mut theirs, mut chrome) = (0u32, 0u32);
+            GetWindowThreadProcessId(root, Some(&mut theirs));
+            GetWindowThreadProcessId(hwnd(raw), Some(&mut chrome));
+            let under = Under {
+                filmed: root == hwnd(raw),
+                owned_by_filmed: owner == hwnd(raw),
+                same_process: theirs != 0 && theirs == chrome,
+                caption: style & WS_CAPTION.0 == WS_CAPTION.0,
+                popup: style & WS_POPUP.0 != 0,
+                owned: !owner.0.is_null() && owner != root,
+            };
+            Some((under, root))
+        }
+    }
+
+    /// The file name of `window`'s program, for the log.
+    fn process_name(window: HWND) -> String {
+        let mut pid = 0u32;
+        // SAFETY: plain read.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        // SAFETY: the process handle is closed before returning.
+        let path = unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                .ok()
+                .and_then(|process| {
+                    let mut buf = [0u16; 512];
+                    let mut len = buf.len() as u32;
+                    let read = QueryFullProcessImageNameW(
+                        process,
+                        PROCESS_NAME_WIN32,
+                        PWSTR(buf.as_mut_ptr()),
+                        &mut len,
+                    )
+                    .is_ok();
+                    let _ = CloseHandle(process);
+                    read.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+                })
+        };
+        match path {
+            Some(path) => path.rsplit('\\').next().unwrap_or_default().to_string(),
+            None => format!("process {pid}"),
+        }
+    }
+
+    /// `window`'s class, for the log.
+    fn class_name(window: HWND) -> String {
+        let mut buf = [0u16; 256];
+        // SAFETY: the buffer outlives the call.
+        let n = unsafe { GetClassNameW(window, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 
     /// The screen's pixels in `shot` (RGBA) and their fingerprint.
@@ -1666,24 +1849,26 @@ mod engine {
         has()
     }
 
-    /// Whether a click at (`x`, `y`) lands on the filmed window or one of
-    /// its Chrome's (a menu, a list, the passwords' list), not another app.
-    fn lands_on(raw: isize, x: i32, y: i32) -> bool {
-        // SAFETY: plain reads.
-        unsafe {
-            let under = WindowFromPoint(POINT { x, y });
-            if under.0.is_null() {
-                return false;
-            }
-            let root = GetAncestor(under, GA_ROOT);
-            if root == hwnd(raw) || GetAncestor(under, GA_ROOTOWNER) == hwnd(raw) {
-                return true;
-            }
-            let (mut theirs, mut chrome) = (0u32, 0u32);
-            GetWindowThreadProcessId(root, Some(&mut theirs));
-            GetWindowThreadProcessId(hwnd(raw), Some(&mut chrome));
-            theirs != 0 && theirs == chrome
+    /// Whether a click or a wheel at (`x`, `y`) lands on the filmed window
+    /// or one of its Chrome's popups (a menu, a list, the passwords' list),
+    /// not another app nor another Chrome window (`belongs_to_filmed`). A
+    /// refused one is not played; a burst of refusals is logged once, with
+    /// what is there (process and class, never a title).
+    fn may_land(m: &mut Mirror, x: i32, y: i32) -> bool {
+        let at = under(m.hwnd, x, y);
+        let lands = at.is_some_and(|(at, _)| belongs_to_filmed(at));
+        if !lands && !m.refused {
+            let there = match at {
+                Some((_, root)) => format!("{} ({})", process_name(root), class_name(root)),
+                None => "no window".to_string(),
+            };
+            log(&format!(
+                "pane {}: click refused: another window covers the filmed one, {there}",
+                short(&m.pane_id)
+            ));
         }
+        m.refused = !lands;
+        lands
     }
 
     fn button_bit(button: Button) -> u8 {
@@ -1795,7 +1980,7 @@ mod engine {
         match action {
             Press::Move => vec![mouse_input(x, y, 0, MOUSE_EVENT_FLAGS(0))],
             Press::Down => {
-                if bit == 0 || on_caption_buttons(shot, m.dpi, x, y) || !lands_on(m.hwnd, x, y) {
+                if bit == 0 || on_caption_buttons(shot, m.dpi, x, y) || !may_land(m, x, y) {
                     return Vec::new();
                 }
                 m.held_buttons |= bit;
@@ -1824,7 +2009,7 @@ mod engine {
             return Vec::new();
         };
         let (x, y) = picture_point(shot, fx, fy);
-        if !lands_on(m.hwnd, x, y) {
+        if !may_land(m, x, y) {
             return Vec::new();
         }
         // The browser's down (dy > 0) is the wheel's backward turn.
@@ -2375,5 +2560,81 @@ mod tests {
         })
         .unwrap();
         assert!(json.starts_with(r#"{"paneId":"abc","#), "{json}");
+    }
+
+    /// A browser window of the filmed window's Chrome (style 16C80000).
+    fn browser_window() -> Under {
+        Under {
+            same_process: true,
+            caption: true,
+            ..Under::default()
+        }
+    }
+
+    #[test]
+    fn the_filmed_window_itself_takes_the_click() {
+        assert!(belongs_to_filmed(Under {
+            filmed: true,
+            ..browser_window()
+        }));
+    }
+
+    #[test]
+    fn a_popup_the_filmed_window_owns_takes_the_click() {
+        // A menu, a list, the passwords' list.
+        assert!(belongs_to_filmed(Under {
+            owned_by_filmed: true,
+            same_process: true,
+            popup: true,
+            owned: true,
+            ..Under::default()
+        }));
+    }
+
+    #[test]
+    fn an_unowned_popup_of_chrome_takes_the_click() {
+        assert!(belongs_to_filmed(Under {
+            same_process: true,
+            popup: true,
+            ..Under::default()
+        }));
+    }
+
+    #[test]
+    fn another_browser_window_of_the_same_chrome_is_refused() {
+        // Alexis's own Chrome (another profile), in the same process.
+        assert!(!belongs_to_filmed(browser_window()));
+    }
+
+    #[test]
+    fn a_bubble_another_browser_window_owns_is_refused() {
+        // Style 96000000: a popup without caption, owned by Alexis's own
+        // Chrome window.
+        assert!(!belongs_to_filmed(Under {
+            same_process: true,
+            popup: true,
+            owned: true,
+            ..Under::default()
+        }));
+    }
+
+    #[test]
+    fn a_captioned_popup_of_chrome_is_refused() {
+        assert!(!belongs_to_filmed(Under {
+            popup: true,
+            ..browser_window()
+        }));
+    }
+
+    #[test]
+    fn another_app_s_window_is_refused() {
+        assert!(!belongs_to_filmed(Under {
+            popup: true,
+            ..Under::default()
+        }));
+        assert!(!belongs_to_filmed(Under {
+            caption: true,
+            ..Under::default()
+        }));
     }
 }
