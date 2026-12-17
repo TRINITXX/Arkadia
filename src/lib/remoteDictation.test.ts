@@ -169,14 +169,28 @@ describe("typeIntoPane", () => {
 
 describe("dictationLabel", () => {
   it("says what the Mac's microphone does, in French", () => {
-    expect(dictationLabel("idle", "")).toBeNull();
-    expect(dictationLabel("starting", "")).toBe("Micro du Mac : démarrage…");
-    expect(dictationLabel("listening", "")).toBe("Micro du Mac : parlez");
-    expect(dictationLabel("listening", "bonjour")).toBe(
+    expect(dictationLabel("idle", "", "mac")).toBeNull();
+    expect(dictationLabel("starting", "", "mac")).toBe(
+      "Micro du Mac : démarrage…",
+    );
+    expect(dictationLabel("listening", "", "mac")).toBe(
+      "Micro du Mac : parlez",
+    );
+    expect(dictationLabel("listening", "bonjour", "mac")).toBe(
       "Micro du Mac : bonjour",
     );
-    expect(dictationLabel("transcribing", "x")).toBe(
+    expect(dictationLabel("transcribing", "x", "mac")).toBe(
       "Micro du Mac : transcription…",
+    );
+  });
+
+  it("names pc1's microphone on a Mac pane shown on pc1", () => {
+    expect(dictationLabel("idle", "", "pc1")).toBeNull();
+    expect(dictationLabel("listening", "", "pc1")).toBe(
+      "Micro de pc1 : parlez",
+    );
+    expect(dictationLabel("listening", "bonjour", "pc1")).toBe(
+      "Micro de pc1 : bonjour",
     );
   });
 });

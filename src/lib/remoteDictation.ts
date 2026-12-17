@@ -2,13 +2,15 @@ import { getFrame } from "@/lib/frameStore";
 import { paneInvoke } from "@/lib/paneTransport";
 import { isPromptField } from "@/lib/terminalChrome";
 import type { VoiceStatus } from "@/lib/useHiddenVoice";
-import type { RenderPayload } from "@/types";
+import type { Host, RenderPayload } from "@/types";
 
 /**
- * Space held in a pc1 terminal shown on the Mac (docs/portage-mac.md,
- * « Dictée »). Claude Code on pc1 only hears pc1's microphone: the held space
- * must never reach it (an empty room would be heard). The Mac's hidden Claude
- * Code listens instead (`useHiddenVoice`), and the text is typed into pc1's
+ * Space held in a terminal of the other machine (docs/portage-mac.md,
+ * « Dictée »): a pc1 pane shown on the Mac, or a Mac pane shown on pc1 (the
+ * same both ways, Alexis 17/12/2026). Claude Code there only hears its own
+ * machine's microphone: the held space must never reach it (an empty room
+ * would be heard). This machine's hidden Claude Code listens instead
+ * (`useHiddenVoice`), and the text is typed into the other machine's
  * prompt, at its cursor, where Claude Code's own dictation would write it,
  * through the terminal's usual input command (`send_input` over the peer
  * link). The pure parts live here, the hook in `useRemoteDictation.ts`.
@@ -33,7 +35,7 @@ export type SpaceStep = "pass" | "swallow" | "start";
  * What a key press does: `start` on the first repeat of a plain space over
  * Claude Code's field, `swallow` for every space while that hold lasts,
  * `pass` for anything else (the terminal types it). `active`: the pane runs
- * on the other machine and this page runs on the Mac.
+ * on the other machine.
  */
 export function spaceStep(press: {
   active: boolean;
@@ -113,19 +115,28 @@ export async function typeIntoPane(
   }
 }
 
-/** The pane's badge while the Mac dictates into it, or null. */
+/** « Micro du Mac » / « Micro de pc1 »: whose microphone listens. */
+function micName(host: Host): string {
+  return host === "mac" ? "Micro du Mac" : "Micro de pc1";
+}
+
+/**
+ * The pane's badge while this machine (`host`) dictates into it, or null.
+ */
 export function dictationLabel(
   status: VoiceStatus,
   interim: string,
+  host: Host,
 ): string | null {
+  const mic = micName(host);
   switch (status) {
     case "idle":
       return null;
     case "starting":
-      return "Micro du Mac : démarrage…";
+      return `${mic} : démarrage…`;
     case "listening":
-      return interim ? `Micro du Mac : ${interim}` : "Micro du Mac : parlez";
+      return interim ? `${mic} : ${interim}` : `${mic} : parlez`;
     case "transcribing":
-      return "Micro du Mac : transcription…";
+      return `${mic} : transcription…`;
   }
 }

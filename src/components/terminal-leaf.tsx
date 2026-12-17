@@ -4,10 +4,11 @@ import { useRemoteDictation } from "@/lib/useRemoteDictation";
 import type { TerminalFont } from "@/types";
 
 /**
- * A terminal pane with its input rail. On the Mac, a pane of pc1 dictates with
- * the Mac's microphone (`useRemoteDictation`): its held space and the rail's
- * microphone are the Mac's, never pc1's. Everywhere else this is the plain
- * wrapper it was.
+ * A terminal pane with its input rail. A pane of the other machine (pc1's on
+ * the Mac, the Mac's on pc1) dictates with this machine's microphone
+ * (`useRemoteDictation`): its held space and the rail's microphone are this
+ * machine's, never the other's. For a local pane this is the plain wrapper
+ * it was.
  */
 export function TerminalLeaf({
   paneId,
@@ -43,7 +44,7 @@ export function TerminalLeaf({
           font={font}
           useWebGPU={useWebGPU}
           onToast={onToast}
-          macVoice={dictation.enabled ? dictation : undefined}
+          localVoice={dictation.enabled ? dictation : undefined}
         />
       )}
       {dictation.label && (

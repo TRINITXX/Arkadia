@@ -357,10 +357,16 @@ fn play_gate(mirror: Option<(&str, Phase)>, pane: &str, local: bool) -> Result<(
 /// saw, a long paste's last one included). In ms of the same clock.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn recent_local_input(now: u64, input_at: u64, injected: (u64, u64)) -> bool {
+    local_input_within(now, input_at, injected, LOCAL_QUIET_MS)
+}
+
+/// `recent_local_input` over `quiet` ms.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn local_input_within(now: u64, input_at: u64, injected: (u64, u64), quiet: u64) -> bool {
     let (began, last) = injected;
     let echo =
         began != 0 && input_at + TICK_SLACK_MS >= began && input_at <= last.max(began) + ECHO_MS;
-    now.saturating_sub(input_at) < LOCAL_QUIET_MS && !echo
+    now.saturating_sub(input_at) < quiet && !echo
 }
 
 /// Whether a pause kept for a pane (taken on its window `paused_on`) still
@@ -832,6 +838,21 @@ pub async fn chrome_mirror_input(
     }
 }
 
+/// Whether someone is at pc1 (`remote::pc1_presence`): its session
+/// unlocked, its keyboard or mouse used within `within`, our replays of the
+/// Mac's input aside. The Mac's side is `remote::mac_presence`.
+pub fn someone_at_pc1(within: std::time::Duration) -> bool {
+    #[cfg(windows)]
+    {
+        engine::someone_at_pc1(within)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = within;
+        false
+    }
+}
+
 /// Arkadia quits: the capture and the hooks stop (`chrome_view::on_exit`
 /// closes the window itself).
 pub fn on_exit() {
@@ -853,13 +874,13 @@ async fn blocking(
 #[cfg(windows)]
 mod engine {
     use super::{
-        belongs_to_filmed, copy_for_mac, copy_gate, fingerprint, input_gate, log, may_copy,
-        modifier_keys, on_caption_buttons, opening, ours, pause_holds, picture_point, placement,
-        play_gate, recent_local_input, sent_size, short, start_paused, text_strokes, to_absolute,
-        virtual_key, wheel_units, Button, ClipboardChange, HookSlot, Margins, MirrorClipboard,
-        MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press, Rect, Stroke, Under,
-        COPY_MAX_BYTES, COVER_CHECK_MS, FRAME_MS, IDLE_STOP_MS, INPUT_MARK, JPEG_QUALITY,
-        VK_RETURN, VK_SHIFT,
+        belongs_to_filmed, copy_for_mac, copy_gate, fingerprint, input_gate, local_input_within,
+        log, may_copy, modifier_keys, on_caption_buttons, opening, ours, pause_holds,
+        picture_point, placement, play_gate, recent_local_input, sent_size, short, start_paused,
+        text_strokes, to_absolute, virtual_key, wheel_units, Button, ClipboardChange, HookSlot,
+        Margins, MirrorClipboard, MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press,
+        Rect, Stroke, Under, COPY_MAX_BYTES, COVER_CHECK_MS, FRAME_MS, IDLE_STOP_MS, INPUT_MARK,
+        JPEG_QUALITY, VK_RETURN, VK_SHIFT,
     };
     use crate::chrome_view;
     use base64::Engine as _;
@@ -1016,6 +1037,27 @@ mod engine {
             LAST_INJECTED.load(Ordering::SeqCst),
         );
         recent_local_input(now_ms(), input_at, injected)
+    }
+
+    /// `super::someone_at_pc1`. Unread input: nobody, the Mac rings its own.
+    pub(super) fn someone_at_pc1(within: std::time::Duration) -> bool {
+        if locked() {
+            return false;
+        }
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: a plain read, `info` sized for the call.
+        if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+            return false;
+        }
+        let injected = (
+            INJECTION_BEGAN.load(Ordering::SeqCst),
+            LAST_INJECTED.load(Ordering::SeqCst),
+        );
+        let quiet = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
+        local_input_within(now_ms(), tick_ms(info.dwTime), injected, quiet)
     }
 
     fn emit_state(app: &AppHandle, pane_id: &str, state: &str) {
@@ -2761,6 +2803,19 @@ mod tests {
         // After its last sign, or before it began: someone's.
         assert!(recent_local_input(now, now - 1_699, paste));
         assert!(recent_local_input(now, now - 9_000, paste));
+    }
+
+    #[test]
+    fn someone_at_pc1_counts_over_the_window_asked_our_replays_aside() {
+        let now = 10_000_000;
+        let ten_minutes = 600_000;
+        // Alexis typed 9 minutes ago: at pc1; 10 minutes: gone.
+        assert!(local_input_within(now, now - 540_000, (0, 0), ten_minutes));
+        assert!(!local_input_within(now, now - 600_000, (0, 0), ten_minutes));
+        // The last input is a replay of the Mac's: nobody at pc1.
+        let replay = (now - 60_000, now - 60_000);
+        assert!(!local_input_within(now, now - 60_000, replay, ten_minutes));
+        assert!(local_input_within(now, now - 30_000, replay, ten_minutes));
     }
 
     #[test]

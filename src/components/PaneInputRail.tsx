@@ -60,11 +60,12 @@ interface PaneInputRailProps {
   useWebGPU: boolean;
   onToast?: (level: "info" | "error", message: string) => void;
   /**
-   * A pane of pc1 shown on the Mac: the microphone button listens with the
-   * Mac's microphone and types the text into the pane, instead of sending
-   * spaces to a Claude Code that only hears pc1's (`useRemoteDictation`).
+   * A pane of the other machine: the microphone button listens with this
+   * machine's microphone and types the text into the pane, instead of
+   * sending spaces to a Claude Code that only hears its own machine's
+   * (`useRemoteDictation`).
    */
-  macVoice?: RemoteDictation;
+  localVoice?: RemoteDictation;
 }
 
 /**
@@ -91,14 +92,14 @@ export function PaneInputRail({
   font,
   useWebGPU,
   onToast,
-  macVoice,
+  localVoice,
 }: PaneInputRailProps) {
   const rowIdx = usePaneFrameSelector(paneId, inputRowIndex);
   const canClear = usePaneFrameSelector(paneId, isPromptField);
   const [spacesFlowing, setSpacesFlowing] = useState(false);
-  // The Mac's microphone listens (or transcribes) for this pane.
-  const macTalking = macVoice !== undefined && macVoice.status !== "idle";
-  const talking = spacesFlowing || macTalking;
+  // This machine's microphone listens (or transcribes) for this pane.
+  const localTalking = localVoice !== undefined && localVoice.status !== "idle";
+  const talking = spacesFlowing || localTalking;
   // Send was clicked mid-dictation: Enter waits for the transcript.
   const [sending, setSending] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -116,11 +117,11 @@ export function PaneInputRail({
   const clearingRef = useRef(false);
   // A second Enter would land mid-transcription and send half the prompt.
   const sendingRef = useRef(false);
-  // The Mac's dictation as the handlers (Enter, send) last saw it.
-  const macVoiceRef = useRef(macVoice);
+  // This machine's dictation as the handlers (Enter, send) last saw it.
+  const localVoiceRef = useRef(localVoice);
   useEffect(() => {
-    macVoiceRef.current = macVoice;
-  }, [macVoice]);
+    localVoiceRef.current = localVoice;
+  }, [localVoice]);
 
   const send = useCallback(
     (bytes: number[]) => {
@@ -231,12 +232,13 @@ export function PaneInputRail({
    */
   const submit = useCallback(async () => {
     if (sendingRef.current) return;
-    const mac = macVoiceRef.current;
-    if (mac && mac.status !== "idle") {
-      // The Mac's microphone: its text is typed into the pane before Enter.
+    const local = localVoiceRef.current;
+    if (local && local.status !== "idle") {
+      // This machine's microphone: its text is typed into the pane before
+      // Enter.
       sendingRef.current = true;
       setSending(true);
-      const end = await mac.finish();
+      const end = await local.finish();
       sendingRef.current = false;
       setSending(false);
       if (!end.ok) {
@@ -281,7 +283,7 @@ export function PaneInputRail({
         const mine =
           repeatRef.current !== 0 ||
           sendingRef.current ||
-          (macVoiceRef.current?.status ?? "idle") !== "idle";
+          (localVoiceRef.current?.status ?? "idle") !== "idle";
         if (mine) void submit();
         return mine;
       }),
@@ -359,8 +361,8 @@ export function PaneInputRail({
   }, [rowIdx]);
 
   const toggleTalking = () => {
-    if (macVoice) {
-      macVoice.toggle();
+    if (localVoice) {
+      localVoice.toggle();
       return;
     }
     if (talking) {

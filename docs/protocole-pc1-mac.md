@@ -29,6 +29,7 @@ Messages propres au lien, refusés à toute autre socket (`may_send`) :
 | `{"t":"peerReply","id":N,"result":…}` ou `{"t":"peerReply","id":N,"error":"…"}` | Réponse à un appel de pc1. |
 | `{"t":"peerEvent","name":"…","payload":<json>}` | Événement du Mac que pc1 écoute. Écrit exactement dans cet ordre de clés : pc1 lit une trame sans l'analyser (`split_event`). |
 | `{"t":"peerNotified","id":N}` | La popup du Mac a pris la notification `mac-notification` d'`id` N. pc1 ne se tait que sur ce mot (`mac::tell`). |
+| `{"t":"peerNotify","note":{"id":N,"paneId":"…","kind":"done"\|"question","selfWoken":b,"round":b,"project":"…","tab":"…"}}` | Fin ou question d'un volet du Mac, Mac absent et Alexis à pc1 (`pc1::tell`). pc1 la montre comme la sienne, logo du Mac (`popup::show_remote_signal` : `paneId` en UUID, `kind` vérifié, libellés nettoyés). |
 
 ## pc1 vers Mac
 
@@ -37,6 +38,8 @@ Messages propres au lien, refusés à toute autre socket (`may_send`) :
 | `{"t":"peerListen","event":"…"}` / `peerUnlisten` | Événements que pc1 écoute (`peer_link::EVENTS`). Envoyés par pc1 à chaque ouverture du lien. |
 | `{"t":"peerInvoke","id":N,"cmd":"…","args":{…}}` | Commande sur un volet du Mac, liste `peer_link::COMMANDS`. |
 | `{"t":"peerAction","id":N,"action":{"kind":"closeTab","tabId":"…"}}` | Action de la fenêtre du Mac (`closeTab` d'un onglet du Mac, `newTab` dans un projet du Mac), liste `peer_link::ACTIONS`. |
+| `{"t":"pc1Presence","present":b}` | Alexis est-il à pc1 (`pc1_presence.rs` : session ouverte, clavier ou souris depuis moins de 10 min, rejeux du Chrome filmé exclus). À l'ouverture du lien, à chaque changement et toutes les 60 s ; le Mac l'oublie après 150 s ou à la fermeture du lien (`remote/pc1.rs`). |
+| `{"t":"notified","id":N}` | La popup de pc1 a pris le `peerNotify` d'`id` N, Alexis encore à pc1 (`pc1_took`). Le Mac ne se tait que sur ce mot, attendu 3 s (`mac::ACK_WAIT`) ; sans lui il sonne, et l'iPhone suit sa règle. |
 
 Listes blanches, vérifiées par pc1 avant l'envoi et par le Mac à la réception (même code) :
 - Commandes : `send_input`, `resize_terminal`, `scroll_terminal`, `send_mouse_event`, `request_render`, `set_shown_panes`, `chat_command`, et pour la rangée de saisie du terminal `messages_only_get`, `messages_only_set`, `read_last_code_block` (volet nommé par `paneId`). Toutes sur un volet du registre (ci-dessous). `set_shown_panes` ne garde que des volets du Mac (64 au plus). `chat_command` : types de `client::chat_kind_allowed`, jamais de `to`, sans `accountId` (le Mac prend le compte de son propre cliché).

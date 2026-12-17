@@ -58,6 +58,12 @@ pub fn watch(app: &AppHandle) -> watch::Receiver<bool> {
     sender.subscribe()
 }
 
+/// The verdict now, for a Mac session's finish (`remote::pc1`): false before
+/// the link started the watch, when pc1 hears nothing of the Mac anyway.
+pub fn present_now() -> bool {
+    PRESENT.get().is_some_and(|sender| *sender.borrow())
+}
+
 fn run(app: &AppHandle) {
     let Some(sender) = PRESENT.get() else {
         return;

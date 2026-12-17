@@ -17,7 +17,10 @@
 //! - the Mac says whether Alexis is in front of it (`presence`,
 //!   `mac_presence`) and hears pc1's notifications (`mac-notification`),
 //!   shown as its own popups (`popup::show_remote_signal`): in front of the
-//!   Mac, pc1 stays silent (`remote::mac`).
+//!   Mac, pc1 stays silent (`remote::mac`);
+//! - the other way, pc1 says whether Alexis is at it (`pc1Presence`) and
+//!   hears the Mac's notifications (`peerNotify`) while the Mac is away,
+//!   answered `notified` (`remote::pc1`).
 //!
 //! The link reconnects on its own, 1 s then doubling up to 30 s. Replaced by
 //! another launch of the Mac's app (`{"t":"replaced"}`, close 4001), it waits
@@ -52,6 +55,7 @@ use super::client::{
 };
 use super::mac::NOTIFICATION_EVENT;
 use super::mac_presence;
+use super::pc1;
 use super::peer_link::{self, snapshot_ids, Answer, Side};
 use super::RemoteHub;
 use crate::popup::log_line;
@@ -323,6 +327,13 @@ enum FromPc1 {
     },
     #[serde(rename = "peerAction")]
     PeerAction { id: u64, action: Value },
+    /// Whether Alexis is at pc1 (`pc1_presence`), for the Mac's own
+    /// notifications (`remote::pc1`).
+    #[serde(rename = "pc1Presence")]
+    Pc1Presence { present: bool },
+    /// pc1's popup took the Mac's notification `id` (`pc1::NOTIFIED`).
+    #[serde(rename = "notified")]
+    Notified { id: u64 },
     /// The phone's own (`wake`) and anything newer: ignored.
     #[serde(other)]
     Other,
@@ -465,6 +476,9 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
         log_line("[peer] the link is full before its first messages left");
     }
     hub.peer.open(link, out.clone());
+    // Where the Mac's own notifications reach pc1, once it says Alexis is
+    // there.
+    pc1::open(link, out.clone());
     for event in OPENING_LISTENS {
         let listen = serde_json::json!({ "t": "listen", "event": event });
         if out.try_send(text(listen.to_string())).is_err() {
@@ -592,6 +606,8 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
                             }
                         }
                     }
+                    FromPc1::Pc1Presence { present } => pc1::report(link, present),
+                    FromPc1::Notified { id } => pc1::taken(id),
                     FromPc1::Other => {}
                 }
             }
@@ -644,6 +660,7 @@ pub(super) async fn session<H: Host>(host: &Arc<H>, socket: Socket, page: &str) 
         host.emit(peer_link::STATE_EVENT, payload);
     }
     *hub.peer_chat.lock() = None;
+    pc1::close(link);
     hub.remove_client(actor);
     // Every relayed listener goes with the socket.
     drop(seat);

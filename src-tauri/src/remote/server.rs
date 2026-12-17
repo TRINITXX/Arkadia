@@ -16,11 +16,13 @@ use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::access::{self, decide, wake_relay, Access, RequestInfo, Role};
 use super::client::{self, Cut, Relay, Seat};
 use super::mac;
+use super::mac_presence::HEARTBEAT;
+use super::pc1_presence;
 use super::peer::is_tailscale_daemon;
 use super::peer_link;
 use super::phone::{save_push_token, FOLLOW};
@@ -629,6 +631,13 @@ enum ClientMsg {
     PeerNotified {
         id: u64,
     },
+    /// Peer links only: a Mac session finished or asks while Alexis is at
+    /// pc1 and away from the Mac (`pc1::NOTIFY`): pc1's popup shows it and
+    /// says `notified` when it took it (`remote::pc1`).
+    #[serde(rename = "peerNotify")]
+    PeerNotify {
+        note: serde_json::Value,
+    },
 }
 
 /// Whether a device of `role` may send `msg` on its socket (`peer`: a peer
@@ -641,6 +650,7 @@ fn may_send(role: Role, peer: bool, msg: &ClientMsg) -> bool {
             | ClientMsg::PeerReply { .. }
             | ClientMsg::PeerEvent { .. }
             | ClientMsg::PeerNotified { .. }
+            | ClientMsg::PeerNotify { .. }
     );
     if peer_only {
         return peer && role == Role::Client;
@@ -686,6 +696,27 @@ struct RelayedAction {
 
 fn text(json: String) -> Message {
     Message::Text(json.into())
+}
+
+/// The next change of whether Alexis is at pc1, for a peer link; never for
+/// another socket (`None`).
+async fn pc1_presence_changed(presence: &mut Option<watch::Receiver<bool>>) -> Option<bool> {
+    match presence {
+        Some(rx) => {
+            rx.changed().await.ok()?;
+            let present = *rx.borrow_and_update();
+            Some(present)
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// pc1's answer to a Mac session's notification (`PeerNotify`): the word
+/// that its popup took it, only while Alexis is at pc1 (`id`: none for a
+/// refused one). Without it, the Mac rings.
+fn pc1_took(id: Option<u64>, present: bool) -> Option<String> {
+    let id = id.filter(|_| present)?;
+    Some(serde_json::json!({ "t": super::pc1::NOTIFIED, "id": id }).to_string())
 }
 
 /// One phone's session. `device` (its Tailscale IP) is re-checked against the
@@ -761,6 +792,14 @@ async fn session(
         ctx.hub.peer.open(client, out.clone());
         super::refresh_phone_state_later(&ctx.hub);
     }
+    // A peer link hears whether Alexis is at pc1 at once, on each change and
+    // every `HEARTBEAT`: the Mac forgets a report after `mac::PRESENCE_TTL`.
+    let mut pc1_here = peer.then(pc1_presence::watch);
+    if let Some(rx) = pc1_here.as_mut() {
+        let present = *rx.borrow_and_update();
+        let _ = out.send(text(pc1_presence::message(present))).await;
+    }
+    let mut pc1_beat = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
     // A phone sees the Mac's tabs too while its link is open; a client
     // device, pc1's alone.
     let mut state_rx = if role == Role::Phone {
@@ -1008,6 +1047,16 @@ async fn session(
                         peer_event(&ctx, client, &name, &payload.to_string());
                     }
                     ClientMsg::PeerNotified { id } => mac::taken(id),
+                    ClientMsg::PeerNotify { note } => {
+                        // Shown as a local session's (chime, popup, taskbar
+                        // dot), the Mac's logo on it; a click opens its tab.
+                        let id = crate::popup::show_remote_signal(&ctx.app, &note.to_string());
+                        if let Some(took) = pc1_took(id, pc1_presence::present_now()) {
+                            if out.send(text(took)).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                     ClientMsg::Sessions { .. } | ClientMsg::Search { .. } => {
                         // A full scan can take seconds: off the socket loop.
                         let app = ctx.app.clone();
@@ -1033,6 +1082,16 @@ async fn session(
                     if out.send(text(format!(r#"{{"t":"state","state":{s}}}"#))).await.is_err() {
                         break;
                     }
+                }
+            }
+            Some(present) = pc1_presence_changed(&mut pc1_here) => {
+                if out.send(text(pc1_presence::message(present))).await.is_err() {
+                    break;
+                }
+            }
+            _ = pc1_beat.tick(), if peer => {
+                if out.send(text(pc1_presence::message(pc1_presence::present_now()))).await.is_err() {
+                    break;
                 }
             }
             _ = ping.tick() => {
@@ -1554,7 +1613,8 @@ fn run(app: &AppHandle, msg: ClientMsg) -> Result<(), String> {
         | ClientMsg::PeerState { .. }
         | ClientMsg::PeerReply { .. }
         | ClientMsg::PeerEvent { .. }
-        | ClientMsg::PeerNotified { .. } => Ok(()),
+        | ClientMsg::PeerNotified { .. }
+        | ClientMsg::PeerNotify { .. } => Ok(()),
         ClientMsg::Input { pane, data } => {
             FOLLOW.phone_input(&pane);
             terminal::write_input(pane, data.into_bytes(), sessions)
@@ -1674,6 +1734,17 @@ mod tests {
         assert!(may_send(Role::Client, false, &phone_msg));
     }
 
+    /// pc1 says it took a Mac session's notification only while Alexis is
+    /// at pc1, and never one its popup refused: the Mac rings otherwise.
+    #[test]
+    fn pc1_takes_a_mac_notification_only_while_alexis_is_there() {
+        let took: serde_json::Value =
+            serde_json::from_str(&pc1_took(Some(4), true).unwrap()).unwrap();
+        assert_eq!(took, serde_json::json!({"t": "notified", "id": 4}));
+        assert_eq!(pc1_took(Some(4), false), None);
+        assert_eq!(pc1_took(None, true), None);
+    }
+
     /// The Mac's snapshot, answers and events come from a peer link alone:
     /// never the phone, never the thin client page.
     #[test]
@@ -1684,6 +1755,7 @@ mod tests {
             msg(r#"{"t":"peerReply","id":2,"error":"no"}"#),
             msg(r#"{"t":"peerEvent","name":"terminal-closed","payload":"a"}"#),
             msg(r#"{"t":"peerNotified","id":1}"#),
+            msg(r#"{"t":"peerNotify","note":{"id":1,"paneId":"p","kind":"done"}}"#),
         ];
         for m in &peer_msgs {
             assert!(may_send(Role::Client, true, m));

@@ -12,6 +12,8 @@ pub(crate) mod access;
 pub(crate) mod client;
 pub(crate) mod mac;
 pub(crate) mod mac_presence;
+pub(crate) mod pc1;
+pub(crate) mod pc1_presence;
 pub(crate) mod peer;
 pub(crate) mod peer_client;
 pub(crate) mod peer_link;

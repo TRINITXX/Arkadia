@@ -33,10 +33,12 @@ use tauri::{AppHandle, Emitter};
 use crate::popup::log_line;
 
 /// How long a presence report holds: two and a half of the shell's beats.
+/// The Mac holds pc1's (`remote::pc1`) as long.
 pub const PRESENCE_TTL: Duration = Duration::from_secs(150);
 
 /// How long the PC waits for the unified Mac to say its popup took a
-/// notification (`peerNotified`) before ringing itself.
+/// notification (`peerNotified`) before ringing itself; the Mac waits as
+/// long for pc1's word on its own (`remote::pc1`, `notified`).
 pub const ACK_WAIT: Duration = Duration::from_secs(3);
 
 /// The event the Mac page hears (`client::EVENTS`).
@@ -192,11 +194,14 @@ pub fn left(client: u64) {
     });
 }
 
-/// Where a pane's finish or question rings besides the PC.
+/// Where a pane's finish or question rings besides the machine it runs on.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Ring {
     /// The Mac tells Alexis; the iPhone stays quiet.
     Mac,
+    /// A Mac session's: pc1 told Alexis (`remote::pc1`); the iPhone stays
+    /// quiet.
+    Pc1,
     /// Today's rule chose the iPhone (`phone::notify`).
     Phone,
     Nowhere,
@@ -255,45 +260,58 @@ pub struct MacNotification<'a> {
 }
 
 /// The notification as sent: `id`, when the peer link is to say it took it
-/// (`peerNotified`). The thin client page ignores it.
+/// (`peerNotified`). The thin client page ignores it. The Mac sends pc1 its
+/// own the same way (`remote::pc1`).
 #[derive(Serialize, Clone)]
-struct Sent<'a> {
+pub(super) struct Sent<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<u64>,
+    pub id: Option<u64>,
     #[serde(flatten)]
-    note: &'a MacNotification<'a>,
+    pub note: &'a MacNotification<'a>,
 }
 
-/// The notifications sent to the peer link whose word the PC waits for.
+/// The notifications sent to the other machine whose word this one waits
+/// for (pc1's here, the Mac's in `remote::pc1`).
 #[derive(Default)]
-struct Acks {
+pub(super) struct Acks {
     last: u64,
     waiting: HashMap<u64, mpsc::SyncSender<()>>,
 }
 
 impl Acks {
     /// A new notification's id, and where its word arrives.
-    fn expect(&mut self) -> (u64, mpsc::Receiver<()>) {
+    pub(super) fn expect(&mut self) -> (u64, mpsc::Receiver<()>) {
         self.last += 1;
         let (tx, rx) = mpsc::sync_channel(1);
         self.waiting.insert(self.last, tx);
         (self.last, rx)
     }
 
-    /// The Mac took `id`. False when nobody waits for it any more (late).
-    fn taken(&mut self, id: u64) -> bool {
+    /// The other machine took `id`. False when nobody waits for it any more
+    /// (late).
+    pub(super) fn taken(&mut self, id: u64) -> bool {
         self.waiting
             .remove(&id)
             .is_some_and(|tx| tx.try_send(()).is_ok())
+    }
+
+    /// `id` never left: nobody waits for its word.
+    pub(super) fn forget(&mut self, id: u64) {
+        self.waiting.remove(&id);
     }
 }
 
 static ACKS: LazyLock<Mutex<Acks>> = LazyLock::new(Default::default);
 
 /// Waits up to `wait` for the word on `id`, then forgets it either way.
-fn wait_taken(acks: &Mutex<Acks>, id: u64, rx: &mpsc::Receiver<()>, wait: Duration) -> bool {
+pub(super) fn wait_taken(
+    acks: &Mutex<Acks>,
+    id: u64,
+    rx: &mpsc::Receiver<()>,
+    wait: Duration,
+) -> bool {
     let taken = rx.recv_timeout(wait).is_ok();
-    acks.lock().waiting.remove(&id);
+    acks.lock().forget(id);
     // A word that landed between the timeout and the removal still counts.
     taken || rx.try_recv().is_ok()
 }
@@ -333,7 +351,7 @@ fn emit(app: &AppHandle, note: &MacNotification<'_>, ack: bool) -> bool {
     if let Err(e) = app.emit(NOTIFICATION_EVENT, sent) {
         log_line(&format!("[mac] notification not sent: {e}"));
         if let Some((id, _)) = expected {
-            ACKS.lock().waiting.remove(&id);
+            ACKS.lock().forget(id);
         }
         return false;
     }

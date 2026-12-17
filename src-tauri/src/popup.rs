@@ -168,8 +168,9 @@ pub struct WaitingItem {
     pub tab_title: String,
     /// A chat pane (Arkadia Lab): always the compact toast (`compact_for`).
     pub chat: bool,
-    /// The machine the pane runs on when it is not this one: on the Mac, a
-    /// pc1 session heard over the peer link (`show_remote_signal`). Always
+    /// The machine the pane runs on when it is not this one: the other
+    /// machine's session heard over the peer link (`show_remote_signal`), a
+    /// pc1 one on the Mac, a Mac one on pc1. Always
     /// the compact toast, with that machine's logo: no terminal here to
     /// mirror.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -618,9 +619,9 @@ fn foreground_label() -> String {
 /// unless `mute_self_woken` silences the PC's chime and popup. The POPUP appears only
 /// while the user is away and notifications are on/allowed. Every gate reads
 /// the state now. `chat`: a chat pane's signal, from its page: always the
-/// compact toast. The Mac decides first (`remote::mac`): the PC stays silent
-/// only once the unified Mac took it. Then the phone with its own
-/// once-per-tab rule.
+/// compact toast. The other machine decides first (`remote::mac` on pc1,
+/// `remote::pc1` on the Mac): this one stays silent only once the other's
+/// popup took it. Then the phone with its own once-per-tab rule.
 #[allow(clippy::too_many_arguments)]
 fn show_signal(
     app: &AppHandle,
@@ -664,9 +665,14 @@ fn show_signal(
         project: &project_name,
         tab: &tab_title,
     };
-    let verdict = crate::remote::mac::tell(app, &note, || {
-        crate::remote::phone::FOLLOW.should_notify(&pane_id, crate::remote::presence::current())
-    });
+    // The same both ways (Alexis, 17/12/2026): on the Mac, away from it and
+    // at pc1, a Mac session's goes to pc1 (`remote::pc1::tell`).
+    let phone_rings =
+        || crate::remote::phone::FOLLOW.should_notify(&pane_id, crate::remote::presence::current());
+    let verdict = match crate::remote::peer_link::Side::here() {
+        crate::remote::peer_link::Side::Pc1 => crate::remote::mac::tell(app, &note, phone_rings),
+        crate::remote::peer_link::Side::Mac => crate::remote::pc1::tell(&note, phone_rings),
+    };
     if verdict.ring == crate::remote::mac::Ring::Phone {
         crate::remote::phone::notify(&pane_id, &kind, self_woken, &project_name, &tab_title);
     }
@@ -681,8 +687,8 @@ fn show_signal(
         chat,
         host: None,
     };
-    // The unified Mac's popup took it: pc1 stays silent (lot 7 of
-    // `docs/portage-mac.md`).
+    // The other machine's popup took it: this one stays silent (lot 7 of
+    // `docs/portage-mac.md`, both ways since 17/12/2026).
     show_here(app, item, self_woken, round, verdict.silent);
 }
 
@@ -708,7 +714,7 @@ fn show_here(app: &AppHandle, item: WaitingItem, self_woken: bool, round: bool, 
     };
     if silent {
         log_line(&format!(
-            "pane {pane_id} — the Mac took it: no chime, no popup here"
+            "pane {pane_id} — the other machine took it: no chime, no popup here"
         ));
         return;
     }
@@ -1871,11 +1877,13 @@ pub fn popup_chat_signal(
     });
 }
 
-/// What pc1 sends the Mac's popup (`remote::mac::MacNotification`).
+/// What the other machine sends this one's popup
+/// (`remote::mac::MacNotification`: pc1's to the Mac, the Mac's to pc1).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoteSignal {
-    /// pc1 waits for the Mac's word on it (`peerNotified`).
+    /// The other machine waits for this one's word on it (`peerNotified`
+    /// from the Mac, `notified` from pc1).
     #[serde(default)]
     id: Option<u64>,
     pane_id: String,
@@ -1902,17 +1910,17 @@ fn remote_label(text: &str) -> String {
         .collect()
 }
 
-/// pc1's notification, checked, as the Mac shows it.
+/// The other machine's notification, checked, as this one shows it.
 struct RemoteNote {
     item: WaitingItem,
     /// Claude restarted on its own (`chat_self_woken`).
     self_woken: bool,
     round: bool,
-    /// The id pc1 waits for the word on.
+    /// The id the other machine waits for the word on.
     id: Option<u64>,
 }
 
-/// pc1's notification as the Mac's queue item. Refused: a pane id that is
+/// The other machine's notification as this one's queue item. Refused: a pane id that is
 /// not a UUID (window labels and the page's lookups go by it), a kind that
 /// is neither `done` nor `question`.
 fn remote_item(payload: &str, ts: u64) -> Result<RemoteNote, String> {
@@ -1932,7 +1940,7 @@ fn remote_item(payload: &str, ts: u64) -> Result<RemoteNote, String> {
         project_name: remote_label(&signal.project),
         tab_title: remote_label(&signal.tab),
         chat: false,
-        host: Some("pc1"),
+        host: Some(other_host()),
     };
     Ok(RemoteNote {
         item,
@@ -1942,13 +1950,25 @@ fn remote_item(payload: &str, ts: u64) -> Result<RemoteNote, String> {
     })
 }
 
-/// The Mac: a pc1 session finished or asks (`remote::mac::NOTIFICATION_EVENT`,
-/// heard over the peer link while Alexis is in front of the Mac). Shown as a
-/// local session's, chime, Dock badge and Touch ID gate included, as the
-/// compact toast with pc1's logo; a click opens its tab, one of pc1's in the
-/// sidebar (`focus-pane`). On a thread of its own: the chime blocks it.
-/// The id to tell pc1 the popup took (`peerNotified`): none for a refused
-/// notification, so pc1 rings it itself.
+/// The machine whose sessions this one shows: pc1 on the Mac, the Mac on
+/// pc1. The popup marks only the Mac's (`MacMark`).
+fn other_host() -> &'static str {
+    match crate::remote::peer_link::Side::here() {
+        crate::remote::peer_link::Side::Mac => "pc1",
+        crate::remote::peer_link::Side::Pc1 => crate::remote::peer_link::MAC_HOST,
+    }
+}
+
+/// A session of the other machine finished or asks, heard over the peer
+/// link: on the Mac a pc1 one while Alexis is in front of the Mac
+/// (`remote::mac::NOTIFICATION_EVENT`), on pc1 a Mac one while he is at pc1
+/// and away from the Mac (`remote::pc1`). Shown as a local session's, chime,
+/// badge (Dock or taskbar dot) and Touch ID gate included, as the compact
+/// toast with the other machine's mark; a click opens its tab, one of the
+/// other machine's in the sidebar (`focus-pane`). On a thread of its own:
+/// the chime blocks it. The id to tell the other machine the popup took
+/// (`peerNotified`, `notified`): none for a refused notification, so the
+/// other machine rings it itself.
 pub fn show_remote_signal(app: &AppHandle, payload: &str) -> Option<u64> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1957,13 +1977,17 @@ pub fn show_remote_signal(app: &AppHandle, payload: &str) -> Option<u64> {
     let note = match remote_item(payload, ts) {
         Ok(note) => note,
         Err(e) => {
-            log_line(&format!("pc1 notification refused: {e}"));
+            log_line(&format!("{} notification refused: {e}", other_host()));
             return None;
         }
     };
     log_line(&format!(
-        "pc1 signal: pane {} {} selfWoken={} round={}",
-        note.item.pane_id, note.item.kind, note.self_woken, note.round
+        "{} signal: pane {} {} selfWoken={} round={}",
+        other_host(),
+        note.item.pane_id,
+        note.item.kind,
+        note.self_woken,
+        note.round
     ));
     let app = app.clone();
     let id = note.id;
@@ -2277,10 +2301,11 @@ mod tests {
         .in_arkadia());
     }
 
-    /// pc1's notification on the Mac: the compact toast with pc1's logo,
-    /// its labels cleaned, anything malformed refused.
+    /// The other machine's notification (pc1's on the Mac, the Mac's on
+    /// pc1): the compact toast with that machine's mark, its labels
+    /// cleaned, anything malformed refused.
     #[test]
-    fn a_pc1_notification_becomes_a_toast_of_pc1() {
+    fn the_other_machine_s_notification_becomes_its_toast() {
         let pane = "1d2e3f40-0000-4000-8000-000000000001";
         let payload = format!(
             r#"{{"paneId":"{pane}","kind":"question","selfWoken":true,"project":"Arka\ndia","tab":"{}"}}"#,
@@ -2290,7 +2315,12 @@ mod tests {
         let item = &note.item;
         assert_eq!(item.pane_id, pane);
         assert_eq!(item.kind, "question");
-        assert_eq!(item.host, Some("pc1"));
+        let other = if cfg!(target_os = "macos") {
+            "pc1"
+        } else {
+            "mac"
+        };
+        assert_eq!(item.host, Some(other));
         assert!(item.toast_only() && !item.chat);
         assert!(compact_for(STYLE_MIRROR, item.toast_only()));
         assert_eq!(item.project_name, "Arkadia");
@@ -2304,7 +2334,7 @@ mod tests {
         assert!(note.self_woken);
         assert_eq!(note.id, Some(3));
         let json = serde_json::to_value(note.item).unwrap();
-        assert_eq!(json["host"], "pc1");
+        assert_eq!(json["host"], other);
         // A chat's ❓ round: a question that keeps the flag and arms the
         // once-per-tab rule as an end (`told_kind`).
         let round =
