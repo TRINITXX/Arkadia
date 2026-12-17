@@ -15,8 +15,11 @@ import {
   plainTitle,
   roughTree,
   type RemoteBadge,
+  type RemoteSnapshot,
   type RemoteSnapshotInput,
 } from "./remoteSnapshot";
+import { mergeSharedSettings } from "./sharedSettings";
+import { validateSharedSetting } from "@/store";
 
 const palette: TerminalPalette = {
   id: "wez",
@@ -661,5 +664,57 @@ describe("buildRemoteSnapshot", () => {
       buildRemoteSnapshot(input({ sharedSettings: shared })).sharedSettings,
     ).toEqual(shared);
     expect(buildRemoteSnapshot(input({})).sharedSettings).toBeUndefined();
+  });
+
+  it("carries the buttons, folders and all, to the other machine's merge", () => {
+    const buttons: ToolbarButton[] = [
+      {
+        id: "a",
+        kind: "action",
+        label: "A",
+        icon: "play",
+        command: "ls",
+        order: 0,
+      },
+      {
+        id: "f",
+        kind: "folder",
+        label: "F",
+        icon: "folder",
+        order: 1,
+        children: [
+          {
+            id: "k",
+            kind: "action",
+            label: "Tab",
+            icon: "",
+            command: "",
+            order: 0,
+            mode: "keys",
+            keys: [27, 91, 90],
+            keysLabel: "Shift+Tab",
+          },
+        ],
+      },
+    ];
+    const snap = buildRemoteSnapshot(
+      input({
+        sharedSettings: {
+          values: { toolbarButtons: buttons, sleepAfterMs: null },
+          at: { toolbarButtons: 1, sleepAfterMs: 1 },
+        },
+      }),
+    );
+    const wire = JSON.parse(JSON.stringify(snap)) as RemoteSnapshot;
+    const merge = mergeSharedSettings(
+      wire.sharedSettings,
+      { toolbarButtons: [], sleepAfterMs: 15 * 60_000 },
+      {},
+      validateSharedSetting,
+    );
+    expect(merge.changes).toEqual({
+      toolbarButtons: buttons,
+      sleepAfterMs: null,
+    });
   });
 });

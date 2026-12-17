@@ -16,6 +16,10 @@
  * (per GPU), `autoSwitchOnLimit` (account rotation runs on pc1 only), the legacy
  * `popupEnabled` (read only when `notifStyle` is absent), and every
  * state key (projects, tabs, open panel, quota, new-tab host).
+ *
+ * `toolbarButtons` and `promptButtons` (Alexis's buttons, nested folders
+ * included) and `sleepAfterMs` (the idle chats' sleep delay, which lives in
+ * the page's storage, not the store) joined on 17/12/2026.
  */
 export const SHARED_SETTINGS = [
   "autoRestoreSession",
@@ -30,11 +34,26 @@ export const SHARED_SETTINGS = [
   "notifWidth",
   "paletteId",
   "promptBarEnabled",
+  "promptButtons",
   "scrollbackLines",
+  "sleepAfterMs",
   "toolDensity",
+  "toolbarButtons",
 ] as const;
 
 export type SharedSettingKey = (typeof SHARED_SETTINGS)[number];
+
+/**
+ * Settings that were never dated when they joined the list: until one machine
+ * dates its own, pc1's value wins (it is where Alexis makes these changes).
+ * pc1 gives each a date of 1 ms, which beats the Mac's missing date (0) and
+ * loses to any real change on either machine.
+ */
+const PC1_FIRST: readonly SharedSettingKey[] = [
+  "promptButtons",
+  "sleepAfterMs",
+  "toolbarButtons",
+];
 
 /** Unix ms of each setting's last change by the user; a missing key is 0. */
 export type SettingDates = Partial<Record<SharedSettingKey, number>>;
@@ -73,6 +92,24 @@ export function readSettingDates(raw: unknown): SettingDates {
       dates[key] = at;
   }
   return dates;
+}
+
+/**
+ * The saved dates, completed on pc1 for the settings in `PC1_FIRST` that have
+ * none (`isMac`: this machine is the Mac, which leaves them undated).
+ */
+export function seedFirstSync(
+  dates: SettingDates,
+  isMac: boolean,
+): SettingDates {
+  if (isMac) return dates;
+  let seeded: SettingDates | null = null;
+  for (const key of PC1_FIRST) {
+    if (dates[key] !== undefined) continue;
+    seeded ??= { ...dates };
+    seeded[key] = 1;
+  }
+  return seeded ?? dates;
 }
 
 /**

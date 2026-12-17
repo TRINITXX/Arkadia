@@ -26,9 +26,15 @@ interface SettingsDialogProps {
   open: boolean;
   onClose: () => void;
   buttons: ToolbarButton[];
-  onChangeButtons: (next: ToolbarButton[]) => void;
+  /** `final` false: an edit still being typed (applied, not yet shared). */
+  onChangeButtons: (next: ToolbarButton[], final?: boolean) => void;
+  /** The typing of the last edit ended. */
+  onSettleButtons: () => void;
   promptButtons: ToolbarButton[];
-  onChangePromptButtons: (next: ToolbarButton[]) => void;
+  onChangePromptButtons: (next: ToolbarButton[], final?: boolean) => void;
+  onSettlePromptButtons: () => void;
+  sleepAfterMs: number | null;
+  onChangeSleepAfterMs: (next: number | null) => void;
   promptBarEnabled: boolean;
   onChangePromptBarEnabled: (next: boolean) => void;
   font: TerminalFont;
@@ -72,8 +78,12 @@ export function SettingsDialog({
   onClose,
   buttons,
   onChangeButtons,
+  onSettleButtons,
   promptButtons,
   onChangePromptButtons,
+  onSettlePromptButtons,
+  sleepAfterMs,
+  onChangeSleepAfterMs,
   promptBarEnabled,
   onChangePromptBarEnabled,
   font,
@@ -169,12 +179,14 @@ export function SettingsDialog({
               <ToolbarSettings
                 buttons={buttons}
                 onChangeButtons={onChangeButtons}
+                onSettle={onSettleButtons}
               />
             )}
             {tab === "prompt" && (
               <ToolbarSettings
                 buttons={promptButtons}
                 onChangeButtons={onChangePromptButtons}
+                onSettle={onSettlePromptButtons}
                 heading="Prompt buttons"
                 subheading="Boutons de la barre du bas : insèrent (ou envoient) leur texte dans le pane Claude actif."
                 commandLabel="Texte"
@@ -218,6 +230,8 @@ export function SettingsDialog({
                 onChangeAutoSwitchOnLimit={onChangeAutoSwitchOnLimit}
                 toolDensity={toolDensity}
                 onChangeToolDensity={onChangeToolDensity}
+                sleepAfterMs={sleepAfterMs}
+                onChangeSleepAfterMs={onChangeSleepAfterMs}
               />
             )}
           </div>
@@ -286,6 +300,8 @@ interface GeneralSettingsProps {
   onChangeAutoSwitchOnLimit: (next: boolean) => void;
   toolDensity: ToolDensity;
   onChangeToolDensity: (next: ToolDensity) => void;
+  sleepAfterMs: number | null;
+  onChangeSleepAfterMs: (next: number | null) => void;
 }
 
 const TOOL_DENSITIES: { id: ToolDensity; label: string; hint: string }[] = [
@@ -548,6 +564,8 @@ function GeneralSettings({
   onChangeAutoSwitchOnLimit,
   toolDensity,
   onChangeToolDensity,
+  sleepAfterMs,
+  onChangeSleepAfterMs,
 }: GeneralSettingsProps) {
   const allPalettes = [...PALETTES, customAsPalette(customPalette)];
   return (
@@ -833,7 +851,7 @@ function GeneralSettings({
 
       <PipFollowSettings />
       <ChromeProfileSettings />
-      <ChatSleepSettings />
+      <ChatSleepSettings after={sleepAfterMs} onChange={onChangeSleepAfterMs} />
 
       <section>
         <h4 className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">

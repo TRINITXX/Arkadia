@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   closestCenter,
   DndContext,
@@ -43,7 +43,13 @@ import {
 
 interface ToolbarSettingsProps {
   buttons: ToolbarButton[];
-  onChangeButtons: (next: ToolbarButton[]) => void;
+  /**
+   * `final` false: a text edit still being typed. The buttons are shared with
+   * the other machine, which must only get the edit once it ends (`onSettle`).
+   */
+  onChangeButtons: (next: ToolbarButton[], final?: boolean) => void;
+  /** The typing that last called `onChangeButtons` with `final` false ended. */
+  onSettle?: () => void;
   /** Section heading, e.g. "Toolbar buttons" or "Prompt buttons". */
   heading?: string;
   /** Sub-line under the heading. */
@@ -69,6 +75,7 @@ type DropTarget =
 export function ToolbarSettings({
   buttons,
   onChangeButtons,
+  onSettle,
   heading = "Toolbar buttons",
   subheading = "Drag to reorder or drop into a folder. Click an item to edit it.",
   commandLabel = "Command",
@@ -111,8 +118,31 @@ export function ToolbarSettings({
     });
   };
 
-  const commit = (next: ToolbarButton[]) => {
-    onChangeButtons(reindexOrder(next));
+  // True while a typed edit is applied but not yet settled.
+  const typing = useRef(false);
+  const settleRef = useRef(onSettle);
+  useEffect(() => {
+    settleRef.current = onSettle;
+  }, [onSettle]);
+  const settle = () => {
+    if (!typing.current) return;
+    typing.current = false;
+    settleRef.current?.();
+  };
+  // The dialog closing (or the tab changing) with a field still focused ends
+  // the typing without a blur.
+  useEffect(
+    () => () => {
+      if (!typing.current) return;
+      typing.current = false;
+      settleRef.current?.();
+    },
+    [],
+  );
+
+  const commit = (next: ToolbarButton[], final = true) => {
+    typing.current = !final;
+    onChangeButtons(reindexOrder(next), final);
   };
 
   const addAction = (parentId: string | null) => {
@@ -157,8 +187,12 @@ export function ToolbarSettings({
     if (selectedId === id) setSelectedId(null);
   };
 
-  const onUpdateItem = (id: string, patch: Partial<ToolbarButton>) => {
-    commit(updateItem(buttons, id, patch));
+  const onUpdateItem = (
+    id: string,
+    patch: Partial<ToolbarButton>,
+    final = true,
+  ) => {
+    commit(updateItem(buttons, id, patch), final);
   };
 
   const handleDragStart = (event: DragStartEvent) => {
@@ -239,6 +273,7 @@ export function ToolbarSettings({
           <EditorPane
             selected={selected}
             onUpdate={onUpdateItem}
+            onSettle={settle}
             onDelete={onDeleteItem}
             commandLabel={commandLabel}
             commandPlaceholder={commandPlaceholder}
@@ -531,7 +566,12 @@ function RootEndDropZone({ activeDragId }: { activeDragId: string | null }) {
 
 interface EditorPaneProps {
   selected: ToolbarButton | null;
-  onUpdate: (id: string, patch: Partial<ToolbarButton>) => void;
+  onUpdate: (
+    id: string,
+    patch: Partial<ToolbarButton>,
+    final?: boolean,
+  ) => void;
+  onSettle: () => void;
   onDelete: (id: string) => void;
   commandLabel: string;
   commandPlaceholder: string;
@@ -541,6 +581,7 @@ interface EditorPaneProps {
 function EditorPane({
   selected,
   onUpdate,
+  onSettle,
   onDelete,
   commandLabel,
   commandPlaceholder,
@@ -558,7 +599,8 @@ function EditorPane({
       {selected.kind === "action" ? (
         <ActionEditorPane
           button={selected}
-          onUpdate={(patch) => onUpdate(selected.id, patch)}
+          onUpdate={(patch, final) => onUpdate(selected.id, patch, final)}
+          onSettle={onSettle}
           onDelete={() => onDelete(selected.id)}
           commandLabel={commandLabel}
           commandPlaceholder={commandPlaceholder}
@@ -567,7 +609,8 @@ function EditorPane({
       ) : (
         <FolderEditorPane
           button={selected}
-          onUpdate={(patch) => onUpdate(selected.id, patch)}
+          onUpdate={(patch, final) => onUpdate(selected.id, patch, final)}
+          onSettle={onSettle}
           onDelete={() => onDelete(selected.id)}
         />
       )}
@@ -578,13 +621,15 @@ function EditorPane({
 function ActionEditorPane({
   button,
   onUpdate,
+  onSettle,
   onDelete,
   commandLabel,
   commandPlaceholder,
   showSubmit,
 }: {
   button: ActionButton;
-  onUpdate: (patch: Partial<ActionButton>) => void;
+  onUpdate: (patch: Partial<ActionButton>, final?: boolean) => void;
+  onSettle: () => void;
   onDelete: () => void;
   commandLabel: string;
   commandPlaceholder: string;
@@ -608,7 +653,9 @@ function ActionEditorPane({
       <FieldRow label="Label">
         <input
           value={button.label}
-          onChange={(e) => onUpdate({ label: e.target.value })}
+          onChange={(e) => onUpdate({ label: e.target.value }, false)}
+          onBlur={onSettle}
+          onKeyDown={(e) => e.key === "Enter" && onSettle()}
           placeholder="optional"
           className="w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm outline-none focus:border-zinc-600"
         />
@@ -643,7 +690,8 @@ function ActionEditorPane({
           <FieldRow label={commandLabel}>
             <textarea
               value={button.command}
-              onChange={(e) => onUpdate({ command: e.target.value })}
+              onChange={(e) => onUpdate({ command: e.target.value }, false)}
+              onBlur={onSettle}
               placeholder={commandPlaceholder}
               rows={5}
               className="w-full resize-y rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs outline-none focus:border-zinc-600"
@@ -733,10 +781,12 @@ function ShortcutCapture({
 function FolderEditorPane({
   button,
   onUpdate,
+  onSettle,
   onDelete,
 }: {
   button: FolderButton;
-  onUpdate: (patch: Partial<FolderButton>) => void;
+  onUpdate: (patch: Partial<FolderButton>, final?: boolean) => void;
+  onSettle: () => void;
   onDelete: () => void;
 }) {
   const total = countDescendants(button);
@@ -769,7 +819,9 @@ function FolderEditorPane({
       <FieldRow label="Label">
         <input
           value={button.label}
-          onChange={(e) => onUpdate({ label: e.target.value })}
+          onChange={(e) => onUpdate({ label: e.target.value }, false)}
+          onBlur={onSettle}
+          onKeyDown={(e) => e.key === "Enter" && onSettle()}
           placeholder="optional"
           className="w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm outline-none focus:border-zinc-600"
         />

@@ -316,6 +316,17 @@ describe("copySettings", () => {
       expect(SHARED_SETTINGS).not.toContain(key);
   });
 
+  it("leaves the buttons to their own import", () => {
+    const mac = { toolbarButtons: [{ id: "m" }], promptButtons: [] };
+    const pc1 = {
+      toolbarButtons: [{ id: "p", command: "pwsh -c x" }],
+      promptButtons: [{ id: "q" }],
+    };
+    const { store, changed } = copySettings(mac, pc1);
+    expect(store).toEqual(mac);
+    expect(changed).toEqual([]);
+  });
+
   it("leaves a setting pc1 never saved", () => {
     const { store, changed } = copySettings({ notifStyle: "compact" }, {});
     expect(store).toEqual({ notifStyle: "compact" });

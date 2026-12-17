@@ -51,7 +51,9 @@ import {
   type SettingDates,
   type SharedSettingKey,
 } from "@/lib/sharedSettings";
+import { validateButtons } from "@/lib/sharedButtons";
 import { dedupeProjectsByPath } from "@/lib/externalAction";
+import { SLEEP_CHOICES } from "@chat-server/sleep";
 
 // A `tauri dev` copy keeps its own file: it must never rewrite the daily
 // instance's store.json (the tabs to restore, the usage-limit bookkeeping).
@@ -292,6 +294,15 @@ export function validateSharedSetting(
       return count(normalizeNotifWidth);
     case "scrollbackLines":
       return count(normalizeScrollbackLines);
+    case "toolbarButtons":
+    case "promptButtons":
+      return validateButtons(raw);
+    case "sleepAfterMs":
+      // `null` is « never »: a value of its own, not a refusal.
+      return raw === null ||
+        (typeof raw === "number" && SLEEP_CHOICES.includes(raw))
+        ? raw
+        : undefined;
     case "customPalette": {
       if (typeof raw !== "object" || raw === null) return undefined;
       const x = raw as Record<string, unknown>;

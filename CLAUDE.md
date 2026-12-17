@@ -10,7 +10,7 @@ Alexis ajoute presque tout depuis pc1 : chaque ajout doit marcher aussi sur le M
 - Code réservé à Windows : son pendant macOS dans le même changement, ou la raison écrite dans `docs/mac-parity.json`. Le test `src/lib/macParity.test.ts` le vérifie. Rafraîchir après coup : `UPDATE_MAC_PARITY=1 npx vitest run src/lib/macParity.test.ts`.
 - Ce qu'un onglet montre (badge, anneau, marque, compte) passe à l'autre machine par l'instantané (`src/lib/remoteSnapshot.ts`). Un état tiré des seuls onglets locaux (`tabs`) manque sur l'autre machine.
 - Une action sur un onglet de l'autre machine passe par le lien pair (`paneInvoke`, `src/lib/paneTransport.ts`), jamais par un `invoke` direct.
-- Un réglage de goût va dans `SHARED_SETTINGS` (`src/lib/sharedSettings.ts`).
+- Un réglage de goût va dans `SHARED_SETTINGS` (`src/lib/sharedSettings.ts`), avec son validateur (`validateSharedSetting`, `src/store.ts`) et une ligne `{ value, set }` dans `useSharedSettings` d'`App.tsx` : le reste (date, instantané, réception) est commun. Les boutons de la barre et du prompt et le délai de veille des chats en font partie.
 - Crochet ajouté au `settings.json` de Claude sur pc1 : le poser aussi sur le Mac (ce fichier ne se synchronise pas), avec l'accord d'Alexis.
 - Voulus pc1 seul : hellos de quota, rotation automatique des comptes, serveur du téléphone, « Chrome de pc1 » filmé pour le Mac.
 - Vérifier sur le Mac : `scripts/mac-check.sh` (`check`, `test`, `build`, `run`, `eval`, `shot` ; mode d'emploi en tête du script).

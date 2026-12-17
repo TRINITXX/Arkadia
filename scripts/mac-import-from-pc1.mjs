@@ -225,12 +225,17 @@ export function mergeStore(macStore, plan, imported) {
   };
 }
 
+// Shared since 17/12/2026 but imported above, merged with the Mac's own and
+// without the Windows-only ones (`mergeButtons`, `filterToolbarButtons`):
+// copying them whole here would put them back.
+const IMPORTED_APART = new Set(["promptButtons", "toolbarButtons"]);
+
 /** pc1's tastes copied over the Mac's store; keys pc1 lacks stay as they are. */
 export function copySettings(macStore, pc1Store) {
   const store = { ...macStore };
   const changed = [];
   for (const key of SHARED_SETTINGS) {
-    if (!(key in pc1Store)) continue;
+    if (IMPORTED_APART.has(key) || !(key in pc1Store)) continue;
     if (JSON.stringify(store[key]) === JSON.stringify(pc1Store[key])) continue;
     store[key] = pc1Store[key];
     changed.push(key);

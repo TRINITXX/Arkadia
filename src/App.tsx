@@ -131,7 +131,6 @@ import {
   saveState,
   newProjectId,
   newWorkspaceId,
-  validateSharedSetting,
   type LimitState,
 } from "@/store";
 import { applyActiveReorder } from "@/lib/activeOrder";
@@ -202,6 +201,8 @@ import {
 import { forgetDictationPane } from "@/lib/dictationMute";
 import { useRemoteSnapshot } from "@/lib/useRemoteSnapshot";
 import { useSharedSettings } from "@/lib/useSharedSettings";
+import { useSleepAfter } from "@/lib/chat/chatSleep";
+import { seedFirstSync } from "@/lib/sharedSettings";
 import { useRemoteActions } from "@/lib/useRemoteActions";
 import { useUpdateReady } from "@/lib/useUpdateReady";
 import {
@@ -689,138 +690,71 @@ export function App() {
     [remote.claudePaneIds, claudePaneIds],
   );
 
-  // Alexis's tastes follow him from one machine to the other: the user's
-  // changes are dated here, and the other machine's newer ones come in through
-  // the same setters, without a date of their own (`useSharedSettings`).
-  const sharedValues = useMemo(
-    () => ({
-      autoRestoreSession,
-      autoScrollReplyEnabled,
-      backgroundId,
-      customPalette,
-      editorProtocol,
-      messageFramesEnabled,
-      navRailEnabled,
-      notifFullscreen,
-      notifStyle,
-      notifWidth,
-      paletteId,
-      promptBarEnabled,
-      scrollbackLines,
-      toolDensity,
-    }),
-    [
-      autoRestoreSession,
-      autoScrollReplyEnabled,
-      backgroundId,
-      customPalette,
-      editorProtocol,
-      messageFramesEnabled,
-      navRailEnabled,
-      notifFullscreen,
-      notifStyle,
-      notifWidth,
-      paletteId,
-      promptBarEnabled,
-      scrollbackLines,
-      toolDensity,
-    ],
-  );
-  // Received values were validated like the store's (`validateSharedSetting`):
-  // the casts only restate what it checked.
-  const applyShared = useMemo(
-    () => ({
-      autoRestoreSession: (v: unknown) => setAutoRestoreSession(v as boolean),
-      autoScrollReplyEnabled: (v: unknown) =>
-        setAutoScrollReplyEnabled(v as boolean),
-      backgroundId: (v: unknown) => setBackgroundId(v as BackgroundId),
-      customPalette: (v: unknown) => setCustomPalette(v as CustomPalette),
-      editorProtocol: (v: unknown) => setEditorProtocol(v as EditorProtocol),
-      messageFramesEnabled: (v: unknown) =>
-        setMessageFramesEnabled(v as boolean),
-      navRailEnabled: (v: unknown) => setNavRailEnabled(v as boolean),
-      notifFullscreen: (v: unknown) => setNotifFullscreen(v as boolean),
-      notifStyle: (v: unknown) => setNotifStyle(v as NotifStyle),
-      notifWidth: (v: unknown) => setNotifWidth(v as number),
-      paletteId: (v: unknown) => setPaletteId(v as PaletteId),
-      promptBarEnabled: (v: unknown) => setPromptBarEnabled(v as boolean),
-      scrollbackLines: (v: unknown) => setScrollbackLines(v as number),
-      toolDensity: (v: unknown) => setToolDensity(v as ToolDensity),
-    }),
-    [],
-  );
+  // Alexis's tastes follow him from one machine to the other: each is declared
+  // here once (its value and its setter, the page's own, so its effects run);
+  // the user's changes are dated, and the other machine's newer ones come in
+  // through the same setters, without a date of their own (`useSharedSettings`).
+  // A new one also needs its validator (`validateSharedSetting`, src/store.ts).
+  const [sleepAfterMs, changeSleepAfter] = useSleepAfter();
   const shared = useSharedSettings({
     loaded,
-    current: sharedValues,
-    apply: applyShared,
     peer: peerState,
+    settings: {
+      autoRestoreSession: {
+        value: autoRestoreSession,
+        set: setAutoRestoreSession,
+      },
+      autoScrollReplyEnabled: {
+        value: autoScrollReplyEnabled,
+        set: setAutoScrollReplyEnabled,
+      },
+      backgroundId: { value: backgroundId, set: setBackgroundId },
+      customPalette: { value: customPalette, set: setCustomPalette },
+      editorProtocol: { value: editorProtocol, set: setEditorProtocol },
+      messageFramesEnabled: {
+        value: messageFramesEnabled,
+        set: setMessageFramesEnabled,
+      },
+      navRailEnabled: { value: navRailEnabled, set: setNavRailEnabled },
+      notifFullscreen: { value: notifFullscreen, set: setNotifFullscreen },
+      notifStyle: { value: notifStyle, set: setNotifStyle },
+      notifWidth: { value: notifWidth, set: setNotifWidth },
+      paletteId: { value: paletteId, set: setPaletteId },
+      promptBarEnabled: { value: promptBarEnabled, set: setPromptBarEnabled },
+      promptButtons: { value: promptButtons, set: setPromptButtons },
+      scrollbackLines: { value: scrollbackLines, set: setScrollbackLines },
+      sleepAfterMs: { value: sleepAfterMs, set: changeSleepAfter },
+      toolDensity: { value: toolDensity, set: setToolDensity },
+      toolbarButtons: { value: toolbarButtons, set: setToolbarButtons },
+    },
   });
   const sharedDates = shared.dates;
   const loadSettingDates = shared.loadDates;
   // What the settings dialog calls: the page's setter, then the date.
+  const changeShared = shared.change;
   const sharedStamp = shared.stamp;
-  const changeShared = useMemo(
-    () => ({
-      autoRestoreSession: (v: boolean) => {
-        setAutoRestoreSession(v);
-        sharedStamp("autoRestoreSession");
-      },
-      autoScrollReplyEnabled: (v: boolean) => {
-        setAutoScrollReplyEnabled(v);
-        sharedStamp("autoScrollReplyEnabled");
-      },
-      backgroundId: (v: BackgroundId) => {
-        setBackgroundId(v);
-        sharedStamp("backgroundId");
-      },
-      customPalette: (v: CustomPalette) => {
-        setCustomPalette(v);
-        // A colour being typed (`#12`) is refused by the other machine: date
-        // the palette only once every colour is whole, so it travels then.
-        if (validateSharedSetting("customPalette", v) !== undefined)
-          sharedStamp("customPalette");
-      },
-      editorProtocol: (v: EditorProtocol) => {
-        setEditorProtocol(v);
-        sharedStamp("editorProtocol");
-      },
-      messageFramesEnabled: (v: boolean) => {
-        setMessageFramesEnabled(v);
-        sharedStamp("messageFramesEnabled");
-      },
-      navRailEnabled: (v: boolean) => {
-        setNavRailEnabled(v);
-        sharedStamp("navRailEnabled");
-      },
-      notifFullscreen: (v: boolean) => {
-        setNotifFullscreen(v);
-        sharedStamp("notifFullscreen");
-      },
-      notifStyle: (v: NotifStyle) => {
-        setNotifStyle(v);
-        sharedStamp("notifStyle");
-      },
-      notifWidth: (v: number) => {
-        setNotifWidth(v);
-        sharedStamp("notifWidth");
-      },
-      paletteId: (v: PaletteId) => {
-        setPaletteId(v);
-        sharedStamp("paletteId");
-      },
-      promptBarEnabled: (v: boolean) => {
-        setPromptBarEnabled(v);
-        sharedStamp("promptBarEnabled");
-      },
-      scrollbackLines: (v: number) => {
-        setScrollbackLines(v);
-        sharedStamp("scrollbackLines");
-      },
-      toolDensity: (v: ToolDensity) => {
-        setToolDensity(v);
-        sharedStamp("toolDensity");
-      },
-    }),
+  // A button edit typed in the editor is applied at once here but dated only
+  // when it ends (`final`), so the other machine never gets half a command.
+  const changeToolbarButtons = useCallback(
+    (next: ToolbarButton[], final = true) => {
+      if (final) changeShared.toolbarButtons(next);
+      else shared.draft.toolbarButtons(next);
+    },
+    [changeShared, shared.draft],
+  );
+  const changePromptButtons = useCallback(
+    (next: ToolbarButton[], final = true) => {
+      if (final) changeShared.promptButtons(next);
+      else shared.draft.promptButtons(next);
+    },
+    [changeShared, shared.draft],
+  );
+  const settleToolbarButtons = useCallback(
+    () => sharedStamp("toolbarButtons"),
+    [sharedStamp],
+  );
+  const settlePromptButtons = useCallback(
+    () => sharedStamp("promptButtons"),
     [sharedStamp],
   );
   const displayTabs = useMemo(
@@ -1697,7 +1631,7 @@ export function App() {
         setAutoRestoreSession(state.autoRestoreSession);
         setAutoSwitchOnLimit(state.autoSwitchOnLimit);
         setNewTabHost(state.newTabHost);
-        loadSettingDates(state.sharedSettingDates);
+        loadSettingDates(seedFirstSync(state.sharedSettingDates, isMacOS));
 
         // The Rust side outlives a webview reload — the freeze watchdog forces
         // one — and pane ids ARE its session ids, so the tabs are rebuilt on
@@ -5145,9 +5079,13 @@ export function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         buttons={toolbarButtons}
-        onChangeButtons={setToolbarButtons}
+        onChangeButtons={changeToolbarButtons}
+        onSettleButtons={settleToolbarButtons}
         promptButtons={promptButtons}
-        onChangePromptButtons={setPromptButtons}
+        onChangePromptButtons={changePromptButtons}
+        onSettlePromptButtons={settlePromptButtons}
+        sleepAfterMs={sleepAfterMs}
+        onChangeSleepAfterMs={changeShared.sleepAfterMs}
         promptBarEnabled={promptBarEnabled}
         onChangePromptBarEnabled={changeShared.promptBarEnabled}
         font={font}

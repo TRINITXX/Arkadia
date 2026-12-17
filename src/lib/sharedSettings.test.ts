@@ -4,12 +4,15 @@ import {
   mergeSharedSettings,
   pickSharedSettings,
   readSettingDates,
+  seedFirstSync,
   stampSetting,
   type SettingDates,
   type SharedSettingKey,
   type ValidateSetting,
 } from "@/lib/sharedSettings";
 import { validateSharedSetting } from "@/store";
+import { reindexOrder } from "@/lib/toolbarTree";
+import type { ToolbarButton } from "@/types";
 
 // Accepts anything but `null`, like a validator with no opinion.
 const lenient: ValidateSetting = (_key, raw) =>
@@ -227,8 +230,244 @@ describe("validateSharedSetting (the store's own rules)", () => {
     expect(ok("customPalette", null)).toBeUndefined();
   });
 
+  it("checks the buttons like the store would, whole or not at all", () => {
+    const tree = [
+      {
+        id: "a",
+        kind: "action",
+        label: "A",
+        icon: "",
+        command: "ls",
+        order: 0,
+      },
+      {
+        id: "f",
+        kind: "folder",
+        label: "F",
+        icon: "folder",
+        order: 1,
+        children: [
+          {
+            id: "b",
+            kind: "action",
+            label: "B",
+            icon: "",
+            command: "",
+            order: 0,
+          },
+        ],
+      },
+    ];
+    for (const key of ["toolbarButtons", "promptButtons"] as const) {
+      expect(ok(key, tree)).toEqual(tree);
+      expect(ok(key, [])).toEqual([]);
+      expect(
+        ok(key, [tree[0], { ...tree[0], id: "z", command: 3 }]),
+      ).toBeUndefined();
+      expect(ok(key, "ls")).toBeUndefined();
+      expect(ok(key, null)).toBeUndefined();
+    }
+  });
+
+  it("takes the chats' sleep delay among the choices, « never » (null) included", () => {
+    expect(ok("sleepAfterMs", 15 * 60_000)).toBe(15 * 60_000);
+    expect(ok("sleepAfterMs", 60 * 60_000)).toBe(60 * 60_000);
+    expect(ok("sleepAfterMs", null)).toBeNull();
+    expect(ok("sleepAfterMs", 12_345)).toBeUndefined();
+    expect(ok("sleepAfterMs", "15")).toBeUndefined();
+    expect(ok("sleepAfterMs", undefined)).toBeUndefined();
+    expect(ok("sleepAfterMs", Number.NaN)).toBeUndefined();
+  });
+
   it("has a rule for every shared key", () => {
     for (const key of SHARED_SETTINGS)
       expect(() => validateSharedSetting(key, undefined)).not.toThrow();
+  });
+});
+
+describe("the buttons as a shared setting", () => {
+  const button = (id: string, order = 0): ToolbarButton => ({
+    id,
+    kind: "action",
+    label: id,
+    icon: "play",
+    command: `run ${id}`,
+    order,
+  });
+  const tree = (): ToolbarButton[] =>
+    reindexOrder([
+      button("a"),
+      {
+        id: "f",
+        kind: "folder",
+        label: "F",
+        icon: "folder",
+        order: 0,
+        children: [button("b"), button("c")],
+      },
+    ]);
+
+  /** What the other machine reads: the payload, through the wire's JSON. */
+  const overTheWire = (values: Record<string, unknown>, at: SettingDates) =>
+    JSON.parse(JSON.stringify({ values, at })) as unknown;
+
+  it("round-trips through the wire, folders, order and keys intact", () => {
+    const pc1 = tree();
+    pc1.push({
+      ...button("k", 2),
+      mode: "keys",
+      keys: [27, 91, 90],
+      keysLabel: "Shift+Tab",
+    });
+    const incoming = overTheWire(
+      { toolbarButtons: pc1, promptButtons: [] },
+      { toolbarButtons: 400, promptButtons: 400 },
+    );
+    const merge = mergeSharedSettings(
+      incoming,
+      { toolbarButtons: [button("old")], promptButtons: [] },
+      {},
+      validateSharedSetting,
+    );
+    expect(merge.changes).toEqual({ toolbarButtons: pc1 });
+    expect(merge.dates).toEqual({ toolbarButtons: 400, promptButtons: 400 });
+  });
+
+  it("takes the newest edit, button by button list", () => {
+    const mac = [button("m")];
+    const merge = mergeSharedSettings(
+      overTheWire(
+        { toolbarButtons: tree(), promptButtons: [button("p")] },
+        { toolbarButtons: 100, promptButtons: 300 },
+      ),
+      { toolbarButtons: mac, promptButtons: [] },
+      { toolbarButtons: 200, promptButtons: 200 },
+      validateSharedSetting,
+    );
+    // The Mac edited its toolbar since (200 > 100); pc1 edited its prompt bar since.
+    expect(merge.changes).toEqual({ promptButtons: [button("p")] });
+    expect(merge.dates).toEqual({ toolbarButtons: 200, promptButtons: 300 });
+  });
+
+  it("refuses a malformed list whole and leaves the date alone", () => {
+    const broken = [button("a"), { ...button("b"), command: 42 }];
+    const merge = mergeSharedSettings(
+      overTheWire({ toolbarButtons: broken }, { toolbarButtons: 900 }),
+      { toolbarButtons: [button("m")] },
+      { toolbarButtons: 5 },
+      validateSharedSetting,
+    );
+    expect(merge.changes).toEqual({});
+    expect(merge.dates).toEqual({ toolbarButtons: 5 });
+  });
+
+  it("does not echo a list it just took", () => {
+    const incoming = overTheWire(
+      { toolbarButtons: tree() },
+      { toolbarButtons: 400 },
+    );
+    const first = mergeSharedSettings(incoming, {}, {}, validateSharedSetting);
+    const back = mergeSharedSettings(
+      {
+        values: { toolbarButtons: first.changes.toolbarButtons },
+        at: first.dates,
+      },
+      { toolbarButtons: tree() },
+      { toolbarButtons: 400 },
+      validateSharedSetting,
+    );
+    expect(back.changes).toEqual({});
+  });
+});
+
+describe("the first sync of the buttons and of the sleep delay", () => {
+  it("gives pc1 a date of 1 where it has none, and the Mac none", () => {
+    const keys = ["promptButtons", "sleepAfterMs", "toolbarButtons"] as const;
+    const pc1 = seedFirstSync({ paletteId: 40 }, false);
+    expect(pc1).toEqual({
+      paletteId: 40,
+      promptButtons: 1,
+      sleepAfterMs: 1,
+      toolbarButtons: 1,
+    });
+    for (const key of keys) expect(pc1[key]).toBe(1);
+    const saved = { paletteId: 40 };
+    expect(seedFirstSync(saved, true)).toBe(saved);
+  });
+
+  it("keeps a date already there, and returns the same object when all are", () => {
+    const dated = { promptButtons: 7, sleepAfterMs: 8, toolbarButtons: 9 };
+    expect(seedFirstSync(dated, false)).toBe(dated);
+    expect(seedFirstSync({ toolbarButtons: 9 }, false).toolbarButtons).toBe(9);
+  });
+
+  it("pc1's list reaches an undated Mac, never the other way round", () => {
+    const pc1Buttons = [
+      {
+        id: "a",
+        kind: "action",
+        label: "A",
+        icon: "",
+        command: "ls",
+        order: 0,
+      },
+    ];
+    const macButtons = [
+      {
+        id: "m",
+        kind: "action",
+        label: "M",
+        icon: "",
+        command: "pwd",
+        order: 0,
+      },
+    ];
+    const pc1Dates = seedFirstSync({}, false);
+    const macDates = seedFirstSync({}, true);
+    const toMac = mergeSharedSettings(
+      { values: { toolbarButtons: pc1Buttons }, at: pc1Dates },
+      { toolbarButtons: macButtons },
+      macDates,
+      validateSharedSetting,
+    );
+    expect(toMac.changes).toEqual({ toolbarButtons: pc1Buttons });
+    const toPc1 = mergeSharedSettings(
+      { values: { toolbarButtons: macButtons }, at: macDates },
+      { toolbarButtons: pc1Buttons },
+      pc1Dates,
+      validateSharedSetting,
+    );
+    expect(toPc1.changes).toEqual({});
+  });
+
+  it("a real edit beats pc1's seed, on the Mac or later on pc1", () => {
+    const pc1Buttons = [
+      {
+        id: "a",
+        kind: "action",
+        label: "A",
+        icon: "",
+        command: "ls",
+        order: 0,
+      },
+    ];
+    const macButtons = [
+      {
+        id: "m",
+        kind: "action",
+        label: "M",
+        icon: "",
+        command: "pwd",
+        order: 0,
+      },
+    ];
+    const edited = stampSetting({}, "toolbarButtons", 1_800_000_000_000);
+    const toPc1 = mergeSharedSettings(
+      { values: { toolbarButtons: macButtons }, at: edited },
+      { toolbarButtons: pc1Buttons },
+      seedFirstSync({}, false),
+      validateSharedSetting,
+    );
+    expect(toPc1.changes).toEqual({ toolbarButtons: macButtons });
   });
 });
