@@ -110,9 +110,10 @@ const busy: AgentStateValue = { kind: "busy" };
 const states: Record<string, AgentStateValue> = {
   "t1-p": busy,
   "t2-p": { kind: "waiting", session_id: "s2", questionPending: true },
-  "t3-p": busy,
+  // A visual's choices wait: the red ring, busy and waiting.
+  "t3-p": { kind: "waiting", session_id: "s3", visualPending: true },
   "t4-p": { kind: "waiting", session_id: "s4", sessionDone: true },
-  "t5-p": busy,
+  "t5-p": { kind: "busy", visualPending: true },
   "t7-p": { kind: "waiting", session_id: "s7" },
 };
 

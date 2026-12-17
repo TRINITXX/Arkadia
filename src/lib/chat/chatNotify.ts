@@ -9,6 +9,8 @@ import {
   isStandIn,
   visibleUserText,
 } from "@/lib/chat/chatState";
+import { usesChoiceKit } from "@/lib/chat/visualKit";
+import { VISUAL_TOOL_NAME } from "@chat-server/visualHtml";
 
 /**
  * When a chat pane notifies, from its events alone: no hook writes for a
@@ -77,6 +79,12 @@ export interface ChatNotifyTrack {
   /** The ❓ round the sheet shows waits for the user, from a turn's end
    *  until his next message (`roundAsked`, no `replyError`). */
   roundPending: boolean;
+  /** A visual with the choice kit (`ark-choice`) shown since the user's last
+   *  message: its options wait for his pick. */
+  visualAsked: boolean;
+  /** That visual waits for the user, from a turn's end until his next
+   *  message: the badge's red ring (Alexis, 17/12/2026). */
+  visualPending: boolean;
   /** Claude's last turn ended on the 🏁 line (`isSessionDoneText`), and the
    *  user sent nothing since: the badge's checkered flag. */
   sessionDone: boolean;
@@ -99,6 +107,8 @@ export const EMPTY_TRACK: ChatNotifyTrack = {
   limited: false,
   silenced: false,
   roundPending: false,
+  visualAsked: false,
+  visualPending: false,
   sessionDone: false,
   asks: [],
   monitors: {},
@@ -201,6 +211,14 @@ function textsOf(message: JsonObject): string[] {
     .filter((t) => !isStandIn(message, t));
 }
 
+/** A `show_visual` call whose page offers the kit's choices. */
+function asksChoice(block: JsonObject): boolean {
+  if (block.type !== "tool_use" || block.name !== VISUAL_TOOL_NAME)
+    return false;
+  const html = obj(block.input).html;
+  return typeof html === "string" && usesChoiceKit(html);
+}
+
 /** One assistant message of the main loop (Claude Code sends one per block). */
 function addAssistant(t: ChatNotifyTrack, m: JsonObject): ChatNotifyTrack {
   const message = obj(m.message);
@@ -222,6 +240,7 @@ function addAssistant(t: ChatNotifyTrack, m: JsonObject): ChatNotifyTrack {
     // A round in any reply of the turn, not only its last words.
     turnRound: t.turnRound || asks,
     roundAsked: t.roundAsked || asks,
+    visualAsked: t.visualAsked || blocks.some(asksChoice),
   };
 }
 
@@ -304,6 +323,18 @@ function historyRound(
   return { roundAsked: false, replyError: replyError ?? false };
 }
 
+/** A resumed session's choice visual, shown since the user's last message. */
+function historyVisual(messages: JsonObject[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.parent_tool_use_id) continue;
+    if (m.type === "user" && typedByUser(m)) return false;
+    if (m.type !== "assistant") continue;
+    if (arr(obj(m.message).content).map(obj).some(asksChoice)) return true;
+  }
+  return false;
+}
+
 /**
  * A resumed session closed by Claude (🏁) and not written to since: its
  * latest reply of the main loop, after the user's last message, is the
@@ -379,6 +410,8 @@ function endTurn(
     // `lastReplyRound`: the round stays until the user answers, whatever
     // later turns say (its questions may span several replies).
     roundPending: t.roundAsked && !t.replyError,
+    // Its card stays in the column whatever comes after: until he writes.
+    visualPending: t.visualAsked,
     // Every end says it anew: a later turn that ends otherwise clears it.
     sessionDone: !t.replyError && isSessionDoneText(t.endText),
     // Those that ended are gone from the shells.
@@ -442,6 +475,8 @@ function addSdk(
         roundAsked: false,
         endText: null,
         roundPending: false,
+        visualAsked: false,
+        visualPending: false,
         sessionDone: false,
       });
     case "result":
@@ -486,6 +521,8 @@ function step(
         turnRound: false,
         roundAsked: false,
         roundPending: false,
+        visualAsked: false,
+        visualPending: false,
         sessionDone: false,
       };
       if (!t.busy) return quiet({ ...sent, opener: "user" });
@@ -522,10 +559,13 @@ function step(
     case "history": {
       if (event.agentId || event.older || event.unreachable) return quiet(t);
       const past = historyRound(event.messages);
+      const visual = historyVisual(event.messages);
       return quiet({
         ...t,
         ...past,
         roundPending: past.roundAsked && !past.replyError,
+        visualAsked: visual,
+        visualPending: visual,
         sessionDone: historyDone(event.messages),
       });
     }
@@ -562,8 +602,8 @@ export function stepChatNotify(
 /**
  * A chat pane's badge rings, from its own state (the hook writes no pane map
  * for a chat): blue while a background shell runs, green while a ❓ round
- * or an AskUserQuestion waits, and the checkered flag once Claude closed the
- * session (🏁). Busy (amber) is already in its title (`chatTitle`): no count
+ * or an AskUserQuestion waits, red while a visual's choices wait, and the
+ * checkered flag once Claude closed the session (🏁). Busy (amber) is already in its title (`chatTitle`): no count
  * here.
  */
 export function chatRing(
@@ -575,6 +615,7 @@ export function chatRing(
     shells: activity.shells.length,
     question:
       track.roundPending || (activity.pending > 0 && track.asks.length > 0),
+    visual: track.visualPending,
     done: track.sessionDone,
   };
 }

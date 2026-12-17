@@ -6,7 +6,7 @@ interface AgentBadgeProps {
   inline?: boolean;
 }
 
-type Ring = "question" | "shell" | "artifact";
+type Ring = "question" | "visual" | "shell" | "artifact";
 
 // Rings stack outward, innermost first: the outline, then ::after, then
 // ::before. Each keeps a gap (outline-offset and the pseudo-elements' inset
@@ -22,6 +22,11 @@ const RING_COLORS: Record<Ring, string[]> = {
     " outline-emerald-400",
     " after:border-emerald-400",
     " before:border-emerald-400",
+  ],
+  visual: [
+    " outline-red-500",
+    " after:border-red-500",
+    " before:border-red-500",
   ],
   shell: [
     " outline-blue-400",
@@ -50,16 +55,22 @@ export function AgentBadge({
 }: AgentBadgeProps) {
   if (state.kind === "none" || state.kind === "idle") return null;
   // Questions Claude asked and the user hasn't answered: green ring. A
-  // background shell still open while Claude waits: blue ring. An artifact
-  // open in the tab: violet ring.
+  // visual whose choices wait for him: red ring (orange would blend into
+  // the busy dot). A background shell still open while Claude waits: blue
+  // ring. An artifact open in the tab: violet ring. The tooltip names them
+  // all, the one a fourth layer would need included.
   const question = !!state.questionPending;
+  const visual = !!state.visualPending;
   const shell = state.kind === "waiting" && !!state.shellRunning;
   const artifact = !!state.artifactOpen;
   const rings: Ring[] = [];
   if (question) rings.push("question");
+  if (visual) rings.push("visual");
   if (shell) rings.push("shell");
   if (artifact) rings.push("artifact");
+  // Three layers at most: the outermost ring of four is left out.
   const ringCls = rings
+    .slice(0, RING_LAYERS.length)
     .map((ring, layer) => RING_LAYERS[layer] + RING_COLORS[ring][layer])
     .join("");
   // Claude closed the session (🏁) and nothing was sent since.
@@ -79,6 +90,7 @@ export function AgentBadge({
         ? "Session finie, tu peux la fermer"
         : "Claude attend une réponse",
     ...(question ? ["des questions t'attendent"] : []),
+    ...(visual ? ["une maquette attend ton choix"] : []),
     ...(shell ? ["un shell tourne en arrière-plan"] : []),
     ...(artifact ? ["un artefact est ouvert"] : []),
   ].join(" · ");

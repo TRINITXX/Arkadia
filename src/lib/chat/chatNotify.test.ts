@@ -489,6 +489,70 @@ describe("chatRing", () => {
   });
 });
 
+describe("a visual's choices waiting (red ring)", () => {
+  const visual = (html: string) => ({
+    type: "assistant",
+    message: {
+      content: [
+        {
+          type: "tool_use",
+          id: "v1",
+          name: "mcp__arkadia__show_visual",
+          input: { title: "Maquettes", html },
+        },
+      ],
+    },
+  });
+  const choice = visual(
+    '<div class="ark-choice"><div class="ark-question" data-title="Q"><div class="ark-option">A</div></div></div>',
+  );
+  const chart = visual("<canvas></canvas>");
+  const history = (messages: JsonObject[]): ChatEvent => ({
+    type: "history",
+    chatId: "c",
+    messages,
+    truncated: false,
+  });
+
+  it("rings once the turn that showed it ends, until the user writes", () => {
+    const shown = run([sent(), sdk(choice)]);
+    expect(chatRing(shown.track, shown.activity).visual).toBe(false);
+    const ended = run([sent(), sdk(choice), said("Choisis."), result()]);
+    expect(chatRing(ended.track, ended.activity).visual).toBe(true);
+    const later = run([
+      sent(),
+      sdk(choice),
+      result(),
+      report,
+      said("Le rapport est arrivé."),
+      result(),
+    ]);
+    expect(chatRing(later.track, later.activity).visual).toBe(true);
+    const answered = run([sent(), sdk(choice), result(), sent()]);
+    expect(chatRing(answered.track, answered.activity).visual).toBe(false);
+  });
+
+  it("never rings for a visual without choices nor a subagent's", () => {
+    const plain = run([sent(), sdk(chart), result()]);
+    expect(chatRing(plain.track, plain.activity).visual).toBe(false);
+    const sub = run([
+      sent(),
+      sdk({ ...choice, parent_tool_use_id: "a1" }),
+      result(),
+    ]);
+    expect(chatRing(sub.track, sub.activity).visual).toBe(false);
+  });
+
+  it("rings for a resumed session's unanswered choice, not an answered one", () => {
+    const open = run([history([choice])]);
+    expect(chatRing(open.track, open.activity).visual).toBe(true);
+    const answered = run([
+      history([choice, { type: "user", message: { content: "La B" } }]),
+    ]);
+    expect(chatRing(answered.track, answered.activity).visual).toBe(false);
+  });
+});
+
 describe("a session Claude closed (🏁)", () => {
   const closing =
     "C'est fait.\n\n🏁 Cette session est finie, tu peux la fermer.";

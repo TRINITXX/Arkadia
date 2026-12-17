@@ -41,6 +41,7 @@ export function watchChatNotify(
     if (
       last?.shells === next.shells &&
       last.question === next.question &&
+      last.visual === next.visual &&
       last.done === next.done
     )
       return;

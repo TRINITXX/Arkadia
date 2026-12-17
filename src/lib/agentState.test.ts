@@ -8,6 +8,7 @@ import {
   withBackgroundTasks,
   withOpenArtifact,
   withPendingQuestion,
+  withPendingVisual,
   withSessionDone,
   type AgentStateValue,
 } from "@/lib/agentState";
@@ -120,6 +121,27 @@ describe("aggregate", () => {
       ]),
     ).toEqual({ kind: "busy", artifactOpen: true, questionPending: true });
   });
+
+  it("carries a visual ring found on another waiting pane", () => {
+    const waiting = { kind: "waiting", session_id: "a" } as const;
+    expect(
+      aggregate([
+        waiting,
+        { kind: "waiting", session_id: "b", visualPending: true },
+      ]),
+    ).toEqual({ kind: "waiting", session_id: "b", visualPending: true });
+    expect(
+      aggregate([
+        { kind: "busy", visualPending: true },
+        { kind: "busy", questionPending: true },
+      ]),
+    ).toEqual({
+      kind: "busy",
+      artifactOpen: false,
+      visualPending: true,
+      questionPending: true,
+    });
+  });
 });
 
 describe("a finished session (🏁)", () => {
@@ -200,6 +222,19 @@ describe("withOpenArtifact", () => {
     expect(withOpenArtifact(busy, false)).toBe(busy);
     const idle = { kind: "idle", session_id: "" } as const;
     expect(withOpenArtifact(idle, true)).toBe(idle);
+  });
+});
+
+describe("withPendingVisual", () => {
+  it("rings a busy or waiting pane while a visual's choices wait, never an idle one", () => {
+    expect(withPendingVisual({ kind: "busy" }, true)).toEqual({
+      kind: "busy",
+      visualPending: true,
+    });
+    const waiting = { kind: "waiting", session_id: "" } as const;
+    expect(withPendingVisual(waiting, false)).toBe(waiting);
+    const idle = { kind: "idle", session_id: "" } as const;
+    expect(withPendingVisual(idle, true)).toBe(idle);
   });
 });
 

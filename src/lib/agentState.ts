@@ -8,6 +8,7 @@ export type AgentStateValue =
       tool?: string | null;
       artifactOpen?: boolean;
       questionPending?: boolean;
+      visualPending?: boolean;
     }
   | {
       kind: "waiting";
@@ -15,6 +16,8 @@ export type AgentStateValue =
       shellRunning?: boolean;
       artifactOpen?: boolean;
       questionPending?: boolean;
+      /** A visual's choices (`ark-choice`) wait for the user: chat panes only. */
+      visualPending?: boolean;
       /** Claude's last reply closed the session (🏁): it needs nothing more. */
       sessionDone?: boolean;
     };
@@ -95,6 +98,8 @@ export interface PaneBackground {
   count: number;
   shells: number;
   question: boolean;
+  /** A visual's choices wait for the user: chat panes only (`chatRing`). */
+  visual?: boolean;
   /** Claude ended its last reply with 🏁: chat panes only (`chatRing`). */
   done?: boolean;
 }
@@ -124,6 +129,18 @@ export function withPendingQuestion(
   return { ...state, questionPending: true };
 }
 
+// Claude showed a visual whose choices the user hasn't made yet: the badge
+// gets a red ring, amber included (Alexis, 17/12/2026: he missed
+// mockups waiting for his pick).
+export function withPendingVisual(
+  state: AgentStateValue,
+  visualPending: boolean,
+): AgentStateValue {
+  if ((state.kind !== "busy" && state.kind !== "waiting") || !visualPending)
+    return state;
+  return { ...state, visualPending: true };
+}
+
 // Claude's last reply says the session is over (🏁 last line) and the user
 // sent nothing since: the waiting badge turns into a checkered flag. Only a
 // waiting pane: a busy one is at work again.
@@ -141,6 +158,8 @@ const hasArtifactRing = (s: AgentStateValue) =>
   (s.kind === "busy" || s.kind === "waiting") && !!s.artifactOpen;
 const hasQuestionRing = (s: AgentStateValue) =>
   (s.kind === "busy" || s.kind === "waiting") && !!s.questionPending;
+const hasVisualRing = (s: AgentStateValue) =>
+  (s.kind === "busy" || s.kind === "waiting") && !!s.visualPending;
 
 export function aggregate(states: AgentStateValue[]): AgentStateValue {
   // waiting outranks busy because it requires user action (AskUserQuestion,
@@ -156,12 +175,13 @@ export function aggregate(states: AgentStateValue[]): AgentStateValue {
   const level = (s: AgentStateValue) =>
     s.kind === "waiting" && s.sessionDone ? 3 : order[s.kind];
   // Between two panes of the same kind, the one with more rings (shell open,
-  // artifact open, question pending) wins.
+  // artifact open, question or visual pending) wins.
   const rank = (s: AgentStateValue) =>
-    level(s) * 4 +
+    level(s) * 5 +
     Number(hasShellRing(s)) +
     Number(hasArtifactRing(s)) +
-    Number(hasQuestionRing(s));
+    Number(hasQuestionRing(s)) +
+    Number(hasVisualRing(s));
   const best = states.reduce<AgentStateValue>(
     (top, s) => (rank(s) > rank(top) ? s : top),
     { kind: "none" },
@@ -173,14 +193,19 @@ export function aggregate(states: AgentStateValue[]): AgentStateValue {
   const shell = peers.some(hasShellRing);
   const artifact = peers.some(hasArtifactRing);
   const question = peers.some(hasQuestionRing);
+  const visual = peers.some(hasVisualRing);
   if (
     shell === hasShellRing(best) &&
     artifact === hasArtifactRing(best) &&
-    question === hasQuestionRing(best)
+    question === hasQuestionRing(best) &&
+    visual === hasVisualRing(best)
   )
     return best;
   // Only a ring found sets its flag: a pane without any keeps its shape.
-  const asked = question ? { questionPending: true } : {};
+  const asked = {
+    ...(question ? { questionPending: true } : {}),
+    ...(visual ? { visualPending: true } : {}),
+  };
   if (best.kind === "waiting")
     return { ...best, shellRunning: shell, artifactOpen: artifact, ...asked };
   if (best.kind === "busy")

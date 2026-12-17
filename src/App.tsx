@@ -162,6 +162,7 @@ import {
   withBackgroundTasks,
   withOpenArtifact,
   withPendingQuestion,
+  withPendingVisual,
   withSessionDone,
   type AgentStateValue,
   type PaneBackground,
@@ -470,12 +471,15 @@ export function App() {
         if (fromTitle) {
           const bg = pane.chat ? chatRings[paneId] : backgroundTasks[paneId];
           merged[paneId] = withSessionDone(
-            withPendingQuestion(
-              withBackgroundShells(
-                withBackgroundTasks(fromTitle, bg?.count ?? 0),
-                bg?.shells ?? 0,
+            withPendingVisual(
+              withPendingQuestion(
+                withBackgroundShells(
+                  withBackgroundTasks(fromTitle, bg?.count ?? 0),
+                  bg?.shells ?? 0,
+                ),
+                bg?.question ?? false,
               ),
-              bg?.question ?? false,
+              bg?.visual ?? false,
             ),
             bg?.done ?? false,
           );
