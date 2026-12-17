@@ -852,6 +852,23 @@ button.chat-visual-ver:hover { color: var(--chat-ink); }
 .chat-sheet-q.chat-inline-q .ft .nx { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; border: 1px solid #31353b; border-radius: 8px; background: transparent; color: var(--chat-ink); font: inherit; font-size: 12.5px; padding: 3px 8px 3px 10px; cursor: pointer; transition: border-color .12s ease-out, background-color .12s ease-out; }
 .chat-sheet-q.chat-inline-q .ft .nx:hover { border-color: #464a51; background: #222529; }
 .chat-sheet-q.chat-inline-q .ft .nx .lucide { width: 14px; height: 14px; }
+/* Every question answered by the user's next message: a line each, his answer in a green pill (the user's pick B of 17/12/2026). Green as his own words. */
+.chat-sheet-q.chat-recap-q { border-color: #2a4a37; }
+.chat-sheet-q.chat-recap-q .hd { padding: 7px 6px 7px 8px; }
+.chat-sheet-q.chat-recap-q .hd .title .lucide { color: #22c55e; }
+.chat-sheet-q.chat-recap-q .recap { display: flex; flex-direction: column; padding: 6px 10px 0; }
+.chat-sheet-q.chat-recap-q .row { display: grid; grid-template-columns: auto minmax(30%, 1fr) auto; align-items: center; gap: 10px; padding: 6px 4px; border-bottom: 1px solid #25282d; font-size: 13.5px; }
+.chat-sheet-q.chat-recap-q .row:last-child { border-bottom: 0; }
+.chat-sheet-q.chat-recap-q .row .n { min-width: 20px; color: var(--chat-mute); font-size: 12.5px; font-weight: 600; }
+.chat-sheet-q.chat-recap-q .row .t { color: var(--chat-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-sheet-q.chat-recap-q .row .a { display: inline-flex; align-items: center; gap: 6px; max-width: 340px; padding: 2px 10px 2px 7px; border: 1px solid #2f8f57; border-radius: 12px; background: #17291f; color: #e9fbe9; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.chat-sheet-q.chat-recap-q .row .a .lucide { width: 12px; height: 12px; flex-shrink: 0; color: #22c55e; }
+/* Its questions opened again: the answer he sent wears a green « Envoyée ». */
+.chat-sheet-q .opt.sent:not(.on) { border-color: #2f8f57; }
+.chat-sheet-q .opt .sent-tag { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: auto; color: #6fd39a; font-size: 12px; white-space: nowrap; }
+.chat-sheet-q .opt .sent-tag .lucide { width: 12px; height: 12px; }
+.chat-sheet-q .sent-words { font-size: 13px; color: var(--chat-dim); }
+.chat-sheet-q .sent-words b { color: #6fd39a; font-weight: 600; }
 /* A narrow pane (under ~500 px): the switch and the input's chips as icons, the switch above the column, not over it. */
 /* The conversation's map on its right edge: a tick per message, a visual framed at its height (ChatMinimap, the user's pick 12 of 01/11/2026). */
 .chat-minimap { position: absolute; right: 14px; width: 12px; z-index: 2; }

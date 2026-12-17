@@ -1,6 +1,7 @@
 import type { LightboxContent } from "@/components/modern/ImageThumb";
 import type { ToastFn } from "@/components/modern/MarkdownContent";
 import { ChatReplyText } from "@/components/chat/chat-reply-text";
+import type { SentReply } from "@/lib/chat/chatAnswerLines";
 import type { ImageRef } from "@/lib/imageGallery";
 
 const NO_IMAGES: ImageRef[] = [];
@@ -16,6 +17,7 @@ export function ChatStepReply({
   text,
   bare,
   streaming,
+  sent,
   past,
   peeks,
   cwd,
@@ -27,6 +29,8 @@ export function ChatStepReply({
   bare: boolean;
   /** Still being written (`ChatReplyText`). */
   streaming?: boolean;
+  /** The user's messages after it (`ChatReplyText`). */
+  sent?: readonly SentReply[];
   /** Said before the exchange under way: before the user's last message taken. */
   past: boolean;
   /** Its icons: the bulb of its thinking, the wrench of its tools. */
@@ -42,6 +46,7 @@ export function ChatStepReply({
         text={text}
         bare={bare}
         streaming={streaming}
+        sent={sent}
         cwd={cwd}
         refs={NO_IMAGES}
         onOpen={onOpen}

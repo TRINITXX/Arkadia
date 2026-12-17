@@ -35,6 +35,7 @@ import { ChatUserBody } from "@/components/chat/chat-user-body";
 import { ChatVisualCard } from "@/components/chat/chat-visual-card";
 import { ChatWorkGroup } from "@/components/chat/chat-work-group";
 import { ChatLiveThought } from "@/components/chat/chat-live-thought";
+import { sentAfter } from "@/lib/chat/chatAnswerLines";
 import {
   drawnUnits,
   foldActivity,
@@ -191,6 +192,8 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, [whole]);
   const drawn = whole ? units : units.slice(-TAIL_ROWS);
   const gallery = useMemo(() => chatGallery(items, cwd), [items, cwd]);
+  // What answered each reply's questions: the user's next message.
+  const sent = useMemo(() => sentAfter(items), [items]);
   const versions = useMemo(() => visualVersions(items), [items]);
   // The images Claude's tools look at or make, on the line of the reply
   // they go behind, in view without opening its wrench (the user's ask of
@@ -317,6 +320,7 @@ export const ChatTimeline = memo(function ChatTimeline({
               text={unit.item.text}
               bare={bareReplyIds.includes(unit.item.id)}
               streaming={unit.item.streaming}
+              sent={sent.get(unit.item.id)}
               past={!places.current.has(unit.item.id)}
               peeks={peeks(unit.item.id, unit.item.text)}
               cwd={cwd}
@@ -341,6 +345,7 @@ export const ChatTimeline = memo(function ChatTimeline({
               text={unit.item.text}
               bare={bareReplyIds.includes(unit.item.id)}
               streaming={unit.item.streaming}
+              sent={sent.get(unit.item.id)}
               cwd={cwd}
               refs={replyRefs(unit.item.id)}
               onOpen={onOpen}

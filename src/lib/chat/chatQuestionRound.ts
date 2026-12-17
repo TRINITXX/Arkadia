@@ -641,7 +641,11 @@ const parsed = new WeakMap<
   { text: string; questions: RoundQuestion[] }
 >();
 
-function replyQuestions(item: { id: string; text: string }): RoundQuestion[] {
+/** A reply's questions, parsed once per text (kept by item). */
+export function replyQuestions(item: {
+  id: string;
+  text: string;
+}): RoundQuestion[] {
   const kept = parsed.get(item);
   if (kept?.text === item.text) return kept.questions;
   const questions = parseQuestionRound(item.text, item.id);

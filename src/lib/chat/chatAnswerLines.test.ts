@@ -3,12 +3,16 @@ import {
   holdsCommand,
   inputLine,
   liveOwners,
+  lastSentAnswer,
   readAnswerLine,
+  sentAfter,
+  sentAnswer,
   withAnswerLine,
   withReplyLines,
   withSheetAnswers,
 } from "@/lib/chat/chatAnswerLines";
 import { EMPTY_DRAFT, type DraftImage } from "@/lib/chat/chatDrafts";
+import type { ChatItem } from "@/lib/chat/chatState";
 import {
   parseQuestionRound,
   roundReplyLines,
@@ -182,5 +186,88 @@ describe("the sheet's send", () => {
     const whole = withSheetAnswers(draft, lines, [image(1)]);
     expect(whole.text).toBe("Vois [Image #1]\nQ1 : comme ça [Image #2]");
     expect(whole.images.map((img) => img.n)).toEqual([1, 2]);
+  });
+});
+
+describe("the answers sent after a reply", () => {
+  const text = (id: string, said = ""): ChatItem => ({
+    kind: "text",
+    id,
+    text: said,
+    streaming: false,
+  });
+  const user = (id: string, said: string, more = {}): ChatItem =>
+    ({ kind: "user", id, text: said, images: 0, at: 5, ...more }) as ChatItem;
+  const asking = "❓ Question 1 sur 1.\n\nOn y va ?\n\na) Oui b) Non";
+
+  it("takes the messages Claude has, until he asks again after one", () => {
+    const sent = sentAfter([
+      text("r1", asking),
+      text("r2"),
+      user("u1", "Q1 : a) Oui"),
+      text("r3"),
+      user("u2", "Q1 : b) Non", { at: 9 }),
+      text("r4", asking),
+      user("u3", "Q1 : a) Oui", { queued: true }),
+    ]);
+    expect(sent.get("r1")).toEqual([
+      { text: "Q1 : a) Oui", at: 5 },
+      { text: "Q1 : b) Non", at: 9 },
+    ]);
+    expect(sent.get("r2")).toBe(sent.get("r1"));
+    expect(sent.get("r3")).toEqual([{ text: "Q1 : b) Non", at: 9 }]);
+    expect(sent.has("r4")).toBe(false);
+  });
+
+  it("parts rounds at a command, skips what Claude never had", () => {
+    const sent = sentAfter([
+      text("r1", asking),
+      {
+        kind: "command",
+        id: "c1",
+        name: "context",
+        args: "",
+        absorbed: [],
+      },
+      text("r2", asking),
+      user("u1", "Q1 : b) Non", { dropped: true }),
+      user("u2", "Q1 : b) Non", { held: true }),
+      user("u3", "Q1 : a) Oui"),
+    ]);
+    expect(sent.has("r1")).toBe(false);
+    expect(sent.get("r2")).toEqual([{ text: "Q1 : a) Oui", at: 5 }]);
+  });
+
+  it("keeps a round asked over two replies whole", () => {
+    const sent = sentAfter([
+      text("r1", asking),
+      text("r2", asking),
+      user("u1", "Q1 : a) Oui"),
+    ]);
+    expect(sent.get("r1")).toBe(sent.get("r2"));
+  });
+
+  it("reads each question's line: its pick, or words of its own", () => {
+    const said = "Envoie-le.\nQ1 : b) La 10, ce matin\r\nQ2 : plutôt 10 €";
+    expect(sentAnswer(said, q1)).toEqual({
+      said: "b) La 10, ce matin",
+      pick: "b",
+    });
+    expect(sentAnswer(said, q2)).toEqual({ said: "plutôt 10 €", pick: null });
+    expect(sentAnswer("Q1 : ", q1)).toBeNull();
+    expect(sentAnswer("Envoie-le.", q2)).toBeNull();
+  });
+
+  it("lets a correction win, with its time", () => {
+    const msgs = [
+      { text: "Q1 : a) La 1\nQ2 : a) Oui", at: 5 },
+      { text: "Pardon :\nQ1 : c) La 3", at: 9 },
+    ];
+    expect(lastSentAnswer(msgs, q1)).toEqual({
+      said: "c) La 3",
+      pick: "c",
+      at: 9,
+    });
+    expect(lastSentAnswer(msgs, q2)?.at).toBe(5);
   });
 });

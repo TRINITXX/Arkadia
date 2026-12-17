@@ -729,6 +729,11 @@ const SCENARIOS: Record<string, () => ChatState> = {
   grill: () => replay(grillEvents()),
   grilltall: () => replay(grillEvents(TALL_ROUND)),
   series: () => replay(grillEvents(SERIES_ROUND)),
+  // The round answered by the next message: whole, then half.
+  "series-done": () =>
+    replay(grillEvents(SERIES_ROUND, "Q1 : b) La 2\nQ2 : a) Oui")),
+  "series-half": () =>
+    replay(grillEvents(SERIES_ROUND, "Envoie-le ce matin.\nQ1 : b) La 2")),
   days: () => replay(dayEvents()),
   older: () => replay([...olderStart(), ...dayEvents()]),
   empty: () => EMPTY_CHAT,

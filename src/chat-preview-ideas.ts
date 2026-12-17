@@ -52,12 +52,20 @@ export const GRILL_ROUND = [
   "➡️ Une semaine.",
 ].join("\n");
 
-export function grillEvents(round = GRILL_ROUND): ChatEvent[] {
+export function grillEvents(round = GRILL_ROUND, answer?: string): ChatEvent[] {
   const now = Date.now();
   return [
     said("Prépare la reprise des chats après un rechargement.", now - 60_000),
     reply("grill-a1", round, now - 40_000),
     done(now - 39_000),
+    // The user's answer, then Claude's next word: the round is past.
+    ...(answer
+      ? [
+          said(answer, now - 20_000),
+          reply("grill-a2", "C'est noté, je m'en occupe.", now - 10_000),
+          done(now - 9_000),
+        ]
+      : []),
   ];
 }
 

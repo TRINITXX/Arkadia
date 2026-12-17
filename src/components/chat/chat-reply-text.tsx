@@ -8,6 +8,7 @@ import {
 import { ChatGallery } from "@/components/chat/chat-gallery";
 import { ChatInlineRound } from "@/components/chat/chat-inline-round";
 import { ChatAnswerContext } from "@/lib/chat/chatAnswerContext";
+import { lastSentAnswer, type SentReply } from "@/lib/chat/chatAnswerLines";
 import { drawnImageKeys, stripRefs } from "@/lib/chat/chatImages";
 import { endsWithHourglass } from "@/lib/chat/chatHourglass";
 import {
@@ -24,7 +25,8 @@ const NO_QUESTIONS: RoundQuestion[] = [];
  * Claude's reply in its frame. `bare`: the question sheet shows its
  * questions, so they leave the message while it does, Claude's other words
  * in place (`withoutQuestions`), and a line says where they went. Else,
- * finished, they show as a card to click under his words (`ChatInlineRound`).
+ * finished, they show as a card to click under his words (`ChatInlineRound`),
+ * with what the user's messages after it answered (`sent`).
  * Under it, the strip of the images its words name but don't show as minis
  * (in a code block, in the sheet's questions) and of its videos.
  */
@@ -33,6 +35,7 @@ export function ChatReplyText({
   text,
   bare,
   streaming = false,
+  sent,
   cwd,
   refs,
   onOpen,
@@ -44,6 +47,8 @@ export function ChatReplyText({
   bare: boolean;
   /** Still being written: its questions as they come, a card once finished. */
   streaming?: boolean;
+  /** The user's messages after it (`sentAfter`): their answers to its questions. */
+  sent?: readonly SentReply[];
   cwd: string | null;
   /** Its images (`chatGallery`), for the strip. */
   refs: ImageRef[];
@@ -57,6 +62,10 @@ export function ChatReplyText({
     [clickable, text, id],
   );
   const asked = questions.length > 0;
+  const sentAnswers = useMemo(
+    () => (sent ? questions.map((q) => lastSentAnswer(sent, q)) : undefined),
+    [sent, questions],
+  );
   const shown = useMemo(
     () => (bare || asked ? withoutQuestions(text) : text),
     [bare, asked, text],
@@ -97,7 +106,11 @@ export function ChatReplyText({
         </div>
       )}
       {asked && answers && (
-        <ChatInlineRound questions={questions} answers={answers} />
+        <ChatInlineRound
+          questions={questions}
+          answers={answers}
+          sent={sentAnswers}
+        />
       )}
       {bare && (
         <div className="chat-bare-note">

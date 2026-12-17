@@ -1,7 +1,9 @@
 import type { ChatDraft, DraftImage } from "@/lib/chat/chatDrafts";
+import type { ChatItem } from "@/lib/chat/chatState";
 import {
   answerName,
   RECO_PICK_WORDS,
+  replyQuestions,
   type ReplyLine,
   type RoundQuestion,
 } from "@/lib/chat/chatQuestionRound";
@@ -191,6 +193,82 @@ export function withSheetAnswers(
       ...images.map((img) => (img.n ? { ...img, n: img.n + by } : img)),
     ],
   };
+}
+
+/** A message of the user's after a reply of Claude's: what answered its questions. */
+export interface SentReply {
+  text: string;
+  at?: number;
+}
+
+/** A finished reply of Claude's that asks questions: a new round starts there. */
+const asks = (item: ChatItem): boolean =>
+  item.kind === "text" &&
+  !item.streaming &&
+  !item.error &&
+  replyQuestions(item).length > 0;
+
+/**
+ * Each reply's messages from the user that answer its questions, oldest
+ * first: those Claude has (neither queued, dropped nor held), until a reply
+ * asks again after one of them (`asks`): a later `Q1 : ` answers that new
+ * round. Replies with no message nor command between share their round, as
+ * in the sheet (`lastReplyRound`). A later message corrects an earlier one
+ * (`lastSentAnswer`).
+ */
+export function sentAfter(
+  items: readonly ChatItem[],
+): ReadonlyMap<string, readonly SentReply[]> {
+  const after = new Map<string, readonly SentReply[]>();
+  let msgs: SentReply[] = [];
+  // A reply that asks lies after: the next message back starts a new list.
+  let cut = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "user") {
+      if (item.queued || item.dropped || item.held) continue;
+      const msg = { text: item.text, at: item.at };
+      msgs = cut ? [msg] : [msg, ...msgs];
+      cut = false;
+    } else if (item.kind === "command") {
+      // A command parts rounds as a message does (`lastReplyRound`).
+      if (cut) msgs = [];
+      cut = false;
+    } else if (item.kind === "text") {
+      if (msgs.length > 0) after.set(item.id, msgs);
+      if (asks(item)) cut = true;
+    }
+  }
+  return after;
+}
+
+/** A question as the user's message answered it: its line's words, the pick they start with, when it went. */
+export interface SentAnswer {
+  said: string;
+  pick: string | null;
+  at?: number;
+}
+
+/** The user's sent answer to `q` in `text`, or null: no line, or an empty one. */
+export function sentAnswer(text: string, q: RoundQuestion): SentAnswer | null {
+  const line = text
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .find((l) => l.startsWith(headOf(q)));
+  const said = line?.slice(headOf(q).length).trim();
+  return line && said ? { said, pick: readLine(line, q).pick } : null;
+}
+
+/** The last answer to `q` among the messages `sentAfter` gives a reply: a correction wins. */
+export function lastSentAnswer(
+  msgs: readonly SentReply[],
+  q: RoundQuestion,
+): SentAnswer | null {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const answer = sentAnswer(msgs[i].text, q);
+    if (answer) return { ...answer, at: msgs[i].at };
+  }
+  return null;
 }
 
 /** The heads of `owners` the text still has a line for: a line erased forgets its reply. */

@@ -1,20 +1,24 @@
-import { Star } from "lucide-react";
+import { Check, Star } from "lucide-react";
 import { recoReason, type RoundQuestion } from "@/lib/chat/chatQuestionRound";
 
 /**
  * A question's options, as the sheet (`ChatQuestionSheet`) and Claude's
  * message (`ChatInlineRound`) show them: Claude's reco inside the option it
  * names, with its reason; a reco naming none is a choice of its own, `reco`.
- * Nothing when the question offers no choice.
+ * The answer the user already sent wears « Envoyée ». Nothing when the
+ * question offers no choice.
  */
 export function ChatRoundOptions({
   q,
   picked,
+  sent = null,
   onPick,
 }: {
   q: RoundQuestion;
   /** The option's key picked, `reco`, or none. */
   picked: string | null;
+  /** The pick the user's message after the round sent (`sentAnswer`). */
+  sent?: string | null;
   onPick: (key: string) => void;
 }) {
   const named = q.options.find((o) => o.key === q.recommendedKey);
@@ -33,7 +37,7 @@ export function ChatRoundOptions({
             type="button"
             role="radio"
             aria-checked={on}
-            className={`opt${on ? " on" : ""}${rec ? " rec" : ""}`}
+            className={`opt${on ? " on" : ""}${rec ? " rec" : ""}${sent === o.key ? " sent" : ""}`}
             onClick={() => onPick(o.key)}
           >
             <span className="radio" />
@@ -47,6 +51,7 @@ export function ChatRoundOptions({
                 {why}
               </span>
             )}
+            {sent === o.key && <SentTag />}
           </button>
         );
       })}
@@ -55,7 +60,7 @@ export function ChatRoundOptions({
           type="button"
           role="radio"
           aria-checked={picked === "reco"}
-          className={`opt rec${picked === "reco" ? " on" : ""}`}
+          className={`opt rec${picked === "reco" ? " on" : ""}${sent === "reco" ? " sent" : ""}`}
           onClick={() => onPick("reco")}
         >
           <span className="radio" />
@@ -63,8 +68,15 @@ export function ChatRoundOptions({
             <Star /> Reco
           </span>
           <span className="v">{ownReco}</span>
+          {sent === "reco" && <SentTag />}
         </button>
       )}
     </div>
   );
 }
+
+const SentTag = () => (
+  <span className="sent-tag">
+    <Check /> Envoyée
+  </span>
+);
