@@ -201,6 +201,29 @@ Appariement du Mac (16/12, pas encore essayé en vrai) : le lien pair n'envoie p
 
 Reste : sessions du Mac hors d'Arkadia (le hook ne demande que pour un volet).
 
+## Lot 10 : Chrome de pc1 filmé dans l'Arkadia du Mac (choix d'Alexis du 17/12/2026)
+
+Choix sur visuel : « Filmer l'écran de pc1 » (écarté : une extension Arkadia dans les profils, sans la liste des mots de passe ni les menus, avec le bandeau de débogage) ; l'onglet s'ouvre tout seul dès qu'une session de pc1 se sert de Chrome. Raison d'Alexis : le Chrome de pc1 porte ses mots de passe et ses sessions ouvertes.
+
+Faits mesurés le 16/12 : `PrintWindow` rend une fenêtre Chrome garée hors écran (barre d'onglets comprise). pc1 ne se verrouille jamais seul (ni écran de veille sécurisé, ni veille, ni délai d'inactivité). Chrome 136+ refuse le débogage à distance sur le dossier de données par défaut ; le réglage de chrome://inspect redemande l'accord sur pc1. Une capture de fenêtre ne contient pas les menus, listes déroulantes ni la liste des mots de passe (fenêtres à part) : on filme donc la zone de l'écran.
+
+Mesuré le 17/12 : un `SendInput` d'un déplacement nul remet `GetLastInputInfo` à jour : la pause se détecte par crochets bas niveau avec les drapeaux « injecté », pas par l'horodatage (`win::user_caused` de `chrome_view.rs` s'y fie, il ne décide jamais pour la fenêtre réservée).
+
+Fonctionnement :
+- Le Mac ouvre un onglet « Chrome de pc1 » dans son panneau quand pc1 annonce la fenêtre Chrome d'une session de pc1 (`chrome-mirror-ready`, `chrome-mirror-gone` : copies pour le lien de `chrome-ready` et `chrome-closed`).
+- Vue affichée sur le Mac, et seulement alors : le Mac demande `chrome_mirror_open {paneId, width, height}` (taille CSS de la vue), redemandé toutes les 10 s tant qu'elle reste affichée. Sans nouvelle demande pendant 30 s, pc1 arrête. Vue cachée : `chrome_mirror_close`.
+- pc1 refuse si Alexis n'est pas devant le Mac (présence de `remote/mac.rs`), si sa session Windows est verrouillée, ou si le volet n'a pas de fenêtre Chrome. Un seul miroir à la fois : en ouvrir un ferme l'autre.
+- pc1 pose la fenêtre au premier plan de son écran principal (coin haut gauche de la zone de travail, toujours devant, sans propriétaire), à la taille demandée × son échelle d'affichage. `chrome_view` la réserve : ni rangement, ni garage, ni premier plan rendu, ni remise en place tant qu'elle est filmée. À la fin, elle retourne au volet ou au garage.
+- pc1 filme le rectangle de la fenêtre à l'écran (GDI, comme `artifact_snip.rs`), au plus 15 images/s, seulement quand l'image change, en JPEG base64 : événement `chrome-mirror-frame {paneId, data, width, height}`. Le relais ne garde que la dernière image par volet, comme `terminal-render`.
+- Saisie : `chrome_mirror_input {paneId, input}` ; coordonnées en fractions (0 à 1) de l'image. pc1 rejoue par `SendInput` (souris absolue, molette, touches, texte en Unicode). Cmd du Mac devient Ctrl. Coller (Cmd+V) tape le texte du presse-papiers du Mac. Les clics sur les boutons réduire, agrandir, fermer de la fenêtre sont ignorés, et la vue les masque.
+- Quelqu'un touche pc1 (saisie physique, pas la nôtre) : pause, la fenêtre rend sa place, état `chrome-mirror-state {paneId, state: "paused-local"}`. Le Mac affiche la pause avec « Reprendre la main » (`chrome_mirror_resume`).
+- États envoyés au Mac par `chrome-mirror-state` : `live`, `paused-local`, `closed`, et les refus (`no-window`, `mac-absent`, `locked`).
+
+Réserve (`chrome_view.rs`, lot A1) : `pane_window(app, paneId)` donne la fenêtre vivante du volet, `reserve(app, paneId)` la réserve (une à la fois, sans propriétaire, toujours devant, sans cache des boutons, retirée du volet, pas posée), `unreserve(app)` la rend au volet ou au garage, `reserved_window()` la lit ; une fenêtre réservée fermée libère la réserve.
+Événements pour tous (`app.emit`) : `chrome-mirror-ready {paneId}` avec `chrome-ready`, `chrome-mirror-gone {paneId}` avec `chrome-closed` et à la fermeture du volet ; présence lue par `remote::mac::present_now()`.
+
+Lots : A moteur de pc1 (`chrome_mirror.rs`, réserve dans `chrome_view.rs`, présence lisible) ; B lien (commandes et événements dans les listes blanches, voie des images) ; C vue du Mac (onglet, image, saisie, pause) ; puis essai avec Alexis devant le Mac.
+
 ---
 
 # Annexe : inventaire du portage complet (écarté le 13/12/2026)

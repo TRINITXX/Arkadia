@@ -141,6 +141,13 @@ impl MacPresence {
 
 static MAC: LazyLock<Mutex<MacPresence>> = LazyLock::new(Default::default);
 
+/// Whether Alexis is in front of the Mac now, by any socket (read only):
+/// pc1's Chrome is filmed for the Mac only then (`chrome_mirror`).
+#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+pub fn present_now() -> bool {
+    MAC.lock().present(Instant::now()).any()
+}
+
 /// Applies `change` to socket `client` (`peer`: the peer link's), and logs
 /// a new verdict.
 fn update(client: u64, peer: bool, change: impl FnOnce(&mut MacPresence, Instant)) {

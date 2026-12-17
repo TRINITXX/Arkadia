@@ -646,6 +646,186 @@ fn main_hwnd(_: &AppHandle) -> Option<isize> {
     (h != 0).then_some(h)
 }
 
+// ---- The window filmed for the Mac (lot 10 of `docs/portage-mac.md`) -----
+//
+// `chrome_mirror` films a pane's window on pc1's screen for the Mac. While
+// it does, the window is reserved: nothing here lays, parks, moves it back
+// or takes the foreground from it, and the foreground goes back to it.
+
+/// The reserved window, 0: none. Changed under `inner`'s lock (a layout
+/// pass sees it or not, whole), read without it: the hook thread.
+static RESERVED: AtomicIsize = AtomicIsize::new(0);
+
+/// The window reserved for the Mac's mirror, if any.
+pub fn reserved_window() -> Option<isize> {
+    let h = RESERVED.load(Ordering::SeqCst);
+    (h != 0).then_some(h)
+}
+
+/// Pane `pane_id`'s Chrome window, alive.
+#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+pub fn pane_window(app: &AppHandle, pane_id: &str) -> Option<isize> {
+    let state = app.try_state::<ChromeView>()?;
+    let inner = state.inner.lock().ok()?;
+    let hwnd = inner.windows.get(&format!("chrome:{pane_id}"))?.hwnd;
+    win::alive(hwnd).then_some(hwnd)
+}
+
+/// Reserves pane `pane_id`'s window for the Mac's mirror: unowned, above
+/// every window, its caption buttons' cover hidden, off the panel. Not laid
+/// anywhere: `chrome_mirror` lays it. One at a time: reserving another one
+/// gives the previous one back. Never on the main thread: it touches a
+/// Chrome window (like `unreserve`).
+#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+pub fn reserve(app: &AppHandle, pane_id: &str) -> Result<isize, String> {
+    let state = app
+        .try_state::<ChromeView>()
+        .ok_or_else(|| "no-window".to_string())?;
+    let (hwnd, previous) = {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        let hwnd = take_reserved(&mut inner, &format!("chrome:{pane_id}"), win::alive)
+            .ok_or_else(|| "no-window".to_string())?;
+        let previous = RESERVED.swap(hwnd, Ordering::SeqCst);
+        // Under the lock, async: two reserves in a row keep their order.
+        if previous != 0 && previous != hwnd && win::alive(previous) {
+            win::set_topmost(previous, false);
+        }
+        win::hold(hwnd);
+        (hwnd, previous)
+    };
+    if previous != 0 && previous != hwnd {
+        give_back(app, previous);
+    }
+    log(&format!(
+        "window of pane {} reserved for the Mac",
+        short(pane_id)
+    ));
+    Ok(hwnd)
+}
+
+/// Pane `key`'s window, alive, taken off the panel for the reserve: no
+/// layout of the panel's holds it any more.
+fn take_reserved(inner: &mut Inner, key: &str, alive: impl Fn(isize) -> bool) -> Option<isize> {
+    let win = inner.windows.get_mut(key).filter(|w| alive(w.hwnd))?;
+    win.at = None;
+    Some(win.hwnd)
+}
+
+/// Ends the reserve: the window goes back to the panel or the garage.
+#[allow(dead_code)] // `chrome_mirror` (lot 10 A2) calls it.
+pub fn unreserve(app: &AppHandle) {
+    let Some(state) = app.try_state::<ChromeView>() else {
+        return;
+    };
+    let held = {
+        let _inner = state.inner.lock();
+        let held = RESERVED.swap(0, Ordering::SeqCst);
+        // Under the lock, async: a reserve right after keeps its order.
+        if held != 0 && win::alive(held) {
+            win::set_topmost(held, false);
+        }
+        held
+    };
+    if held != 0 {
+        give_back(app, held);
+    }
+}
+
+/// A window no longer reserved (no longer above every window): laid on
+/// the panel or parked again, never parked with the keyboard (to the
+/// reserved window, else to the window Alexis used last, `win::hand_back`).
+fn give_back(app: &AppHandle, raw: isize) {
+    win::hand_back(raw, None);
+    log("reserved window given back");
+    spawn_arrange(app);
+}
+
+/// Frees the reserve if `hwnd` holds it (its window closes or is gone).
+/// The caller holds `inner`'s lock.
+fn free_reserve(hwnd: isize) -> bool {
+    RESERVED
+        .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
+/// A pane, for every listener (`app.emit`): the link carries it to the Mac.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct MirrorPane {
+    pane_id: String,
+}
+
+/// `chrome-mirror-ready` or `chrome-mirror-gone` for pane window `key`.
+fn emit_mirror(app: &AppHandle, event: &str, key: &str) {
+    if let Some(pane_id) = key.strip_prefix("chrome:") {
+        let _ = app.emit(
+            event,
+            MirrorPane {
+                pane_id: pane_id.to_string(),
+            },
+        );
+    }
+}
+
+/// The windows a launch in profile `dir` parks first (the new window opens
+/// where the profile's last active one is): those on the panel, never the
+/// reserved one.
+fn launch_parks(inner: &Inner, dir: &str, reserved: isize) -> Vec<isize> {
+    inner
+        .laid_windows()
+        .filter(|w| w.profile_dir == dir && w.at.is_some() && w.hwnd != reserved)
+        .map(|w| w.hwnd)
+        .collect()
+}
+
+/// The parked window a launch makes Chrome's most recent first (see
+/// `launch`), never the reserved one: on pc1's screen, the new window would
+/// open at its place.
+fn launch_reference(
+    inner: &Inner,
+    reserved: isize,
+    alive: impl Fn(isize) -> bool,
+) -> Option<isize> {
+    inner
+        .spares
+        .values()
+        .chain(inner.windows.values())
+        .find(|w| w.at.is_none() && w.hwnd != reserved && alive(w.hwnd))
+        .map(|w| w.hwnd)
+}
+
+/// Where the foreground goes back when a panel window `taker` took it by
+/// itself (the hook): while a window is reserved, to it, and never away
+/// from it; else to the window Alexis used last (`last_other`, 0: none).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn foreground_back(taker: isize, last_other: isize, reserved: isize) -> Option<isize> {
+    if reserved != 0 {
+        return (taker != reserved).then_some(reserved);
+    }
+    (last_other != 0).then_some(last_other)
+}
+
+/// Where the foreground goes after a launch whose new window `raw` took it
+/// (`win::hand_back`): to the reserved window while one is, else to the
+/// window Alexis used last, else to the one in front before the launch.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hand_back_target(
+    raw: isize,
+    last_other: isize,
+    before: Option<isize>,
+    reserved: isize,
+) -> Option<isize> {
+    if reserved != 0 && reserved != raw {
+        return Some(reserved);
+    }
+    let target = if last_other != 0 && last_other != raw {
+        Some(last_other)
+    } else {
+        before
+    };
+    target.filter(|t| *t != raw)
+}
+
 /// Lays every window where it belongs: the active one over the panel
 /// (owned by main), the others parked.
 fn arrange(app: &AppHandle, state: &ChromeView) {
@@ -667,10 +847,16 @@ fn arrange(app: &AppHandle, state: &ChromeView) {
         };
         let keys: Vec<String> = inner.windows.keys().cloned().collect();
         let mut laid = None;
+        // Read under the lock: a reserve is taken under it too.
+        let reserved = RESERVED.load(Ordering::SeqCst);
         for key in keys {
             let Some(win) = inner.windows.get_mut(&key) else {
                 continue;
             };
+            // Filmed for the Mac: neither laid on the panel nor parked.
+            if win.hwnd == reserved {
+                continue;
+            }
             match (&show, owner) {
                 (Some((active, bounds, origin)), Some(owner)) if *active == key => {
                     let dpi = win::dpi(win.hwnd);
@@ -1356,19 +1542,20 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
     let dir = dir.to_string();
     // The new window opens where the profile's last active window is: off
     // the screen while Arkadia launches (arrange lays them back after).
+    // Parked under the lock (async), as `arrange` does: a reserve taken
+    // meanwhile never sees its window parked after.
     let shown: Vec<isize> = state
         .inner
         .lock()
         .map(|inner| {
-            inner
-                .laid_windows()
-                .filter(|w| w.profile_dir == dir && w.at.is_some())
-                .map(|w| w.hwnd)
-                .collect()
+            let shown = launch_parks(&inner, &dir, RESERVED.load(Ordering::SeqCst));
+            for &raw in &shown {
+                win::park(raw);
+            }
+            shown
         })
         .unwrap_or_default();
     for raw in shown {
-        win::park(raw);
         win::wait_parked(raw, std::time::Duration::from_millis(500));
     }
     let app_id = app_id_of(&dir);
@@ -1436,14 +1623,10 @@ fn launch(state: &ChromeView, dir: &str, pane: Option<&str>) -> Result<(Win, boo
     // at its place, off-screen but for a corner. Chrome takes the
     // foreground at the launch anyway; it goes back right after.
     let reference = state.inner.lock().ok().and_then(|inner| {
-        inner
-            .spares
-            .values()
-            .chain(inner.windows.values())
-            .find(|w| w.at.is_none() && win::alive(w.hwnd))
-            .map(|w| w.hwnd)
+        launch_reference(&inner, RESERVED.load(Ordering::SeqCst), win::alive)
     });
-    if let Some(reference) = reference {
+    // Reserved since (`launch_reference` read it under the lock): not it.
+    if let Some(reference) = reference.filter(|r| *r != RESERVED.load(Ordering::SeqCst)) {
         win::make_most_recent(reference);
     }
     if !crate::chrome_profile::launch_window(&dir, &title) {
@@ -1685,10 +1868,24 @@ fn steer(state: &ChromeView, win: &Win, created: bool) -> bool {
         .iter()
         .filter(|(_, id, _)| id.as_deref() == Some(app_id.as_str()))
         .all(|(h, _, _)| *h == win.hwnd);
-    if !alone && !win::activate_briefly(win.hwnd) {
+    // Filmed for the Mac: on pc1's screen, it keeps the foreground, which it
+    // takes whatever is in front (nobody is at pc1, `chrome_mirror`).
+    let reserved = reserved_window() == Some(win.hwnd);
+    let activated = alone
+        || if reserved {
+            win::bring_forward(win.hwnd)
+        } else {
+            win::activate_briefly(win.hwnd)
+        };
+    if !activated {
         log(&format!(
-            "steer {}: not steered, Arkadia not in front",
-            win.profile_dir
+            "steer {}: not steered, {}",
+            win.profile_dir,
+            if reserved {
+                "the reserved window could not take the foreground"
+            } else {
+                "Arkadia not in front"
+            }
         ));
         return false;
     }
@@ -1910,6 +2107,7 @@ fn note_ran(app: &AppHandle, key: String) {
             .lock()
             .is_ok_and(|inner| inner.windows.get(&key).is_some_and(|w| w.hwnd == hwnd));
         if ready && alive && win::alive(hwnd) {
+            emit_mirror(&app, "chrome-mirror-ready", &key);
             let _ = app.emit_to("main", "chrome-ready", ChromeKey { key });
         }
     });
@@ -2058,9 +2256,20 @@ pub async fn chrome_view_close(app: AppHandle, key: String) {
                 // Maybe still launching: it closes when it appears.
                 inner.closed.insert(key.clone());
             }
-            win
+            // Filmed for the Mac: the reserve goes first.
+            win.map(|w| {
+                let freed = free_reserve(w.hwnd);
+                (w, freed)
+            })
         });
-        let Some(win) = win else { return };
+        let Some((win, freed)) = win else { return };
+        if freed {
+            win::set_topmost(win.hwnd, false);
+            log(&format!("window of pane {} closed while reserved", short(&key)));
+        }
+        // The Mac's tab goes with the window: its destruction no longer
+        // finds the pane (`on_destroyed`).
+        emit_mirror(&worker, "chrome-mirror-gone", &key);
         keep_a_spare(&state, &win);
         win::close(win.hwnd);
     })
@@ -2411,10 +2620,13 @@ pub async fn chrome_view_close_all(app: AppHandle) {
 
 fn close_all(state: &ChromeView) {
     let keep_anchors = !crate::lab::LAB;
+    let mut reserved = 0;
     let (wins, anchors, opencli): (Vec<Win>, Vec<isize>, Vec<isize>) = state
         .inner
         .lock()
         .map(|mut inner| {
+            // Filmed for the Mac: the reserve goes first.
+            reserved = RESERVED.swap(0, Ordering::SeqCst);
             inner.active = None;
             inner.opencli.owner = None;
             let anchors = if keep_anchors {
@@ -2430,6 +2642,9 @@ fn close_all(state: &ChromeView) {
             )
         })
         .unwrap_or_default();
+    if reserved != 0 && win::alive(reserved) {
+        win::set_topmost(reserved, false);
+    }
     for win in wins {
         win::close(win.hwnd);
     }
@@ -2562,6 +2777,11 @@ fn on_moved(app: &AppHandle, hwnd: isize, rect: (i32, i32, i32, i32)) {
         return;
     };
     let Some((owner, at)) = state.inner.lock().ok().and_then(|inner| {
+        // Filmed for the Mac: `chrome_mirror` lays it, nothing moves it
+        // back. Read under the lock, as a reserve is taken.
+        if RESERVED.load(Ordering::SeqCst) == hwnd {
+            return None;
+        }
         // An anchor is never laid: the extension moving it parks it again.
         let at = match inner.laid_windows().find(|w| w.hwnd == hwnd) {
             Some(win) => win.at,
@@ -2604,6 +2824,10 @@ fn on_destroyed(app: &AppHandle, hwnd: isize) {
         return;
     }
     let key = state.inner.lock().ok().and_then(|mut inner| {
+        // A reserved window gone frees the reserve.
+        if free_reserve(hwnd) {
+            log("reserved window closed in Chrome");
+        }
         inner.spares.retain(|_, w| w.hwnd != hwnd);
         let key = inner
             .windows
@@ -2618,6 +2842,7 @@ fn on_destroyed(app: &AppHandle, hwnd: isize) {
         if let Some(pane) = key.strip_prefix("chrome:") {
             forget_asked(pane);
         }
+        emit_mirror(app, "chrome-mirror-gone", &key);
         let _ = app.emit_to("main", "chrome-closed", ChromeKey { key });
     }
 }
@@ -2915,6 +3140,9 @@ mod win {
         WS_EX_LAYERED,
     };
     use windows::Win32::UI::WindowsAndMessaging::{SC_MAXIMIZE, SC_RESTORE, WM_SYSCOMMAND};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
 
     pub(super) fn hwnd(raw: isize) -> HWND {
@@ -3822,11 +4050,21 @@ mod win {
         // SAFETY: foreground changes allowed to the foreground process.
         unsafe {
             let before = GetForegroundWindow();
-            if before.0.is_null() || !own_process(before) {
+            // The window filmed for the Mac holds the foreground while it is
+            // reserved (nobody at pc1): it gets it back like Arkadia would.
+            let reserved = before.0 as isize == super::RESERVED.load(Ordering::SeqCst);
+            if before.0.is_null() || !(own_process(before) || reserved) {
                 return false;
             }
             STEER_UNTIL.store(now_ms() + 1_000, Ordering::SeqCst);
-            if !SetForegroundWindow(hwnd(raw)).as_bool() {
+            // Arkadia is not the foreground process then: the reserved
+            // window's input state is borrowed (`force_foreground`).
+            if reserved {
+                force_foreground(hwnd(raw));
+            }
+            if !reserved && !SetForegroundWindow(hwnd(raw)).as_bool()
+                || reserved && GetForegroundWindow() != hwnd(raw)
+            {
                 STEER_UNTIL.store(0, Ordering::SeqCst);
                 return false;
             }
@@ -4349,20 +4587,59 @@ mod win {
     /// After a launch: the new window took the foreground, which goes back
     /// to the window Alexis used last (the launch can take seconds: the one
     /// in front before it may be stale), else to the one before the launch.
+    /// While a window is filmed for the Mac, to it (`super::reserve`).
     pub(super) fn hand_back(raw: isize, before: Option<isize>) {
         // The new window, or the parked one activated before the launch.
         let fg = foreground();
         if fg != Some(raw) && !fg.is_some_and(|f| is_panel_window(hwnd(f))) {
             return;
         }
-        let last = LAST_OTHER.load(Ordering::SeqCst);
-        let target = if last != 0 && last != raw {
-            Some(last)
-        } else {
-            before
-        };
-        if let Some(target) = target.filter(|t| *t != raw) {
+        let target = super::hand_back_target(
+            raw,
+            LAST_OTHER.load(Ordering::SeqCst),
+            before,
+            super::RESERVED.load(Ordering::SeqCst),
+        );
+        if let Some(target) = target {
             force_foreground(hwnd(target));
+        }
+    }
+
+    /// The window filmed for the Mac takes the foreground (`super::steer`),
+    /// whatever app has it: nobody is at pc1. Whether it has it.
+    pub(super) fn bring_forward(raw: isize) -> bool {
+        if foreground() == Some(raw) {
+            return true;
+        }
+        force_foreground(hwnd(raw));
+        foreground() == Some(raw)
+    }
+
+    /// Reserved for the Mac's mirror (`super::reserve`): unowned (an owner
+    /// link across processes attaches their input queues), above every
+    /// window, its caption buttons' cover hidden. Async, never waits on
+    /// Chrome.
+    pub(super) fn hold(raw: isize) {
+        let h = hwnd(raw);
+        cover_set(raw, None, false);
+        set_owner(h, 0);
+        set_topmost(raw, true);
+    }
+
+    /// Puts the window above every window, or back among the others.
+    pub(super) fn set_topmost(raw: isize, on: bool) {
+        let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // SAFETY: an async z-order change of a window that exists.
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd(raw),
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
         }
     }
 
@@ -4523,9 +4800,18 @@ mod win {
                 }
                 // Chrome took it by itself (the extension focuses its window):
                 // it goes back, unless Alexis clicked in it or Arkadia steers.
+                // The window filmed for the Mac keeps it, and gets it back
+                // (`super::foreground_back`). The atomic only: never the
+                // panel's lock for that.
+                let Some(back) = super::foreground_back(
+                    raw,
+                    LAST_OTHER.load(Ordering::SeqCst),
+                    super::RESERVED.load(Ordering::SeqCst),
+                ) else {
+                    return;
+                };
                 let steering = now_ms() < STEER_UNTIL.load(Ordering::SeqCst);
-                let back = LAST_OTHER.load(Ordering::SeqCst);
-                if !steering && back != 0 && !user_caused(h) {
+                if !steering && !user_caused(h) {
                     // Off the hook: handing over sends messages.
                     std::thread::spawn(move || force_foreground(hwnd(back)));
                 }
@@ -4568,6 +4854,11 @@ mod win {
         None
     }
     pub(super) fn hand_back(_: isize, _: Option<isize>) {}
+    pub(super) fn bring_forward(_: isize) -> bool {
+        false
+    }
+    pub(super) fn hold(_: isize) {}
+    pub(super) fn set_topmost(_: isize, _: bool) {}
     pub(super) fn make_most_recent(_: isize) {}
     pub(super) fn steering_done() {}
     pub(super) fn unveil(_: isize) {}
@@ -5129,5 +5420,59 @@ mod tests {
         assert_eq!(late_fate(pane, false, true, true), LateFate::Close);
         assert_eq!(late_fate(None, false, false, false), LateFate::Anchor);
         assert_eq!(late_fate(None, false, false, true), LateFate::Close);
+    }
+
+    /// Panes 1 and 2 in profile "Profile 1", 1 on the panel; its anchor 9.
+    fn two_panes() -> Inner {
+        let mut inner = Inner::default();
+        let mut shown = adopted_win(1, "Profile 1");
+        shown.at = Some(layout((0, 0), b(0.0, 0.0, 800.0, 600.0), 96));
+        inner.windows.insert("chrome:p1".into(), shown);
+        inner
+            .windows
+            .insert("chrome:p2".into(), adopted_win(2, "Profile 1"));
+        inner
+            .spares
+            .insert("Profile 1".into(), adopted_win(9, "Profile 1"));
+        inner
+    }
+
+    #[test]
+    fn reserving_takes_the_window_off_the_panel() {
+        let mut inner = two_panes();
+        assert_eq!(take_reserved(&mut inner, "chrome:p1", |_| true), Some(1));
+        assert_eq!(inner.windows["chrome:p1"].at, None);
+        // No window, or a dead one: nothing to film.
+        assert_eq!(take_reserved(&mut inner, "chrome:p3", |_| true), None);
+        assert_eq!(take_reserved(&mut inner, "chrome:p2", |_| false), None);
+    }
+
+    #[test]
+    fn a_launch_neither_parks_the_reserved_window_nor_opens_at_its_place() {
+        let mut inner = two_panes();
+        assert_eq!(launch_parks(&inner, "Profile 1", 0), vec![1]);
+        assert_eq!(launch_parks(&inner, "Profile 1", 1), Vec::<isize>::new());
+        // Only pane 2's window is parked: reserved, the launch takes none.
+        inner.spares.clear();
+        assert_eq!(launch_reference(&inner, 0, |_| true), Some(2));
+        assert_eq!(launch_reference(&inner, 2, |_| true), None);
+    }
+
+    #[test]
+    fn the_foreground_goes_back_to_the_reserved_window_never_away_from_it() {
+        // No reserve: back to the window Alexis used last, if any.
+        assert_eq!(foreground_back(2, 50, 0), Some(50));
+        assert_eq!(foreground_back(2, 0, 0), None);
+        // The reserved window keeps it; another panel window gives it back.
+        assert_eq!(foreground_back(1, 50, 1), None);
+        assert_eq!(foreground_back(2, 50, 1), Some(1));
+    }
+
+    #[test]
+    fn after_a_launch_the_foreground_goes_to_the_reserved_window() {
+        assert_eq!(hand_back_target(7, 50, Some(60), 0), Some(50));
+        assert_eq!(hand_back_target(7, 0, Some(60), 0), Some(60));
+        assert_eq!(hand_back_target(7, 7, Some(7), 0), None);
+        assert_eq!(hand_back_target(7, 50, Some(60), 1), Some(1));
     }
 }
