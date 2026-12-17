@@ -28,6 +28,28 @@ fn local_state_file() -> Option<PathBuf> {
     )
 }
 
+/// `Local State` of the Chrome Alexis browses with on this machine: the
+/// profiles listed for the pairing and the one an artifact opens in. On
+/// Windows the panel's own. On the Mac, his Chrome's: the panel functions
+/// above keep a path that does not exist there, since Claude's Chrome on
+/// the Mac is `mac_chrome`'s, apart from his.
+#[cfg(not(target_os = "macos"))]
+fn browser_local_state_file() -> Option<PathBuf> {
+    local_state_file()
+}
+
+#[cfg(target_os = "macos")]
+fn browser_local_state_file() -> Option<PathBuf> {
+    Some(
+        dirs::home_dir()?
+            .join("Library")
+            .join("Application Support")
+            .join("Google")
+            .join("Chrome")
+            .join("Local State"),
+    )
+}
+
 /// A leading BOM is dropped: PowerShell 5.1 writes one, and the hook reading
 /// the same file ignores it.
 fn read_json(path: PathBuf) -> Option<Value> {
@@ -128,16 +150,60 @@ fn open_in_profile(url: &str, email: &str) -> bool {
     else {
         return false;
     };
-    let Some(dir) = local_state_file()
+    let Some(dir) = browser_local_state_file()
         .and_then(read_json)
         .and_then(|state| profile_dir(&state, &name))
     else {
         return false;
     };
+    open_with_chrome(&dir, url)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_with_chrome(dir: &str, url: &str) -> bool {
     let Some(chrome) = chrome_exe() else {
         return false;
     };
-    Command::new(chrome).args(launch_args(&dir, url)).spawn().is_ok()
+    Command::new(chrome).args(launch_args(dir, url)).spawn().is_ok()
+}
+
+/// Chrome's app on the Mac.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const CHROME_APP: &str = "/Applications/Google Chrome.app";
+
+/// Through LaunchServices (`open -n`, or the arguments of a running Chrome
+/// are dropped): Chrome comes to front, apart from Arkadia, and a second
+/// Chrome started this way hands the link to the running one. Never Claude's
+/// own Chrome (`mac_chrome`, another `--user-data-dir`).
+#[cfg(target_os = "macos")]
+fn open_with_chrome(dir: &str, url: &str) -> bool {
+    if !std::path::Path::new(CHROME_APP).is_dir() {
+        return false;
+    }
+    match Command::new("/usr/bin/open")
+        .args(open_args(dir, url))
+        .spawn()
+    {
+        Ok(mut child) => {
+            // Reaped when `open` returns, so it never lingers as a zombie.
+            std::thread::spawn(move || child.wait());
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// `open`'s arguments: Chrome's own after `--args`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn open_args(dir: &str, url: &str) -> Vec<String> {
+    let mut args = vec![
+        "-n".to_owned(),
+        "-a".to_owned(),
+        CHROME_APP.to_owned(),
+        "--args".to_owned(),
+    ];
+    args.extend(launch_args(dir, url));
+    args
 }
 
 /// Chrome only reads flags when its first process starts: a closed Chrome
@@ -282,7 +348,7 @@ pub struct ChromeProfile {
 /// Chrome's profiles, for the pairing in the settings.
 #[tauri::command]
 pub async fn chrome_profiles_list() -> Vec<ChromeProfile> {
-    let Some(state) = local_state_file().and_then(read_json) else {
+    let Some(state) = browser_local_state_file().and_then(read_json) else {
         return Vec::new();
     };
     let Some(cache) = state
@@ -390,6 +456,15 @@ mod tests {
         assert_eq!(args[0], "--profile-directory=Profile 3");
         // The link comes last, after every flag.
         assert_eq!(args.last().map(String::as_str), Some("https://claude.ai/artifact/x"));
+    }
+
+    /// On the Mac, a new Chrome through `open` (or a running one drops the
+    /// arguments), with the same flags after `--args`.
+    #[test]
+    fn the_mac_opens_chrome_with_the_same_flags() {
+        let args = open_args("Profile 1", "https://claude.ai/artifact/x");
+        assert_eq!(args[..4], ["-n", "-a", CHROME_APP, "--args"]);
+        assert_eq!(args[4..], launch_args("Profile 1", "https://claude.ai/artifact/x"));
     }
 
     #[test]
