@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   FOLLOW_ZONE_PX,
   followsAfterScroll,
+  followsAfterSend,
   placeAfterResize,
 } from "@/lib/followBottom";
 
@@ -52,5 +53,24 @@ describe("followsAfterScroll", () => {
 
   it("resumes once at the very bottom, whichever the direction", () => {
     expect(followsAfterScroll(false, 800, 1000, 0)).toBe(true);
+  });
+});
+
+describe("followsAfterSend", () => {
+  it("keeps following a scroll event right after a send, far from the end", () => {
+    // Sent from 1200px above the end; the composer shrinks and WebKit's
+    // momentum steps up before the message lands.
+    const next = followsAfterScroll(true, 4800, 4900, 1200);
+    expect(next).toBe(false);
+    expect(followsAfterSend(true, true, next)).toBe(true);
+  });
+
+  it("leaves the decision to the scroll once the pin is gone", () => {
+    expect(followsAfterSend(false, true, false)).toBe(false);
+    expect(followsAfterSend(false, false, true)).toBe(true);
+  });
+
+  it("never pins a column that was not following", () => {
+    expect(followsAfterSend(true, false, false)).toBe(false);
   });
 });

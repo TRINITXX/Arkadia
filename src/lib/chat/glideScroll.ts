@@ -4,6 +4,9 @@
  * sit outside the scroll area (the user's reports of 01/11/2026).
  */
 
+/** Fired (bubbling) from a visual's frame when its page's wheel scrolls the column up: the reader's gesture. */
+export const READER_UP_EVENT = "chat-reader-up";
+
 /** A wheel line, as Chromium counts it. */
 const LINE_PX = 40;
 

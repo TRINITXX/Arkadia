@@ -51,3 +51,18 @@ export function followsAfterScroll(
   if (following) return top >= lastTop;
   return top > lastTop && gap < resumeZone;
 }
+
+/**
+ * The follow after a scroll event once a send asked for the end (`pinned`,
+ * until the reader's own gesture). The message may land a round trip later;
+ * a scroll before it (the composer shrinking, WebKit's momentum, a clamp)
+ * is no reader leaving, however far from the end it reads: `next`, what
+ * `followsAfterScroll` made of it, only counts without the pin.
+ */
+export function followsAfterSend(
+  pinned: boolean,
+  following: boolean,
+  next: boolean,
+): boolean {
+  return pinned && following ? true : next;
+}

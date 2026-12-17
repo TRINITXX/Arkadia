@@ -73,7 +73,7 @@ import {
   rememberPastes,
 } from "@/lib/chat/chatPastes";
 import { sentImages } from "@/lib/chat/pastedImages";
-import { followsAfterScroll } from "@/lib/followBottom";
+import { followsAfterScroll, followsAfterSend } from "@/lib/followBottom";
 
 import {
   createScrollFold,
@@ -94,7 +94,12 @@ import { ChatLocalLine } from "@/components/chat/chat-local-line";
 import { ChatMinimap } from "@/components/chat/chat-minimap";
 import { useScrollbarGutter } from "@/lib/chat/useScrollbarGutter";
 import { warmHiddenVoice } from "@/lib/useHiddenVoice";
-import { glideBy, scrollsItself, wheelPixels } from "@/lib/chat/glideScroll";
+import {
+  glideBy,
+  READER_UP_EVENT,
+  scrollsItself,
+  wheelPixels,
+} from "@/lib/chat/glideScroll";
 import { ChatEditConfirm } from "@/components/chat/chat-edit-confirm";
 import { ChatLimitBanner } from "@/components/chat/chat-limit-banner";
 import { ChatOlderButton } from "@/components/chat/chat-older-button";
@@ -138,6 +143,7 @@ import type { PermissionMode, PermissionResult } from "@/lib/chat/chatProtocol";
 import {
   latestPlan,
   tasksOf,
+  type ChatItem,
   type ChatState,
   type Subagent,
 } from "@/lib/chat/chatState";
@@ -234,6 +240,13 @@ const LOCAL_CHOICE: ModelChoice = {
   fast: false,
 };
 
+/** What the user put in the column: their messages, `!commands`, slash commands. */
+function userCount(items: readonly ChatItem[]): number {
+  return items.filter(
+    (i) => i.kind === "user" || i.kind === "bash" || i.kind === "command",
+  ).length;
+}
+
 /**
  * The chat pane's face ("Colonne calme"): column, live line, input card,
  * status line. A hidden tab's view keeps its last render: no work per event
@@ -312,6 +325,17 @@ function ChatViewBody({
   }, [shown]);
   const innerRef = useRef<HTMLDivElement>(null);
   const stuckRef = useRef(true);
+  /**
+   * A send asked for the end: until the reader's own gesture (wheel up, a
+   * press in the column, a navigation key) no scroll event drops the follow.
+   * The message may land a round trip later (a pc1 chat shown on the Mac),
+   * and a scroll before it (the composer shrinking, WebKit's momentum, a
+   * clamp) read as the reader leaving left the end out of view.
+   */
+  const sentPinRef = useRef(false);
+  /** How many of the user's messages the column held at the send: the pin ends when one more lands. */
+  const sentCountRef = useRef(0);
+  const itemsRef = useRef(state.items);
   /** `scrollTop` at the last scroll event or stick, for `followsAfterScroll`. */
   const lastTopRef = useRef(0);
   /** The place last read while the column had a size: a hidden tab's pane is
@@ -347,6 +371,7 @@ function ChatViewBody({
   // A match brought into view leaves the end, as the reader's scroll would.
   const leaveBottom = useCallback(() => {
     stuckRef.current = false;
+    sentPinRef.current = false;
   }, []);
   // Ctrl+F belongs to the pane on screen: not a hidden tab's active pane,
   // nor one under a layer (sessions, settings, the viewer).
@@ -417,6 +442,17 @@ function ChatViewBody({
       measuredRef.current = true;
     }
   }, []);
+  /**
+   * A message sent: the end comes into view now and stays followed, not when
+   * the message lands. Room a fold kept is left to the resize that follows
+   * the sheet's fold (it drops the room, then pins).
+   */
+  const followSent = useCallback(() => {
+    stuckRef.current = true;
+    sentPinRef.current = true;
+    sentCountRef.current = userCount(itemsRef.current);
+    if (foldRoomRef.current === 0) toBottom();
+  }, [toBottom]);
   // A sheet starts opening, before its render: room under the column for
   // all it may take back (its questions, the height it rises by), so the
   // layout never clamps the column; the resizes trim it. What is left once
@@ -591,7 +627,11 @@ function ChatViewBody({
   // New content, or content that grew (an image, a diagram), keeps the
   // column at its end while the reader is there.
   useLayoutEffect(() => {
+    itemsRef.current = state.items;
     if (stuckRef.current) toBottom();
+    // The message landed and was pinned: from here the reader's scroll decides.
+    if (userCount(state.items) > sentCountRef.current)
+      sentPinRef.current = false;
   }, [state.items, state.requests, toBottom]);
   // Any size change re-pins a followed column: its content, and the column
   // itself, which shrinks when what is docked under it grows (agent cards,
@@ -750,7 +790,13 @@ function ChatViewBody({
     lastTopRef.current = el.scrollTop;
     savedTopRef.current = el.scrollTop;
     measuredRef.current = true;
-    stuckRef.current = follows;
+    // Followed after a send: only the reader's own gesture lets go.
+    if (!stuckRef.current) sentPinRef.current = false;
+    stuckRef.current = followsAfterSend(
+      sentPinRef.current,
+      stuckRef.current,
+      follows,
+    );
     if (fold === "end") foldAtEnd();
   };
 
@@ -875,7 +921,7 @@ function ChatViewBody({
     const body = expandPastes(whole.text, pastes).trim();
     if (!body && whole.images.length === 0 && files.length === 0) return false;
     rememberPastes(pasteSpans(whole.text, pastes).map((x) => x.paste.text));
-    stuckRef.current = true;
+    followSent();
     onSend(withAttachedPaths(body, files), sentImages(whole.images));
     if (joined !== EMPTY_DRAFT) onDraft(EMPTY_DRAFT);
     return true;
@@ -1027,13 +1073,13 @@ function ChatViewBody({
         // Hidden under the unfolded sheet: no typing sent to it.
         active={isActive && shown && !sheetOpen}
         onSend={(text, images, now) => {
-          stuckRef.current = true;
+          followSent();
           onSend(text, images, now);
         }}
         onBash={
           onBash &&
           ((command) => {
-            stuckRef.current = true;
+            followSent();
             onBash(command);
           })
         }
@@ -1056,6 +1102,7 @@ function ChatViewBody({
   const onRootWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     const scroller = scrollRef.current;
     if (!scroller || e.ctrlKey || e.deltaY === 0) return;
+    if (e.deltaY < 0) sentPinRef.current = false;
     const target = e.target as Element;
     // Down at the end already, no scroll comes: the end is asked all the
     // same, only where the column takes the wheel (not the input, its
@@ -1087,6 +1134,31 @@ function ChatViewBody({
     );
   };
 
+  // The reader's own gestures end a send's pin (`sentPinRef`): a press in the
+  // column or its map (a scrollbar drag, a touch), a navigation key outside
+  // a field. The wheel up is read in `onRootWheel`.
+  // A wheel up over a visual comes from its page (`scrollAround`): the
+  // reader's gesture all the same.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const up = () => {
+      sentPinRef.current = false;
+    };
+    root.addEventListener(READER_UP_EVENT, up);
+    return () => root.removeEventListener(READER_UP_EVENT, up);
+  }, []);
+  const onRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as Element).closest(".chat-scroll, .chat-minimap"))
+      sentPinRef.current = false;
+  };
+  const onRootKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!["PageUp", "Home", "ArrowUp"].includes(e.key)) return;
+    const target = e.target as HTMLElement;
+    if (!target.closest("input, textarea, [contenteditable]"))
+      sentPinRef.current = false;
+  };
+
   const view = (
     <div
       // Local and Antigravity spinners take their own account colour.
@@ -1094,6 +1166,8 @@ function ChatViewBody({
       ref={rootRef}
       onMouseDown={onActivate}
       onWheel={onRootWheel}
+      onPointerDown={onRootPointerDown}
+      onKeyDown={onRootKeyDown}
     >
       <style>
         {CONVERSATION_CSS}

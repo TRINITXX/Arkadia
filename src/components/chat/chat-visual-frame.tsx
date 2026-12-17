@@ -20,7 +20,7 @@ import {
   loadVisualFrame,
   takeFocusFrom,
 } from "@/lib/chat/chatVisualDom";
-import { glideBy, wheelPixels } from "@/lib/chat/glideScroll";
+import { glideBy, READER_UP_EVENT, wheelPixels } from "@/lib/chat/glideScroll";
 import {
   ChatDictationContext,
   useFieldDictation,
@@ -72,6 +72,8 @@ function scrollAround(
     const style = window.getComputedStyle(n);
     if (!/(auto|scroll)/.test(style.overflowY)) continue;
     if (n.scrollHeight <= n.clientHeight + 1) continue;
+    if (wheel.dy < 0)
+      iframe.dispatchEvent(new Event(READER_UP_EVENT, { bubbles: true }));
     glideBy(n, wheelPixels(wheel.dy, wheel.mode, n.clientHeight));
     return;
   }
