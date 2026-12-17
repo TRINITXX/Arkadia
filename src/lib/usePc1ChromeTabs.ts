@@ -11,9 +11,9 @@ import {
 import { remoteTabOfPane } from "@/lib/hostTabs";
 import { subscribePeerEvent, usePeerState } from "@/lib/paneTransport";
 import {
-  closedDuringOutage,
   mirrorPaneOf,
   pc1ChromePanes,
+  unlistedPanes,
 } from "@/lib/pc1ChromeView";
 import type { MirrorSubscribe } from "@/lib/usePc1ChromeView";
 import type { Tab } from "@/types";
@@ -26,8 +26,12 @@ import type { Tab } from "@/types";
  * panes; a pane whose tab is not known yet waits for `remoteTabs`. Its
  * window gone (`chrome-mirror-gone`), the tab leaves. pc1 announces no
  * window already open when the link comes (back): the first snapshot then
- * lists them (`pc1ChromePanes`), their tabs are added without coming forward,
- * and the tabs of windows that closed while the link was down leave.
+ * lists them (`pc1ChromePanes`), their tabs are added without coming forward.
+ * A pane it no longer lists is no longer counted as offered: its
+ * `chrome-mirror-gone` may have been lost with the link, and its next
+ * `chrome-mirror-ready` must bring its tab forward again. Its tab stays: pc1
+ * lists only the Chrome tabs of its panels, and a tab closed there leaves the
+ * window parked, alive.
  */
 export function usePc1ChromeTabs({
   enabled,
@@ -52,9 +56,6 @@ export function usePc1ChromeTabs({
   const waiting = useRef(new Map<string, boolean>());
   // The next snapshot heard with the link up lists the windows open.
   const syncPending = useRef(true);
-  // The snapshot held when the link dropped: kept through the outage, it says
-  // nothing of the windows that closed meanwhile.
-  const staleState = useRef<unknown>(null);
 
   /** Pane `paneId`'s tab offered once; false while its pc1 tab is unknown. */
   const offerRef = useRef((paneId: string, forward: boolean): boolean => {
@@ -114,17 +115,20 @@ export function usePc1ChromeTabs({
   useEffect(() => {
     if (!enabled) return;
     if (!connected) {
-      if (!syncPending.current) staleState.current = state;
       syncPending.current = true;
       return;
     }
-    if (!state || !syncPending.current || state === staleState.current) return;
+    // On the Mac the link reports up only once pc1's fresh snapshot came
+    // (`receive_state`): this one is never the snapshot kept through the
+    // outage.
+    if (!state || !syncPending.current) return;
     syncPending.current = false;
-    staleState.current = null;
     const open = pc1ChromePanes(state.artifacts);
     const known = [...offered.current, ...waiting.current.keys()];
-    for (const paneId of closedDuringOutage(known, open))
-      dropRef.current(paneId);
+    for (const paneId of unlistedPanes(known, open)) {
+      offered.current.delete(paneId);
+      waiting.current.delete(paneId);
+    }
     for (const paneId of open) {
       if (!offerRef.current(paneId, false) && !waiting.current.has(paneId))
         waiting.current.set(paneId, false);

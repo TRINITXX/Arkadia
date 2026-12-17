@@ -164,11 +164,11 @@ export function pc1ChromePanes(
 }
 
 /**
- * The panes whose « Chrome de pc1 » tab must leave once the link is back: the
- * ones offered or waiting that the fresh snapshot no longer lists (their
- * `chrome-mirror-gone` was lost while the link was down).
+ * The panes known as offered or waiting that pc1's fresh snapshot no longer
+ * lists once the link is back. Not « closed »: pc1 lists only the Chrome tabs
+ * of its panels, a window parked there is still alive.
  */
-export function closedDuringOutage(
+export function unlistedPanes(
   known: Iterable<string>,
   open: readonly string[],
 ): string[] {

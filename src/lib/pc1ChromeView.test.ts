@@ -16,8 +16,8 @@ import {
   mirrorOverlay,
   refusalOf,
   mirrorSize,
-  closedDuringOutage,
   pc1ChromePanes,
+  unlistedPanes,
   type MirrorEvent,
   type MirrorFrame,
   type MirrorView,
@@ -225,12 +225,12 @@ describe("pc1's Chrome tabs", () => {
   });
 });
 
-describe("closedDuringOutage", () => {
-  it("drops the tabs whose window closed while the link was down", () => {
-    expect(closedDuringOutage(["a", "b", "c", "b"], ["b", "d"])).toEqual([
+describe("unlistedPanes", () => {
+  it("names the known panes the fresh snapshot no longer lists", () => {
+    expect(unlistedPanes(["a", "b", "c", "b"], ["b", "d"])).toEqual([
       "a",
       "c",
     ]);
-    expect(closedDuringOutage([], ["a"])).toEqual([]);
+    expect(unlistedPanes([], ["a"])).toEqual([]);
   });
 });
