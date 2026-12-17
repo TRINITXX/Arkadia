@@ -62,6 +62,8 @@ export type SettingDates = Partial<Record<SharedSettingKey, number>>;
 export interface SharedSettingsPayload {
   values: Partial<Record<SharedSettingKey, unknown>>;
   at: SettingDates;
+  /** Sent by a debug build only (`fromSameBuild`, sharedProjects.ts). */
+  debug?: true;
 }
 
 /**

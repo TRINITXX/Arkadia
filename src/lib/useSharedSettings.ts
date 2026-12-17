@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isDebugBuild } from "@/lib/buildKind";
 import type { RemoteSnapshot } from "@/lib/remoteSnapshot";
 import {
   SHARED_SETTINGS,
@@ -9,6 +10,7 @@ import {
   type SharedSettingKey,
   type SharedSettingsPayload,
 } from "@/lib/sharedSettings";
+import { fromSameBuild } from "@/lib/sharedProjects";
 import { validateSharedSetting } from "@/store";
 
 /**
@@ -46,7 +48,9 @@ function sameValues(
  * as it is typed, dated when the edit ends). `payload` goes into the snapshot
  * published to the other machine; what that machine's snapshot has newer is
  * applied here, with its date (no new one, so it is not sent back). With no
- * link `peer` stays null and nothing happens.
+ * link `peer` stays null and nothing happens. A debug build and a release one
+ * never exchange their settings (`fromSameBuild`): the Mac's debug app links
+ * to the real pc1 and shares the installed app's store.
  */
 export function useSharedSettings<V extends Record<SharedSettingKey, unknown>>({
   loaded,
@@ -64,9 +68,22 @@ export function useSharedSettings<V extends Record<SharedSettingKey, unknown>>({
    * sent the value from before it until `stamp(key)` ends the typing.
    */
   draft: { [K in keyof V]: (value: V[K]) => void };
-  payload: SharedSettingsPayload;
+  /** What goes into the snapshot; undefined until the kind of build is known. */
+  payload: SharedSettingsPayload | undefined;
 } {
   const [dates, setDates] = useState<SettingDates>({});
+  // Whether this is a debug build (`fromSameBuild`): nothing is sent or
+  // taken until it is known.
+  const [debug, setDebug] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void isDebugBuild().then((d) => {
+      if (live) setDebug(d);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   const datesRef = useRef(dates);
   const settingsRef = useRef(settings);
   // Declared before the receive effect below, which reads this ref: the order matters.
@@ -150,6 +167,7 @@ export function useSharedSettings<V extends Record<SharedSettingKey, unknown>>({
   const received = peer?.sharedSettings;
   useEffect(() => {
     if (!loaded || !received) return;
+    if (debug === null || !fromSameBuild(received, debug)) return;
     const merge = mergeSharedSettings(
       received,
       currentRef.current,
@@ -164,11 +182,18 @@ export function useSharedSettings<V extends Record<SharedSettingKey, unknown>>({
       release(key);
       setOf(key)(merge.changes[key]);
     }
-  }, [loaded, received, release]);
+  }, [loaded, received, debug, release]);
 
-  const payload = useMemo(
-    () => ({ values: { ...pickSharedSettings(current), ...held }, at: dates }),
-    [current, dates, held],
+  const payload = useMemo<SharedSettingsPayload | undefined>(
+    () =>
+      debug === null
+        ? undefined
+        : {
+            values: { ...pickSharedSettings(current), ...held },
+            at: dates,
+            ...(debug ? { debug: true as const } : {}),
+          },
+    [current, dates, held, debug],
   );
   return { dates, loadDates, stamp, change, draft, payload };
 }
