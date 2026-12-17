@@ -12,6 +12,8 @@
 //!   over a Tauri `Channel`.
 //! - `session`: a session of this Mac about to use Chrome gets its
 //!   account's profile started, or made (`chrome_view_prepare`).
+//! - `opencli`: OpenCLI's profile there, its window followed for the
+//!   « X / Reddit » tab (`opencli_view_prepare`).
 //!
 //! The shell app let only pc1's page in (its own ACL manifest and origin
 //! check). Here no manifest exists (one would make every Arkadia command
@@ -21,6 +23,7 @@
 //! own page, as for every other command of the app.
 
 mod cdp;
+pub(crate) mod opencli;
 pub(crate) mod profiles;
 pub(crate) mod session;
 pub(crate) mod view;

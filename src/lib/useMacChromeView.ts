@@ -63,10 +63,13 @@ export interface MacChromeViewApi {
  * channel; the area's size changes are told after `RESIZE_DELAY_MS`. A
  * command that fails changes nothing (Back with no history, a tab already
  * gone). An older shell without the commands makes the phase `unsupported`.
+ * With `opencli`, the view shows OpenCLI's window instead (the « X / Reddit »
+ * tab, `mac_chrome_view_open_opencli`): no browser to name.
  */
 export function useMacChromeView({
   viewKey,
   deviceId,
+  opencli = false,
   call = invoke,
   createChannel = newChannel,
 }: {
@@ -74,6 +77,8 @@ export function useMacChromeView({
   viewKey: string;
   /** The Mac's Chrome browser (the panel item's `macDevice`). */
   deviceId: string;
+  /** OpenCLI's window rather than a Claude profile's (`deviceId` unused). */
+  opencli?: boolean;
   call?: MacChromeCall;
   createChannel?: () => ChromeChannel;
 }): MacChromeViewApi {
@@ -146,13 +151,15 @@ export function useMacChromeView({
       await teardowns.get(viewId);
       if (cancelled) return;
       try {
-        await run("mac_chrome_view_open", {
+        const sized = {
           viewId,
-          deviceId,
           width: size.width,
           height: size.height,
           onEvent: channel,
-        });
+        };
+        await (opencli
+          ? run("mac_chrome_view_open_opencli", sized)
+          : run("mac_chrome_view_open", { ...sized, deviceId }));
       } catch (e) {
         if (cancelled) return;
         ended = true;
@@ -205,7 +212,7 @@ export function useMacChromeView({
         if (teardowns.get(viewId) === done) teardowns.delete(viewId);
       });
     };
-  }, [viewId, deviceId, attempt]);
+  }, [viewId, deviceId, opencli, attempt]);
 
   const command = useCallback(
     (cmd: string, args: Record<string, unknown> = {}) => {

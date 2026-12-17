@@ -35,6 +35,8 @@ let answer: (cmd: string, n: number) => Promise<unknown>;
 let api: MacChromeViewApi;
 /** The Mac's browser the probe asks for. */
 let device = DEVICE;
+/** Whether the probe shows OpenCLI's window. */
+let opencli = false;
 
 class FakeResizeObserver {
   constructor(private callback: (entries: unknown[]) => void) {
@@ -61,6 +63,7 @@ function Probe() {
   api = useMacChromeView({
     viewKey: KEY,
     deviceId: device,
+    opencli,
     call,
     createChannel,
   });
@@ -87,6 +90,7 @@ const send = (n: number, message: unknown) =>
 
 beforeEach(() => {
   device = DEVICE;
+  opencli = false;
   sent = [];
   channels = [];
   observers = [];
@@ -127,6 +131,21 @@ describe("useMacChromeView", () => {
       ],
     ]);
     expect(VIEW_ID).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+  });
+
+  it("opens OpenCLI's window with no browser named, then drives it alike", async () => {
+    opencli = true;
+    device = "";
+    await mountOpened();
+    act(() => api.select(3));
+    await flush();
+    expect(sent).toEqual([
+      [
+        "mac_chrome_view_open_opencli",
+        { viewId: VIEW_ID, width: 700, height: 500, onEvent: channels[0] },
+      ],
+      ["mac_chrome_view_select", { viewId: VIEW_ID, tabId: 3 }],
+    ]);
   });
 
   it("shows each image in place of the last, and the tabs", async () => {

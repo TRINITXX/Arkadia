@@ -109,11 +109,14 @@ export function opencliKey(paneId: string): string {
   return `opencli:${paneId}`;
 }
 
+export const OPENCLI_WAITING =
+  "La fenêtre d'OpenCLI s'affiche ici pendant ses recherches.";
+
 /** Said in an « X / Reddit » tab: the window shows over it in the tab of
  *  the session that ran OpenCLI last (`owner`, its key), never in another. */
 export function opencliText(key: string, owner: string | null): string {
   return key === owner
-    ? "La fenêtre d'OpenCLI s'affiche ici pendant ses recherches."
+    ? OPENCLI_WAITING
     : "Fenêtre utilisée par une autre session";
 }
 

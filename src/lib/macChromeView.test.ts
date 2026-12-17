@@ -210,6 +210,26 @@ describe("applyViewEvent", () => {
     expect(next.phase).toBe("live");
   });
 
+  it("drops the image when no tab is left, until one comes back", () => {
+    const live = applyViewEvent(INITIAL_VIEW_STATE, {
+      type: "frame",
+      data: "AAA",
+      width: 700,
+      height: 500,
+    });
+    const empty = applyViewEvent(live, {
+      type: "tabs",
+      tabs: [],
+      shownTabId: 0,
+    });
+    expect(empty).toMatchObject({
+      phase: "loading",
+      frame: null,
+      tabs: [],
+      shownTabId: null,
+    });
+  });
+
   it("ends on gone, with its reason and no image, and hears nothing after", () => {
     const live = applyViewEvent(
       applyViewEvent(INITIAL_VIEW_STATE, {

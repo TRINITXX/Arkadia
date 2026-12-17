@@ -177,7 +177,17 @@ export function applyViewEvent(
         },
       };
     case "tabs":
-      return { ...state, tabs: event.tabs, shownTabId: event.shownTabId };
+      // No tab left (OpenCLI closed its last window): its image goes too,
+      // until a window comes back.
+      return event.tabs.length === 0
+        ? {
+            ...state,
+            phase: "loading",
+            frame: null,
+            tabs: [],
+            shownTabId: null,
+          }
+        : { ...state, tabs: event.tabs, shownTabId: event.shownTabId };
     case "gone":
       return {
         phase: "gone",

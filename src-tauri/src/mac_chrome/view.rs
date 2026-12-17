@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::cdp::{self, Cdp, Event, Fail};
 use super::guard;
-use super::profiles;
+use super::{opencli, profiles};
 
 const VIEWS_MAX: usize = 4;
 const VIEW_ID_MAX: usize = 64;
@@ -70,6 +70,7 @@ const NO_PROFILE: &str = "Ce profil n'est pas chargé dans le Chrome de Claude."
 const NO_WINDOW: &str = "Aucune fenêtre ouverte dans ce profil du Chrome de Claude.";
 const WINDOW_CLOSED: &str = "La fenêtre de Chrome a été fermée.";
 const BROWSER_GONE: &str = "Le Chrome de Claude s'est arrêté, ou ce profil a été fermé.";
+const NO_OPENCLI: &str = "Le profil d'OpenCLI n'est pas chargé dans le Chrome de Claude.";
 
 fn log(msg: &str) {
     super::log(&format!("view: {msg}"));
@@ -829,8 +830,17 @@ impl Drop for Page {
     }
 }
 
+/// Whose windows a view shows: a Claude account's profile, by its browser
+/// (`bridgeDeviceId`), or OpenCLI's (`opencli`, the « X / Reddit » tab).
+#[derive(Debug, Clone)]
+enum Browser {
+    Claude(String),
+    OpenCli,
+}
+
 struct View {
     worker: Cdp,
+    /// 0 while an « X / Reddit » view has no window to show.
     window_id: i64,
     shown: i64,
     page: Option<Page>,
@@ -845,15 +855,23 @@ struct View {
     notes: mpsc::UnboundedSender<Note>,
     end: Option<End>,
     last_error: Option<String>,
+    /// OpenCLI's view: its windows at the last read (`opencli::follow`).
+    follow: Option<BTreeMap<i64, String>>,
 }
 
-/// The service worker of the profile whose browser is `device_id`.
-async fn find_worker(device_id: &str, notes: mpsc::UnboundedSender<Note>) -> Result<Cdp, String> {
+/// The service worker of `browser`'s profile: Claude in Chrome's whose
+/// browser is its device id, or OpenCLI's (its extension runs in its own
+/// profile only).
+async fn find_worker(browser: &Browser, notes: mpsc::UnboundedSender<Note>) -> Result<Cdp, String> {
     let targets = cdp::list().await.map_err(|e| {
         log(&e);
         NOT_RUNNING.to_owned()
     })?;
-    let prefix = format!("chrome-extension://{}/", profiles::EXTENSION);
+    let extension = match browser {
+        Browser::Claude(_) => profiles::EXTENSION,
+        Browser::OpenCli => opencli::EXTENSION,
+    };
+    let prefix = format!("chrome-extension://{extension}/");
     for target in targets {
         if target.kind != "service_worker" || !target.url.starts_with(&prefix) {
             continue;
@@ -879,37 +897,50 @@ async fn find_worker(device_id: &str, notes: mpsc::UnboundedSender<Note>) -> Res
         let Ok(worker) = Cdp::connect(&ws, on_event).await else {
             continue;
         };
-        if let Ok(Value::String(id)) = cdp::run(&worker, DEVICE_JS, json!([])).await {
-            if id == device_id {
-                kept.store(true, Ordering::SeqCst);
-                return Ok(worker);
-            }
+        let ours = match browser {
+            Browser::OpenCli => true,
+            Browser::Claude(device_id) => matches!(
+                cdp::run(&worker, DEVICE_JS, json!([])).await,
+                Ok(Value::String(id)) if id == *device_id
+            ),
+        };
+        if ours {
+            kept.store(true, Ordering::SeqCst);
+            return Ok(worker);
         }
     }
-    Err(NO_PROFILE.into())
+    Err(match browser {
+        Browser::Claude(_) => NO_PROFILE.into(),
+        Browser::OpenCli => NO_OPENCLI.into(),
+    })
 }
 
 /// Whether the profile whose browser is `device_id` runs in Claude's Chrome
 /// now: its extension's service worker answers (`session`).
 pub(crate) async fn loaded(device_id: &str) -> bool {
     let (notes, _) = mpsc::unbounded_channel();
-    find_worker(device_id, notes).await.is_ok()
+    find_worker(&Browser::Claude(device_id.to_owned()), notes)
+        .await
+        .is_ok()
 }
 
 impl View {
-    /// The view of `device_id`'s profile, on `window` or the one
-    /// `pick_window` gives; its tabs sent, its image started. Err: why there
-    /// is nothing to show.
+    /// The view of `browser`'s profile, on `window` or the one
+    /// `pick_window` gives (OpenCLI's: the one `opencli::follow` gives, none
+    /// yet included); its tabs sent, its image started. Err: why there is
+    /// nothing to show.
     async fn start(
-        device_id: &str,
+        browser: &Browser,
         (width, height): (u32, u32),
         window: Option<i64>,
         emit: Sink,
         notes: mpsc::UnboundedSender<Note>,
     ) -> Result<Self, String> {
-        let worker = find_worker(device_id, notes.clone()).await?;
+        let worker = find_worker(browser, notes.clone()).await?;
+        let follow = matches!(browser, Browser::OpenCli).then(BTreeMap::new);
         let window_id = match window {
             Some(id) => id,
+            None if follow.is_some() => 0,
             None => {
                 let windows = cdp::run(&worker, WINDOWS_JS, json!([]))
                     .await
@@ -938,6 +969,7 @@ impl View {
             notes,
             end: None,
             last_error: None,
+            follow,
         };
         match view.refresh().await {
             Ok(()) => Ok(view),
@@ -958,11 +990,52 @@ impl View {
         serde_json::from_value(value).map_err(|e| Fail::Link(e.to_string()))
     }
 
+    /// OpenCLI's view: the window it shows becomes the one OpenCLI took to
+    /// a page last (`opencli::follow`). False while OpenCLI has none: its
+    /// tabs are emptied, its image stopped, until it opens one.
+    async fn follow_opencli(&mut self) -> Result<bool, End> {
+        let read = cdp::run(&self.worker, opencli::WINDOWS_JS, json!([]))
+            .await
+            .map_err(String::from)
+            .and_then(opencli::parse_windows);
+        let now = match read {
+            Ok(now) => now,
+            Err(e) => {
+                self.note_error(e);
+                return Ok(self.window_id != 0);
+            }
+        };
+        let before = self.follow.replace(now.clone()).unwrap_or_default();
+        let current = (self.window_id != 0).then_some(self.window_id);
+        let next = opencli::follow(current, &before, &now);
+        if next != current {
+            log(&format!("OpenCLI's view follows window {next:?}"));
+            self.window_id = next.unwrap_or(0);
+            self.detach();
+        }
+        if next.is_none() && (!self.tabs.is_empty() || self.sent_shown.is_none()) {
+            (self.emit)(ViewEvent::Tabs {
+                tabs: Vec::new(),
+                shown_tab_id: 0,
+            })
+            .map_err(|_| End::Deaf)?;
+            self.tabs.clear();
+            self.sent_shown = Some(0);
+        }
+        Ok(next.is_some())
+    }
+
     /// Reads the window again: follows its active tab, sends its tabs when
     /// they changed. Err: the view ends.
     async fn refresh(&mut self) -> Result<(), End> {
+        if self.follow.is_some() && !self.follow_opencli().await? {
+            return Ok(());
+        }
         let window = match self.read_window().await {
             Ok(window) => window,
+            // Closed since OpenCLI's windows were read: the next read
+            // follows another.
+            Err(Fail::Script(_)) if self.follow.is_some() => return Ok(()),
             // `chrome.windows.get` rejects a window that is no more.
             Err(Fail::Script(_)) => return Err(End::Gone(WINDOW_CLOSED.into())),
             // A slow answer: next time. A dead worker says so (`WorkerClosed`).
@@ -1202,7 +1275,7 @@ async fn run_view(
 /// closed, and Ok.
 async fn open(
     view_id: String,
-    device_id: &str,
+    browser: Browser,
     size: (u32, u32),
     window: Option<i64>,
     emit: Sink,
@@ -1213,7 +1286,7 @@ async fn open(
     // Called off, the start is dropped where it stands, and with it what it
     // opened (`Page`'s drop stops the image).
     let started = tokio::select! {
-        started = View::start(device_id, size, window, emit.clone(), notes_tx) => started,
+        started = View::start(&browser, size, window, emit.clone(), notes_tx) => started,
         _ = cancelled => return Ok(()),
     };
     let view = match started {
@@ -1271,7 +1344,25 @@ pub async fn mac_chrome_view_open(
     check_device_id(&device_id)?;
     let size = check_size(width, height)?;
     let emit: Sink = Arc::new(move |event| on_event.send(event).map_err(|e| e.to_string()));
-    open(view_id, &device_id, size, None, emit).await
+    open(view_id, Browser::Claude(device_id), size, None, emit).await
+}
+
+/// Opens a view of OpenCLI's windows in Claude's Chrome (the « X / Reddit »
+/// tab of the session that ran opencli last): the one OpenCLI took to a
+/// page last, followed. Its events go to `on_event`.
+#[tauri::command]
+pub async fn mac_chrome_view_open_opencli(
+    webview: Webview,
+    view_id: String,
+    width: f64,
+    height: f64,
+    on_event: Channel<ViewEvent>,
+) -> Result<(), String> {
+    guard(&webview)?;
+    check_view_id(&view_id)?;
+    let size = check_size(width, height)?;
+    let emit: Sink = Arc::new(move |event| on_event.send(event).map_err(|e| e.to_string()));
+    open(view_id, Browser::OpenCli, size, None, emit).await
 }
 
 #[tauri::command]
@@ -1959,7 +2050,14 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let emit: Sink = Arc::new(move |event| tx.send(event).map_err(|e| e.to_string()));
         let view = "real-test".to_owned();
-        open(view.clone(), REAL_DEVICE, (700, 500), Some(window_id), emit).await?;
+        open(
+            view.clone(),
+            Browser::Claude(REAL_DEVICE.into()),
+            (700, 500),
+            Some(window_id),
+            emit,
+        )
+        .await?;
         let first = next_event(&mut rx, "tabs", Duration::from_secs(5), |e| {
             shown_of(e).is_some()
         })
@@ -2095,7 +2193,9 @@ mod tests {
             let (notes, _keep) = mpsc::unbounded_channel();
             let mut worker = None;
             for _ in 0..40 {
-                if let Ok(found) = find_worker(REAL_DEVICE, notes.clone()).await {
+                if let Ok(found) =
+                    find_worker(&Browser::Claude(REAL_DEVICE.into()), notes.clone()).await
+                {
                     worker = Some(found);
                     break;
                 }

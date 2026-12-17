@@ -506,6 +506,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             mac_chrome::view::mac_chrome_view_open,
             #[cfg(target_os = "macos")]
+            mac_chrome::view::mac_chrome_view_open_opencli,
+            #[cfg(target_os = "macos")]
             mac_chrome::view::mac_chrome_view_resize,
             #[cfg(target_os = "macos")]
             mac_chrome::view::mac_chrome_view_select,

@@ -247,6 +247,8 @@ export function ArtifactPanel({
     if (isOpenCli(active)) {
       // OpenCLI's window, laid by Rust only in its owner's tab: no launch.
       void invoke("artifact_view_hide_all").catch(() => {});
+      // macOS: filmed in the body instead (`MacChromeView opencli`).
+      if (isMacOS) return;
       void invoke("opencli_view_show", {
         key: active.key,
         bounds: bodyBounds(el),
@@ -557,7 +559,9 @@ export function ArtifactPanel({
                   ? simulatorUnreachableText(isMacOS)
                   : "Démarrage du simulateur…"
             : isOpenCli(active)
-              ? opencliText(active?.key ?? "", opencliOwner)
+              ? isMacOS && active?.key === opencliOwner
+                ? null
+                : opencliText(active?.key ?? "", opencliOwner)
               : isMacChrome(active)
                 ? liveMacDevice
                   ? null
@@ -576,6 +580,18 @@ export function ArtifactPanel({
           {isMacOS && isPc1Chrome(active) && active?.paneId && (
             <div className="absolute inset-0">
               <Pc1ChromeView key={active.key} paneId={active.paneId} />
+            </div>
+          )}
+          {isMacOS && isOpenCli(active) && active?.key === opencliOwner && (
+            <div className="absolute inset-0">
+              {/* OpenCLI's window, in Claude's Chrome of this Mac. */}
+              <MacChromeView
+                opencli
+                canFind
+                key={active.key}
+                viewKey={active.key}
+                deviceId=""
+              />
             </div>
           )}
           {liveMacDevice && active && (

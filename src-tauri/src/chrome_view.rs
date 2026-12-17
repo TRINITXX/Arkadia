@@ -2435,6 +2435,7 @@ fn emit_opencli_owner(app: &AppHandle, key: Option<String>) {
 /// extension only does while a window of it is open: the anchor, which
 /// `opencli-ready.sh` opened on the desktop before), and the windows its
 /// command opens or uses are looked for.
+#[cfg(not(target_os = "macos"))]
 fn prepare_opencli(
     app: &AppHandle,
     state: &ChromeView,
@@ -2471,6 +2472,47 @@ fn prepare_opencli(
     Ok(OpenCliPrepared {
         profile_started: profile_started?,
     })
+}
+
+/// macOS: no window of this module there. OpenCLI drives a profile of
+/// Claude's Chrome of the Mac (`mac_chrome::opencli`), started windowless
+/// when its extension does not run; the owner's tab films the window
+/// OpenCLI took to a page last (`mac_chrome_view_open_opencli`), and comes
+/// forward when OpenCLI browses (`opencli-ready`). Its windows are never
+/// closed.
+#[cfg(target_os = "macos")]
+fn prepare_opencli(
+    app: &AppHandle,
+    state: &ChromeView,
+    id: &str,
+    owner: Option<String>,
+) -> Result<OpenCliPrepared, String> {
+    let ud = crate::mac_chrome::opencli::user_data_dir()?;
+    if state
+        .inner
+        .lock()
+        .is_ok_and(|mut inner| inner.opencli.claim(owner.clone()))
+    {
+        emit_opencli_owner(app, owner);
+    }
+    // Before the launch: the hook may give up meanwhile and the command run.
+    let watcher = app.clone();
+    crate::mac_chrome::opencli::watch(move || {
+        let owner = watcher
+            .state::<ChromeView>()
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.opencli.owner.clone());
+        if let Some(key) = owner {
+            let _ = watcher.emit_to("main", "opencli-ready", ChromeKey { key });
+        }
+    });
+    let profile_started = tauri::async_runtime::block_on(crate::mac_chrome::opencli::prepare(
+        &ud,
+        || write_wait(id),
+    ))?;
+    Ok(OpenCliPrepared { profile_started })
 }
 
 /// The windows of OpenCLI's profile (`app_id`) with their titles: those

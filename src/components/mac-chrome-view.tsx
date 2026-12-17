@@ -28,8 +28,11 @@ import {
   type ViewSize,
 } from "@/lib/macChromeView";
 import { useMacChromeView } from "@/lib/useMacChromeView";
+import { OPENCLI_WAITING } from "@/lib/artifactTabs";
 
 export const MAC_CHROME_TEXT = "Claude navigue dans le Chrome du Mac.";
+/** How soon an « X / Reddit » view that found nothing tries again. */
+const OPENCLI_RETRY_MS = 3000;
 
 /** Whether an input event belongs to a composition (IME, dead key). */
 function composing(e: Event): boolean {
@@ -61,19 +64,22 @@ function keyLike(e: KeyboardEvent): KeyLike {
 export function MacChromeView({
   viewKey,
   deviceId,
+  opencli = false,
   canFind = false,
 }: {
   /** The panel item's key. */
   viewKey: string;
   /** The Mac's Chrome browser (the panel item's `macDevice`). */
   deviceId: string;
+  /** OpenCLI's window, in the « X / Reddit » tab (`deviceId` unused). */
+  opencli?: boolean;
   /**
    * Cmd+F opens the view's find box (the unified app's shell takes `find`
    * inputs; the thin client's shell does not, its Cmd+F stays the chat's).
    */
   canFind?: boolean;
 }) {
-  const view = useMacChromeView({ viewKey, deviceId });
+  const view = useMacChromeView({ viewKey, deviceId, opencli });
   const { areaRef, state, input } = view;
   const imgRef = useRef<ComponentRef<"img">>(null);
   const fieldRef = useRef<ComponentRef<"textarea">>(null);
@@ -87,6 +93,16 @@ export function MacChromeView({
   useEffect(() => {
     frameRef.current = state.frame;
   }, [state.frame]);
+
+  // OpenCLI's profile may only be starting (its command just ran), or its
+  // worker restart: its view tries again by itself, as pc1's window comes
+  // back by itself.
+  const { retry } = view;
+  useEffect(() => {
+    if (!opencli || state.phase !== "gone") return;
+    const timer = setTimeout(retry, OPENCLI_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [opencli, state.phase, retry]);
 
   /** The page's size: its image's, else the area's. */
   const pageSize = useCallback((): ViewSize | null => {
@@ -294,8 +310,14 @@ export function MacChromeView({
         )}
         {state.phase === "loading" && !state.frame && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-zinc-500">
-            <LoaderCircle size={14} className="animate-spin" />
-            Connexion au Chrome du Mac…
+            {opencli ? (
+              OPENCLI_WAITING
+            ) : (
+              <>
+                <LoaderCircle size={14} className="animate-spin" />
+                Connexion au Chrome du Mac…
+              </>
+            )}
           </div>
         )}
         {state.phase === "gone" && (

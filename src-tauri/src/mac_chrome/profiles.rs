@@ -520,7 +520,7 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 /// A new profile folder, named before Chrome ever loads it.
-fn create_profile(ud: &Path, dir: &str, name: &str) -> Result<(), String> {
+pub(crate) fn create_profile(ud: &Path, dir: &str, name: &str) -> Result<(), String> {
     let folder = ud.join(dir);
     std::fs::create_dir_all(&folder).map_err(|e| format!("{dir} : {e}"))?;
     let prefs = serde_json::json!({ "profile": { "name": name } }).to_string();
