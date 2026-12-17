@@ -177,18 +177,22 @@ pub const PEER_COMMANDS: &[&str] = &[
 ];
 
 /// The mirror's events, heard by the peer seat alone. Its pictures go by
-/// the frame lane (`FRAME_EVENTS`), the latest of each pane only.
+/// the frame lane (`FRAME_EVENTS`), the latest of each pane only; a copy
+/// for the Mac's clipboard never does (none is merged).
 pub const PEER_EVENTS: &[&str] = &[
     MIRROR_FRAME_EVENT,
     MIRROR_STATE_EVENT,
     MIRROR_READY_EVENT,
     MIRROR_GONE_EVENT,
+    MIRROR_CLIPBOARD_EVENT,
 ];
 
 pub(super) const MIRROR_FRAME_EVENT: &str = "chrome-mirror-frame";
 pub(super) const MIRROR_STATE_EVENT: &str = "chrome-mirror-state";
 pub(super) const MIRROR_READY_EVENT: &str = "chrome-mirror-ready";
 pub(super) const MIRROR_GONE_EVENT: &str = "chrome-mirror-gone";
+/// What the Mac copied in the filmed window (`chrome_mirror::copy_for_mac`).
+pub(super) const MIRROR_CLIPBOARD_EVENT: &str = "chrome-mirror-clipboard";
 
 /// Events that carry a picture of one pane: a client gets the latest of each
 /// pane, paced by its small frame queue, never the unbounded event queue
@@ -1794,6 +1798,9 @@ mod tests {
         for event in FRAME_EVENTS {
             assert!(may_listen(Seat::Peer, event), "{event}");
         }
+        // A copy goes by the event queue: never merged with another.
+        assert!(PEER_EVENTS.contains(&MIRROR_CLIPBOARD_EVENT));
+        assert!(!FRAME_EVENTS.contains(&MIRROR_CLIPBOARD_EVENT));
     }
 
     #[test]

@@ -127,7 +127,9 @@ export type ChromeMirrorEventName =
   | "chrome-mirror-frame"
   | "chrome-mirror-state"
   | "chrome-mirror-ready"
-  | "chrome-mirror-gone";
+  | "chrome-mirror-gone"
+  /** What the Mac copied in the filmed Chrome, for its clipboard. */
+  | "chrome-mirror-clipboard";
 
 /** `chrome_mirror_open`: the view's CSS size, 100 to 4000 each. Asked
  *  again every 10 s while the view shows. */
@@ -200,6 +202,15 @@ export type ChromeMirrorState =
 export interface ChromeMirrorStatePayload {
   paneId: string;
   state: ChromeMirrorState;
+}
+
+/** `chrome-mirror-clipboard`: text Chrome copied right after the Mac's
+ *  Cmd+C, Cmd+X or left click, the filmed window in front, nobody at pc1
+ *  (src-tauri `chrome_mirror::copy_for_mac`). Never pc1's clipboard
+ *  otherwise. Outside the frame lane: none is merged. */
+export interface ChromeMirrorClipboard {
+  paneId: string;
+  text: string;
 }
 
 export type FileSource = "photos" | "downloads";

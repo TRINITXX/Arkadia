@@ -1,4 +1,4 @@
-import { readText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   useCallback,
   useEffect,
@@ -22,6 +22,7 @@ import {
   KEEPALIVE_MS,
   mirrorPaneOf,
   mirrorSize,
+  parseMirrorClipboard,
   parseMirrorFrame,
   parseMirrorState,
   pastedText,
@@ -48,7 +49,8 @@ export type MirrorSubscribe = (
     | "chrome-mirror-frame"
     | "chrome-mirror-state"
     | "chrome-mirror-ready"
-    | "chrome-mirror-gone",
+    | "chrome-mirror-gone"
+    | "chrome-mirror-clipboard",
   cb: (payload: unknown) => void,
 ) => () => void;
 
@@ -86,11 +88,13 @@ export function usePc1ChromeView({
   call = peerMirrorInvoke,
   subscribe = subscribePeerEvent,
   readClipboard = readText,
+  writeClipboard = writeText,
 }: {
   paneId: string;
   call?: MirrorCall;
   subscribe?: MirrorSubscribe;
   readClipboard?: () => Promise<string>;
+  writeClipboard?: (text: string) => Promise<void>;
 }): Pc1ChromeViewApi {
   const areaRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState(INITIAL_MIRROR_VIEW);
@@ -107,6 +111,7 @@ export function usePc1ChromeView({
   const viewRef = useRef(view);
   const callRef = useRef(call);
   const clipboardRef = useRef(readClipboard);
+  const writeRef = useRef(writeClipboard);
   const queueRef = useRef<InputQueue | null>(null);
   // Inputs in order, a paste's text included (the clipboard is read first).
   const chain = useRef<Promise<void>>(Promise.resolve());
@@ -116,7 +121,8 @@ export function usePc1ChromeView({
   useEffect(() => {
     callRef.current = call;
     clipboardRef.current = readClipboard;
-  }, [call, readClipboard]);
+    writeRef.current = writeClipboard;
+  }, [call, readClipboard, writeClipboard]);
 
   // An answer that comes after the view left changes nothing.
   const alive = useRef(true);
@@ -190,6 +196,11 @@ export function usePc1ChromeView({
       // Its window is (back) there: asked at once, not at the next round.
       subscribe("chrome-mirror-ready", (payload) => {
         if (mirrorPaneOf(payload) === paneId) askNow.current?.();
+      }),
+      // Cmd+C or « Copier » in the filmed Chrome: into the Mac's clipboard.
+      subscribe("chrome-mirror-clipboard", (payload) => {
+        const text = parseMirrorClipboard(payload, paneId);
+        if (text !== null) void writeRef.current(text).catch(() => {});
       }),
     ];
     return () => {

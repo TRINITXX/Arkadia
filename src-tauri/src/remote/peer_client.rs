@@ -47,8 +47,8 @@ use tokio_tungstenite::tungstenite::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::client::{
-    self, Cut, Relay, Seat, MIRROR_FRAME_EVENT, MIRROR_GONE_EVENT, MIRROR_READY_EVENT,
-    MIRROR_STATE_EVENT,
+    self, Cut, Relay, Seat, MIRROR_CLIPBOARD_EVENT, MIRROR_FRAME_EVENT, MIRROR_GONE_EVENT,
+    MIRROR_READY_EVENT, MIRROR_STATE_EVENT,
 };
 use super::mac::NOTIFICATION_EVENT;
 use super::mac_presence;
@@ -99,6 +99,7 @@ pub(super) const OPENING_LISTENS: &[&str] = &[
     MIRROR_STATE_EVENT,
     MIRROR_READY_EVENT,
     MIRROR_GONE_EVENT,
+    MIRROR_CLIPBOARD_EVENT,
 ];
 
 /// Where pc1 is.
@@ -958,6 +959,14 @@ mod tests {
             "not json",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Every event of pc1's Chrome mirror is heard from the link's opening.
+    #[test]
+    fn the_mac_listens_to_every_mirror_event_at_once() {
+        for event in client::PEER_EVENTS {
+            assert!(OPENING_LISTENS.contains(event), "{event}");
         }
     }
 

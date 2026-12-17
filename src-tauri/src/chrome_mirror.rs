@@ -50,6 +50,14 @@ const ECHO_MS: u64 = 300;
 /// tick before we stamped it.
 #[cfg_attr(not(windows), allow(dead_code))]
 const TICK_SLACK_MS: u64 = 20;
+/// A copy on pc1 goes to the Mac's clipboard only this soon after a copy
+/// of the Mac's played on pc1 (`may_copy`).
+#[cfg_attr(not(windows), allow(dead_code))]
+const COPY_AFTER_INPUT_MS: u64 = 1_000;
+/// The longest copy sent to the Mac, in UTF-8 bytes: a longer one stays on
+/// pc1.
+#[cfg_attr(not(windows), allow(dead_code))]
+const COPY_MAX_BYTES: usize = 1024 * 1024;
 
 #[cfg(not(windows))]
 const UNSUPPORTED: &str = "unsupported";
@@ -127,6 +135,16 @@ struct MirrorFrame<'a> {
 struct MirrorState<'a> {
     pane_id: &'a str,
     state: &'a str,
+}
+
+/// `chrome-mirror-clipboard`: what the Mac copied in the filmed window
+/// (`copy_for_mac`), for the Mac's clipboard.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct MirrorClipboard<'a> {
+    pane_id: &'a str,
+    text: &'a str,
 }
 
 /// The mirror's state: filmed, or paused by someone at pc1.
@@ -468,6 +486,100 @@ fn ours(injected: bool, extra: usize) -> bool {
     injected && extra == INPUT_MARK
 }
 
+/// A change of pc1's clipboard, as the capture thread sees it while it
+/// films (`copy_for_mac`).
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct ClipboardChange {
+    /// The mirror is filmed for the capture's pane.
+    live: bool,
+    /// Ms since the Mac's last copy (`may_copy`) played on pc1 by this
+    /// mirror (`Mirror::played_at`), None: none yet. Counted when the
+    /// capture sees the change, not when it came.
+    played_ago: Option<u64>,
+    /// Someone used pc1 since the mirror started (`LOCAL_INPUT`).
+    local: bool,
+    /// The foreground window is the filmed window or one it owns
+    /// (`GA_ROOTOWNER`, a Chrome menu). Every Chrome profile runs in one
+    /// process: the owner's process alone cannot tell the filmed window
+    /// from Alexis's own Chrome.
+    foreground_filmed: bool,
+    /// The clipboard's owner window belongs to the filmed window's process.
+    owner_filmed: bool,
+    /// The clipboard holds text (`CF_UNICODETEXT`).
+    text: bool,
+    /// The text's size in UTF-8 bytes, 0 before it is read.
+    bytes: usize,
+}
+
+/// Whether a change of pc1's clipboard may be read for the Mac at all:
+/// filmed, right after a copy of the Mac's, nobody at pc1 since, the
+/// filmed window in front. Checked before the clipboard is even
+/// opened: the fields it does not read are not known yet.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn copy_gate(change: ClipboardChange) -> Result<(), &'static str> {
+    if !change.live {
+        return Err("not filmed");
+    }
+    if !change
+        .played_ago
+        .is_some_and(|ago| ago < COPY_AFTER_INPUT_MS)
+    {
+        return Err("no copy of the Mac's lately");
+    }
+    if change.local {
+        return Err("someone at pc1");
+    }
+    if !change.foreground_filmed {
+        return Err("the filmed window not in front");
+    }
+    Ok(())
+}
+
+/// Whether a change of pc1's clipboard goes to the Mac's: `copy_gate`, a
+/// copy of Chrome's process, text of `COPY_MAX_BYTES` at most. pc1's
+/// clipboard often holds private things (a password Alexis copied): it
+/// leaves on no other occasion, never at an open or a resume. Limit: any
+/// window of that process writing within `COPY_AFTER_INPUT_MS` of a copy
+/// of the Mac's (a page driven by CDP, an extension) passes too.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn copy_for_mac(change: ClipboardChange) -> Result<(), &'static str> {
+    copy_gate(change)?;
+    if !change.owner_filmed {
+        return Err("not the filmed Chrome's copy");
+    }
+    if !change.text {
+        return Err("no text");
+    }
+    if change.bytes > COPY_MAX_BYTES {
+        return Err("too long");
+    }
+    Ok(())
+}
+
+/// Whether an input of the Mac's may copy in the filmed Chrome: Cmd (or
+/// Ctrl) + C or X, or a left click released (Chrome's « Copier », a page's
+/// copy button). Only such an input lets the clipboard's next change go
+/// to the Mac (`copy_for_mac`): a move, the wheel, other keys or a paste's
+/// text never do.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn may_copy(input: &MirrorInput) -> bool {
+    match input {
+        MirrorInput::Key {
+            action: Press::Down,
+            code,
+            key,
+            modifiers,
+        } => modifiers & (2 | 4) != 0 && matches!(virtual_key(code, key), Some((0x43 | 0x58, _))),
+        MirrorInput::Mouse {
+            action: Press::Up,
+            button: Button::Left,
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
@@ -741,11 +853,12 @@ async fn blocking(
 #[cfg(windows)]
 mod engine {
     use super::{
-        belongs_to_filmed, fingerprint, input_gate, log, modifier_keys, on_caption_buttons,
-        opening, ours, pause_holds, picture_point, placement, play_gate, recent_local_input,
-        sent_size, short, start_paused, text_strokes, to_absolute, virtual_key, wheel_units,
-        Button, HookSlot, Margins, MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press,
-        Rect, Stroke, Under, COVER_CHECK_MS, FRAME_MS, IDLE_STOP_MS, INPUT_MARK, JPEG_QUALITY,
+        belongs_to_filmed, copy_for_mac, copy_gate, fingerprint, input_gate, log, may_copy,
+        modifier_keys, on_caption_buttons, opening, ours, pause_holds, picture_point, placement,
+        play_gate, recent_local_input, sent_size, short, start_paused, text_strokes, to_absolute,
+        virtual_key, wheel_units, Button, ClipboardChange, HookSlot, Margins, MirrorClipboard,
+        MirrorFrame, MirrorInput, MirrorState, Opening, Phase, Press, Rect, Stroke, Under,
+        COPY_MAX_BYTES, COVER_CHECK_MS, FRAME_MS, IDLE_STOP_MS, INPUT_MARK, JPEG_QUALITY,
         VK_RETURN, VK_SHIFT,
     };
     use crate::chrome_view;
@@ -756,13 +869,18 @@ mod engine {
     use tauri::{AppHandle, Emitter};
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+        CloseHandle, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
+        IsClipboardFormatAvailable, OpenClipboard,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS,
         DESKTOP_READOBJECTS, UOI_NAME,
@@ -814,6 +932,10 @@ mod engine {
         /// The last click or wheel was refused (`may_land`): a burst of
         /// refusals is logged once.
         refused: bool,
+        /// When the Mac's last copy (`may_copy`) was played (`now_ms`), 0:
+        /// none since this mirror was filmed. A copy goes to the Mac only
+        /// right after one (`copy_for_mac`).
+        played_at: u64,
     }
 
     static MIRROR: Mutex<Option<Mirror>> = Mutex::new(None);
@@ -1140,6 +1262,7 @@ mod engine {
             held_keys: Vec::new(),
             wheel_rest: (0.0, 0.0),
             refused: false,
+            played_at: 0,
         });
         let worker = app.clone();
         let pane = pane_id.to_string();
@@ -1384,6 +1507,11 @@ mod engine {
         // First checked after `reserve`'s async z-order change had time.
         let mut checked = started;
         let mut covered = false;
+        // What the clipboard held before the mirror was filmed never goes
+        // to the Mac: only a change seen from here on.
+        // SAFETY: plain read.
+        let mut clipboard_seen = unsafe { GetClipboardSequenceNumber() };
+        let mut copy_refused = None;
         while run.load(Ordering::SeqCst) {
             let tick = now_ms();
             // SAFETY: plain read.
@@ -1405,6 +1533,16 @@ mod engine {
             if LOCAL_INPUT.load(Ordering::SeqCst) {
                 pause(&app, &run);
                 return;
+            }
+            // SAFETY: plain read.
+            let clipboard = unsafe { GetClipboardSequenceNumber() };
+            if clipboard != clipboard_seen {
+                // The clipboard busy: tried again at the next picture.
+                if let Some(seen) =
+                    clipboard_changed(&app, &pane_id, raw, &run, clipboard, &mut copy_refused)
+                {
+                    clipboard_seen = seen;
+                }
             }
             // Chrome may resize the window to the new screen's dpi after
             // the move (`WM_DPICHANGED`): laid again once. Maximized (the
@@ -1630,6 +1768,193 @@ mod engine {
         );
     }
 
+    // ---- The Mac's copies ---------------------------------------------------
+
+    /// `CF_UNICODETEXT`.
+    const UNICODE_TEXT: u32 = 13;
+
+    /// pc1's clipboard changed while `run` films: its text goes to the Mac
+    /// if `copy_for_mac` lets it, never logged (its size only); `changed`:
+    /// the sequence number the capture saw, `refused`: the last refusal
+    /// logged. Returns the change it judged (`changed`, or the number read
+    /// with the clipboard open); None: the clipboard is busy, to be read
+    /// again. One copy goes per copy of the Mac's.
+    fn clipboard_changed(
+        app: &AppHandle,
+        pane_id: &str,
+        raw: isize,
+        run: &Arc<AtomicBool>,
+        changed: u32,
+        refused: &mut Option<&'static str>,
+    ) -> Option<u32> {
+        let (live, played_ago) = {
+            let guard = MIRROR.lock();
+            match guard.as_ref() {
+                Some(m)
+                    if m.phase == Phase::Live
+                        && m.run.as_ref().is_some_and(|r| Arc::ptr_eq(r, run)) =>
+                {
+                    let ago = (m.played_at != 0).then(|| now_ms().saturating_sub(m.played_at));
+                    (true, ago)
+                }
+                _ => (false, None),
+            }
+        };
+        let gate = ClipboardChange {
+            live,
+            played_ago,
+            local: LOCAL_INPUT.load(Ordering::SeqCst),
+            foreground_filmed: filmed_in_front(raw),
+            owner_filmed: false,
+            text: false,
+            bytes: 0,
+        };
+        let (seen, copy) = match copy_gate(gate) {
+            // A later change is judged at the next picture.
+            Err(why) => (changed, Err((why, None))),
+            Ok(()) => read_copy(raw, gate)?,
+        };
+        match copy {
+            // Read again: a pause may have come meanwhile.
+            Ok(text) if run.load(Ordering::SeqCst) && !LOCAL_INPUT.load(Ordering::SeqCst) => {
+                *refused = None;
+                // Spent: another write of Chrome's in the same second stays.
+                if let Some(m) = MIRROR.lock().as_mut() {
+                    if m.run.as_ref().is_some_and(|r| Arc::ptr_eq(r, run)) {
+                        m.played_at = 0;
+                    }
+                }
+                log(&format!(
+                    "pane {}: a copy sent to the Mac, {} bytes",
+                    short(pane_id),
+                    text.len()
+                ));
+                let _ = app.emit(
+                    "chrome-mirror-clipboard",
+                    MirrorClipboard {
+                        pane_id,
+                        text: &text,
+                    },
+                );
+            }
+            Ok(_) => {}
+            // Logged once a row for one reason (another program copying
+            // often while filmed).
+            Err((why, _)) if *refused == Some(why) => {}
+            Err((why, bytes)) => {
+                *refused = Some(why);
+                let size = bytes.map_or(String::new(), |b| format!(" ({b} bytes)"));
+                log(&format!(
+                    "pane {}: a copy not sent to the Mac, {why}{size}",
+                    short(pane_id)
+                ));
+            }
+        }
+        Some(seen)
+    }
+
+    /// Opens pc1's clipboard, a few tries: its writer may hold it a moment.
+    fn open_clipboard() -> bool {
+        for attempt in 0..5 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // SAFETY: opened for this thread, closed by `read_copy`.
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Why a copy stays on pc1, with the size of Chrome's text when it was
+    /// read (another program's is never measured).
+    type Refusal = (&'static str, Option<usize>);
+
+    /// Reads the clipboard's text for the Mac if `copy_for_mac` lets it,
+    /// `gate` holding its `copy_gate` fields. Another program's copy is
+    /// never touched: its data is not asked for (a delayed rendering would
+    /// make it produce it). Returns the sequence number the clipboard had
+    /// while open, and the text or why it stays; None: the clipboard could
+    /// not be opened.
+    fn read_copy(raw: isize, gate: ClipboardChange) -> Option<(u32, Result<String, Refusal>)> {
+        if !open_clipboard() {
+            return None;
+        }
+        // SAFETY: the clipboard is open on this thread until the
+        // `CloseClipboard` below, whatever happens between.
+        let out = unsafe {
+            let seen = GetClipboardSequenceNumber();
+            let owner_filmed = GetClipboardOwner().is_ok_and(|owner| same_process(owner, raw));
+            // Its owner judged alone: the text is not read yet.
+            let owned = ClipboardChange {
+                owner_filmed,
+                text: true,
+                ..gate
+            };
+            let copy = match copy_for_mac(owned) {
+                Err(why) => Err((why, None)),
+                Ok(()) => clipboard_text().and_then(|text| {
+                    let bytes = text.len();
+                    copy_for_mac(ClipboardChange { bytes, ..owned })
+                        .map(|()| text)
+                        .map_err(|why| (why, Some(bytes)))
+                }),
+            };
+            let _ = CloseClipboard();
+            (seen, copy)
+        };
+        Some(out)
+    }
+
+    /// The clipboard's `CF_UNICODETEXT`, up to its first NUL. At most
+    /// `COPY_MAX_BYTES` + 1 UTF-16 units are read: more than
+    /// `COPY_MAX_BYTES` units make more UTF-8 bytes, too long.
+    ///
+    /// # Safety
+    /// The clipboard is open on this thread.
+    unsafe fn clipboard_text() -> Result<String, Refusal> {
+        // SAFETY: the caller's; the data handle is the clipboard's while it
+        // is open, locked and unlocked here, read within its size.
+        unsafe {
+            let Some(global) = IsClipboardFormatAvailable(UNICODE_TEXT)
+                .ok()
+                .and_then(|()| GetClipboardData(UNICODE_TEXT).ok())
+                .map(|handle| HGLOBAL(handle.0))
+            else {
+                return Err(("no text", None));
+            };
+            let units = GlobalSize(global) / 2;
+            let ptr = GlobalLock(global) as *const u16;
+            if ptr.is_null() {
+                return Err(("no text", None));
+            }
+            let read = units.min(COPY_MAX_BYTES + 1);
+            let all = std::slice::from_raw_parts(ptr, read);
+            let len = all.iter().position(|u| *u == 0).unwrap_or(read);
+            let text = (len <= COPY_MAX_BYTES).then(|| String::from_utf16_lossy(&all[..len]));
+            let _ = GlobalUnlock(global);
+            match text {
+                None => Err(("too long", None)),
+                Some(text) if text.is_empty() => Err(("no text", Some(0))),
+                Some(text) => Ok(text),
+            }
+        }
+    }
+
+    /// Whether window `a` and the filmed window (`filmed`, its raw handle)
+    /// belong to one process.
+    fn same_process(a: HWND, filmed: isize) -> bool {
+        let pid = |window: HWND| {
+            let mut pid = 0u32;
+            // SAFETY: plain read into a local.
+            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            pid
+        };
+        let mine = pid(a);
+        mine != 0 && mine == pid(hwnd(filmed))
+    }
+
     // ---- Someone at pc1: low-level hooks ----------------------------------
 
     /// Whether the input a hook sees is someone's at pc1: anything but ours.
@@ -1794,6 +2119,8 @@ mod engine {
         {
             return;
         }
+        // The clipboard's change right after a copy goes to the Mac.
+        let copies = may_copy(&input);
         let inputs = match input {
             MirrorInput::Mouse {
                 action,
@@ -1819,19 +2146,25 @@ mod engine {
             MirrorInput::Text { text } => typed(&text),
         };
         deliver(&inputs);
+        if copies && !inputs.is_empty() {
+            m.played_at = now_ms();
+        }
     }
 
-    /// Whether the filmed window has the foreground (or a window of its
-    /// own, a Chrome bubble), given it if not.
+    /// Whether the filmed window has the foreground, or a window of its
+    /// own (a Chrome bubble or menu).
+    fn filmed_in_front(raw: isize) -> bool {
+        // SAFETY: plain reads.
+        unsafe {
+            let fg = GetForegroundWindow();
+            fg == hwnd(raw) || GetAncestor(fg, GA_ROOTOWNER) == hwnd(raw)
+        }
+    }
+
+    /// Whether the filmed window has the foreground (`filmed_in_front`),
+    /// given it if not.
     fn focus(raw: isize) -> bool {
-        let has = || {
-            // SAFETY: plain reads.
-            unsafe {
-                let fg = GetForegroundWindow();
-                fg == hwnd(raw) || GetAncestor(fg, GA_ROOTOWNER) == hwnd(raw)
-            }
-        };
-        if has() {
+        if filmed_in_front(raw) {
             return true;
         }
         // SAFETY: foreground handover with the holder's input attached, as
@@ -1846,7 +2179,7 @@ mod engine {
                 let _ = AttachThreadInput(ours, holder, false);
             }
         }
-        has()
+        filmed_in_front(raw)
     }
 
     /// Whether a click or a wheel at (`x`, `y`) lands on the filmed window
@@ -2560,6 +2893,173 @@ mod tests {
         })
         .unwrap();
         assert!(json.starts_with(r#"{"paneId":"abc","#), "{json}");
+    }
+
+    /// The Mac copied in the filmed window: a key played 300 ms ago, the
+    /// filmed Chrome's text of 12 bytes.
+    fn copied() -> ClipboardChange {
+        ClipboardChange {
+            live: true,
+            played_ago: Some(300),
+            local: false,
+            foreground_filmed: true,
+            owner_filmed: true,
+            text: true,
+            bytes: 12,
+        }
+    }
+
+    #[test]
+    fn the_mac_s_copy_in_the_filmed_window_goes_to_the_mac() {
+        assert_eq!(copy_for_mac(copied()), Ok(()));
+        let longest = ClipboardChange {
+            played_ago: Some(COPY_AFTER_INPUT_MS - 1),
+            bytes: COPY_MAX_BYTES,
+            ..copied()
+        };
+        assert_eq!(copy_for_mac(longest), Ok(()));
+    }
+
+    #[test]
+    fn no_copy_leaves_unless_the_mirror_is_filmed() {
+        let paused = ClipboardChange {
+            live: false,
+            ..copied()
+        };
+        assert!(copy_for_mac(paused).is_err());
+        assert!(copy_gate(paused).is_err());
+    }
+
+    #[test]
+    fn no_copy_leaves_without_a_key_or_click_of_the_mac_s_lately() {
+        // None since the mirror was filmed: what pc1 held at the open, or
+        // copied before a resume, stays.
+        let never = ClipboardChange {
+            played_ago: None,
+            ..copied()
+        };
+        assert!(copy_for_mac(never).is_err());
+        let late = ClipboardChange {
+            played_ago: Some(COPY_AFTER_INPUT_MS),
+            ..copied()
+        };
+        assert!(copy_for_mac(late).is_err());
+        assert!(copy_gate(late).is_err());
+    }
+
+    #[test]
+    fn no_copy_leaves_once_someone_used_pc1() {
+        let local = ClipboardChange {
+            local: true,
+            ..copied()
+        };
+        assert!(copy_for_mac(local).is_err());
+        assert!(copy_gate(local).is_err());
+    }
+
+    #[test]
+    fn no_copy_leaves_unless_the_filmed_window_is_in_front() {
+        // Alexis's own Chrome in front: same process as the filmed window
+        // (every profile shares it), its copy stays on pc1.
+        let elsewhere = ClipboardChange {
+            foreground_filmed: false,
+            ..copied()
+        };
+        assert!(copy_for_mac(elsewhere).is_err());
+        assert!(copy_gate(elsewhere).is_err());
+    }
+
+    #[test]
+    fn only_the_filmed_chrome_s_copy_leaves() {
+        // Another program wrote the clipboard (a password manager, the
+        // clipboard's sync).
+        let other = ClipboardChange {
+            owner_filmed: false,
+            ..copied()
+        };
+        assert!(copy_for_mac(other).is_err());
+    }
+
+    #[test]
+    fn only_text_leaves() {
+        let picture = ClipboardChange {
+            text: false,
+            ..copied()
+        };
+        assert!(copy_for_mac(picture).is_err());
+    }
+
+    #[test]
+    fn a_copy_over_1_mib_stays_on_pc1() {
+        let long = ClipboardChange {
+            bytes: COPY_MAX_BYTES + 1,
+            ..copied()
+        };
+        assert!(copy_for_mac(long).is_err());
+    }
+
+    #[test]
+    fn the_copy_s_pane_comes_first() {
+        let json = serde_json::to_string(&MirrorClipboard {
+            pane_id: "abc",
+            text: "été",
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"paneId":"abc","text":"été"}"#);
+    }
+
+    fn key(code: &str, key: &str, modifiers: u8) -> MirrorInput {
+        MirrorInput::Key {
+            action: Press::Down,
+            code: code.into(),
+            key: key.into(),
+            modifiers,
+        }
+    }
+
+    fn click(action: Press, button: Button) -> MirrorInput {
+        MirrorInput::Mouse {
+            action,
+            x: 0.5,
+            y: 0.5,
+            button,
+            _click_count: 1,
+            modifiers: 0,
+        }
+    }
+
+    #[test]
+    fn cmd_c_cmd_x_and_a_left_click_may_copy() {
+        assert!(may_copy(&key("KeyC", "c", 4)));
+        assert!(may_copy(&key("KeyX", "x", 2)));
+        // An AZERTY Mac: Cmd+C keeps its letter.
+        assert!(may_copy(&key("KeyC", "c", 4 | 8)));
+        // Chrome's « Copier », a page's copy button.
+        assert!(may_copy(&click(Press::Up, Button::Left)));
+    }
+
+    #[test]
+    fn other_inputs_never_open_the_copy_window() {
+        assert!(!may_copy(&key("KeyC", "c", 0)));
+        assert!(!may_copy(&key("KeyV", "v", 4)));
+        assert!(!may_copy(&key("Enter", "Enter", 0)));
+        assert!(!may_copy(&MirrorInput::Key {
+            action: Press::Up,
+            code: "KeyC".into(),
+            key: "c".into(),
+            modifiers: 4,
+        }));
+        assert!(!may_copy(&click(Press::Down, Button::Left)));
+        assert!(!may_copy(&click(Press::Up, Button::Right)));
+        assert!(!may_copy(&click(Press::Move, Button::None)));
+        assert!(!may_copy(&MirrorInput::Wheel {
+            x: 0.5,
+            y: 0.5,
+            dx: 0.0,
+            dy: 120.0,
+            modifiers: 0,
+        }));
+        assert!(!may_copy(&MirrorInput::Text { text: "c".into() }));
     }
 
     /// A browser window of the filmed window's Chrome (style 16C80000).

@@ -220,6 +220,17 @@ export function parseMirrorState(
   return MIRROR_STATES.has(p.state) ? (p.state as ChromeMirrorState) : null;
 }
 
+/** The text of a `chrome-mirror-clipboard` of pane `paneId`, for the Mac's
+ *  clipboard; null for another pane's or an empty one. */
+export function parseMirrorClipboard(
+  payload: unknown,
+  paneId: string,
+): string | null {
+  const p = record(payload);
+  if (!p || p.paneId !== paneId) return null;
+  return typeof p.text === "string" && p.text ? p.text : null;
+}
+
 /** pc1's refusals, as `chrome_mirror_open` may name them in its error. */
 type Refusal = "no-window" | "mac-absent" | "locked" | "hooks";
 

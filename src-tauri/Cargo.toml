@@ -96,6 +96,9 @@ windows = { version = "0.61", features = [
     # pc1's Chrome filmed for the Mac (chrome_mirror): refused while the
     # session is locked (the input desktop is not "Default").
     "Win32_System_StationsAndDesktops",
+    # What the Mac copies in the filmed Chrome goes to the Mac's clipboard.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
 ] }
 
 # The notification popup on macOS (`popup/macos.rs`): the app in front, a

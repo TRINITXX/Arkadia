@@ -19,6 +19,7 @@ import {
   MIRROR_SIZE_MIN,
   mirrorKeyAction,
   mirrorOverlay,
+  parseMirrorClipboard,
   refusalOf,
   mirrorSize,
   pc1ChromePanes,
@@ -255,6 +256,23 @@ describe("pc1's Chrome tabs", () => {
     // The Mac's own Chrome tab of that key is never hidden as pc1's.
     const own = showChrome({}, "t1", "a", "main").t1;
     expect(pc1GlobeAction(own, "a", false)).toBe("ask");
+  });
+});
+
+describe("parseMirrorClipboard", () => {
+  it("gives the text of this pane's copy", () => {
+    expect(parseMirrorClipboard({ paneId: "p1", text: "été" }, "p1")).toBe(
+      "été",
+    );
+  });
+
+  it("drops another pane's copy, an empty one and a malformed one", () => {
+    expect(parseMirrorClipboard({ paneId: "p2", text: "a" }, "p1")).toBeNull();
+    expect(parseMirrorClipboard({ paneId: "p1", text: "" }, "p1")).toBeNull();
+    expect(parseMirrorClipboard({ paneId: "p1", text: 3 }, "p1")).toBeNull();
+    expect(parseMirrorClipboard({ paneId: "p1" }, "p1")).toBeNull();
+    expect(parseMirrorClipboard("a", "p1")).toBeNull();
+    expect(parseMirrorClipboard(null, "p1")).toBeNull();
   });
 });
 
