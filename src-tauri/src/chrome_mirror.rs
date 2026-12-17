@@ -918,7 +918,7 @@ mod engine {
             .map(|m| (m.phase, m.hwnd));
         if let Some((Phase::Paused, hwnd)) = current {
             if !pause_holds(hwnd, window) {
-                stop(app, "its window closed while paused", Some(pane_id));
+                stop(app, "its window gone or replaced while paused", Some(pane_id));
                 current = None;
             }
         }
@@ -927,7 +927,7 @@ mod engine {
             Some(_) => {
                 forget_pause(pane_id);
                 log(&format!(
-                    "pane {}: pause forgotten, its window closed",
+                    "pane {}: pause forgotten, its window gone or replaced",
                     short(pane_id)
                 ));
                 false
@@ -953,10 +953,13 @@ mod engine {
                 Ok("paused-local".into())
             }
             // Someone is at pc1, or was a moment ago: not taken from them.
-            // No window: `start` tells the Mac.
+            // No window: said here, never through `start`, which would film
+            // a window registered in between, over that person.
             Opening::Lately => {
                 let Some(hwnd) = window else {
-                    return start(app, pane_id, css, false);
+                    // As `start` says it: another pane's mirror goes on.
+                    emit_state(app, pane_id, "no-window");
+                    return Err("no-window".into());
                 };
                 hold_pause(pane_id, css, hwnd);
                 log(&format!(
