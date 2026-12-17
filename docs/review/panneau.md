@@ -1,6 +1,6 @@
 # Relecture : panneau latéral (artefacts et onglet iPhone)
 
-Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/src/artifact_view.rs`, `artifact_inbox.rs`, `artifact_snip.rs`, `simulator.rs` · `src/components/ArtifactPanel.tsx` · `src/lib/artifactTabs.ts`, `useSimulatorPanel.ts`, `src/lib/chat/chatArtifactOpen.ts`. Volet Chrome et onglet « X / Reddit » : `volet-chrome.md`.
+Annexe de `REVIEW.md` (à lire avec lui), pour un diff qui touche : `src-tauri/src/artifact_view.rs`, `artifact_inbox.rs`, `artifact_snip.rs`, `simulator.rs` · `src/components/ArtifactPanel.tsx` · `src/lib/artifactTabs.ts`, `useSimulatorPanel.ts`, `src/lib/chat/chatArtifactOpen.ts`. Volet Chrome : `volet-chrome.md` (pc1) et `volet-chrome-mac.md` (Mac) ; onglet « X / Reddit » : `volet-chrome-opencli.md`.
 
 ## Ce qu'est un bug ici
 
