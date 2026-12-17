@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,7 +14,6 @@ import {
   Mic,
   Send,
   Square,
-  Star,
   X,
 } from "lucide-react";
 import type { LightboxContent } from "@/components/modern/ImageThumb";
@@ -21,13 +21,17 @@ import type { ToastFn } from "@/components/modern/MarkdownContent";
 import { ChatAttachments } from "@/components/chat/chat-attachments";
 import type { ChatVoice } from "@/components/chat/chat-composer";
 import { redirectDictation, releaseDictation } from "@/lib/chat/chatDrafts";
+import { ChatRoundOptions } from "@/components/chat/chat-round-options";
+import { ChatInputAnswersContext } from "@/lib/chat/chatAnswerContext";
+import { inputLine } from "@/lib/chat/chatAnswerLines";
 import {
   buttonLeadsTo,
   enterLeadsTo,
   lastReplyRound,
   nextQuestionLeft,
-  recoReason,
   roundReply,
+  roundReplyLines,
+  type ReplyLine,
   type RoundAnswer,
   type RoundQuestion,
 } from "@/lib/chat/chatQuestionRound";
@@ -40,14 +44,13 @@ import {
 } from "@/lib/chat/chatSheetAnswers";
 import type { ChatItem } from "@/lib/chat/chatState";
 import { useChatLayer } from "@/lib/chat/useChatLayers";
-import type { ChatImage } from "@/lib/chat/useChatSession";
+import type { DraftImage } from "@/lib/chat/chatDrafts";
 import { useScrollFold } from "@/lib/chat/scrollFold";
 import { useFoldMotion } from "@/lib/chat/useFoldMotion";
 import { useSendAfterDictation } from "@/lib/chat/useSendAfterDictation";
 import {
   pastedImageFiles,
   readImage,
-  sentImages,
   withoutImageTag,
 } from "@/lib/chat/pastedImages";
 import { useTypeToInput } from "@/lib/chat/useTypeToInput";
@@ -70,7 +73,8 @@ const plainSpace = (e: React.KeyboardEvent) =>
  * While it shows, Claude's message drops its questions (`useSheetReply`).
  * Enter in the field goes on to a question left, and sends once all are
  * answered; the button at its end steps forward and sends from the last
- * question left, « Q1 : … » per line. An image pasted into a field shows
+ * question left, « Q1 : … » per line, after what the input holds (the
+ * pane joins them, `withSheetAnswers`). An image pasted into a field shows
  * under it, its « [Image #n] » at the caret, and goes with the reply, as
  * from the input. Folds (Esc: the questions come back in the message) and
  * closes.
@@ -81,6 +85,7 @@ export function ChatQuestionSheet({
   voice,
   active,
   working,
+  withDraft = false,
   onSend,
   onStop,
   onDictating,
@@ -95,7 +100,10 @@ export function ChatQuestionSheet({
   voice: ChatVoice;
   /** Claude works again under the sheet (it stays, 02/11/2026). */
   working: boolean;
-  onSend: (text: string, images: ChatImage[]) => void;
+  /** The input holds a message: the answers go after it. */
+  withDraft?: boolean;
+  /** The answers, a line each, and their images; false: nothing went, the sheet stays. */
+  onSend: (lines: ReplyLine[], images: DraftImage[]) => boolean;
   /** Unfolded, the sheet hides the input and its stop: its own one. */
   onStop: () => void;
   /** A field of the sheet takes the dictation under way (or no longer). */
@@ -107,6 +115,10 @@ export function ChatQuestionSheet({
 }) {
   const round = useMemo(() => lastReplyRound(items), [items]);
   const replyId = round?.id ?? "";
+  // The input's lines answer too (picked in Claude's message), and go with
+  // the sheet's: a question answered there counts as answered here.
+  const input = useContext(ChatInputAnswersContext);
+  const inInput = (x: RoundQuestion) => inputLine(input, x) !== null;
   const sheet = useSheetAnswers(paneKey, replyId);
   const folded = !!sheet.folded;
   // The question shown: a new round starts on its first.
@@ -248,17 +260,24 @@ export function ChatQuestionSheet({
   // An image alone answers too: its tag stands for it.
   const parts = sheetReplyParts(sheet.answers);
   const reply = round ? roundReply(round.questions, parts.answers) : null;
+  // Something to send: the sheet's answers, or the input's own lines.
+  const canSend = !!reply || !!round?.questions.some(inInput);
   const close = () =>
     updateSheet(paneKey, replyId, (s) => ({ ...s, closed: true }));
   /** `whole`: Enter's send, only once every question has its answer, read
    *  again after a dictation it waited for (none said: the sheet stays). */
   const send = (whole: boolean) => {
     // Closed while the reply waited for a dictation: the user took it back.
-    if (!reply || sheet.closed) return;
-    if (whole && round?.questions.some((x) => !roundReply([x], parts.answers)))
+    if (!round || !canSend || sheet.closed) return;
+    if (
+      whole &&
+      round.questions.some(
+        (x) => !roundReply([x], parts.answers) && !inInput(x),
+      )
+    )
       return;
-    onSend(reply, sentImages(parts.images));
-    close();
+    if (onSend(roundReplyLines(round.questions, parts.answers), parts.images))
+      close();
   };
   // Sent while a field of it takes a dictation (Enter, the button): the
   // dictation stops and the reply goes once its words are in it, never the
@@ -274,7 +293,7 @@ export function ChatQuestionSheet({
   if (!round || sheet.closed) return null;
   const { questions } = round;
   const isAnswered = (q: RoundQuestion) =>
-    !!roundReply([q], sheetReplyParts(sheet.answers).answers);
+    !!roundReply([q], parts.answers) || inInput(q);
   // Off to another question (the arrow, Enter, a bar, a pick): a dictation
   // of the sheet ends, its words still land in the question that started it
   // (the user's report of 01/12/2026), as in Claude's own questions
@@ -347,13 +366,6 @@ export function ChatQuestionSheet({
   };
   const recording = dictating !== null && voice.status !== "idle";
   const listening = recording && dictating === q.key;
-
-  // An option it names carries its reason; else the recommendation is a
-  // choice of its own.
-  const named = q.options.find((o) => o.key === q.recommendedKey);
-  const why =
-    named && q.recommendation ? recoReason(q.recommendation, named) : "";
-  const ownReco = !named && q.recommendation ? q.recommendation : null;
 
   return (
     <div ref={cardRef} className={`chat-sheet-q${folded ? " folded" : ""}`}>
@@ -433,59 +445,19 @@ export function ChatQuestionSheet({
                 {q.body.charAt(0).toUpperCase() + q.body.slice(1)}
               </div>
             )}
-            {(q.options.length > 0 || ownReco) && (
-              <div className="opts" role="radiogroup" aria-label={q.title}>
-                {q.options.map((o) => {
-                  const rec = q.recommendedKey === o.key;
-                  const on = a.option === o.key;
-                  return (
-                    <button
-                      key={o.key}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      className={`opt${on ? " on" : ""}${rec ? " rec" : ""}`}
-                      onClick={() =>
-                        on
-                          ? set(q.key, { option: undefined })
-                          : pickAndGo({ option: o.key, reco: false })
-                      }
-                    >
-                      <span className="radio" />
-                      <span className="k">{o.key})</span>
-                      <span className="v">{o.label}</span>
-                      {rec && (
-                        <span className="why">
-                          <span className="reco">
-                            <Star /> Reco
-                          </span>
-                          {why}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-                {ownReco && (
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={!!a.reco}
-                    className={`opt rec${a.reco ? " on" : ""}`}
-                    onClick={() =>
-                      a.reco
-                        ? set(q.key, { reco: false })
-                        : pickAndGo({ reco: true, option: undefined })
-                    }
-                  >
-                    <span className="radio" />
-                    <span className="reco">
-                      <Star /> Reco
-                    </span>
-                    <span className="v">{ownReco}</span>
-                  </button>
-                )}
-              </div>
-            )}
+            <ChatRoundOptions
+              q={q}
+              picked={a.reco ? "reco" : (a.option ?? null)}
+              onPick={(key) =>
+                key === "reco"
+                  ? a.reco
+                    ? set(q.key, { reco: false })
+                    : pickAndGo({ reco: true, option: undefined })
+                  : a.option === key
+                    ? set(q.key, { option: undefined })
+                    : pickAndGo({ option: key, reco: false })
+              }
+            />
             {/* Above the field, as above the input. */}
             {a.images && a.images.length > 0 && (
               <div className="chat-field-pics">
@@ -621,12 +593,12 @@ export function ChatQuestionSheet({
                 <button
                   type="button"
                   className={`send${sending.waiting ? " waiting" : ""}`}
-                  disabled={!reply && dictatedKey === null}
+                  disabled={!canSend && dictatedKey === null}
                   title={
-                    sending.waiting || (!reply && dictatedKey !== null)
+                    sending.waiting || (!canSend && dictatedKey !== null)
                       ? "Envoi dès la fin de la dictée…"
-                      : reply
-                        ? `Envoyer ${answered} réponse${answered > 1 ? "s" : ""} sur ${questions.length}`
+                      : canSend
+                        ? `Envoyer ${answered} réponse${answered > 1 ? "s" : ""} sur ${questions.length}${withDraft ? ", après ta saisie" : ""}`
                         : "Choisis ou écris au moins une réponse"
                   }
                   aria-label="Envoyer les réponses"

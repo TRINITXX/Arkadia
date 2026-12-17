@@ -15,6 +15,7 @@ export function ChatStepReply({
   id,
   text,
   bare,
+  streaming,
   past,
   peeks,
   cwd,
@@ -24,6 +25,8 @@ export function ChatStepReply({
   id?: string;
   text: string;
   bare: boolean;
+  /** Still being written (`ChatReplyText`). */
+  streaming?: boolean;
   /** Said before the exchange under way: before the user's last message taken. */
   past: boolean;
   /** Its icons: the bulb of its thinking, the wrench of its tools. */
@@ -38,6 +41,7 @@ export function ChatStepReply({
         id={id}
         text={text}
         bare={bare}
+        streaming={streaming}
         cwd={cwd}
         refs={NO_IMAGES}
         onOpen={onOpen}

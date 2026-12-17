@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { CircleHelp } from "lucide-react";
 import type { LightboxContent } from "@/components/modern/ImageThumb";
 import {
@@ -6,23 +6,33 @@ import {
   type ToastFn,
 } from "@/components/modern/MarkdownContent";
 import { ChatGallery } from "@/components/chat/chat-gallery";
+import { ChatInlineRound } from "@/components/chat/chat-inline-round";
+import { ChatAnswerContext } from "@/lib/chat/chatAnswerContext";
 import { drawnImageKeys, stripRefs } from "@/lib/chat/chatImages";
 import { endsWithHourglass } from "@/lib/chat/chatHourglass";
-import { withoutQuestions } from "@/lib/chat/chatQuestionRound";
+import {
+  parseQuestionRound,
+  withoutQuestions,
+  type RoundQuestion,
+} from "@/lib/chat/chatQuestionRound";
 import { splitTechDetail } from "@/lib/chat/chatTechDetail";
 import type { ImageRef } from "@/lib/imageGallery";
+
+const NO_QUESTIONS: RoundQuestion[] = [];
 
 /**
  * Claude's reply in its frame. `bare`: the question sheet shows its
  * questions, so they leave the message while it does, Claude's other words
- * in place (`withoutQuestions`), and a line says where they went. Under
- * it, the strip of the images its words name but don't show as minis (in
- * a code block, in the sheet's questions) and of its videos.
+ * in place (`withoutQuestions`), and a line says where they went. Else,
+ * finished, they show as a card to click under his words (`ChatInlineRound`).
+ * Under it, the strip of the images its words name but don't show as minis
+ * (in a code block, in the sheet's questions) and of its videos.
  */
 export function ChatReplyText({
   id,
   text,
   bare,
+  streaming = false,
   cwd,
   refs,
   onOpen,
@@ -32,15 +42,24 @@ export function ChatReplyText({
   id?: string;
   text: string;
   bare: boolean;
+  /** Still being written: its questions as they come, a card once finished. */
+  streaming?: boolean;
   cwd: string | null;
   /** Its images (`chatGallery`), for the strip. */
   refs: ImageRef[];
   onOpen: (content: LightboxContent) => void;
   onToast?: ToastFn;
 }) {
+  const answers = useContext(ChatAnswerContext);
+  const clickable = !bare && !streaming && answers !== null;
+  const questions = useMemo(
+    () => (clickable ? parseQuestionRound(text, id) : NO_QUESTIONS),
+    [clickable, text, id],
+  );
+  const asked = questions.length > 0;
   const shown = useMemo(
-    () => (bare ? withoutQuestions(text) : text),
-    [bare, text],
+    () => (bare || asked ? withoutQuestions(text) : text),
+    [bare, asked, text],
   );
   const strip = useMemo(
     () => stripRefs(refs, drawnImageKeys(shown, cwd)),
@@ -50,7 +69,7 @@ export function ChatReplyText({
   const parts = useMemo(() => splitTechDetail(shown), [shown]);
   return (
     <>
-      {(!bare || shown) && (
+      {((!bare && !asked) || shown) && (
         <div
           className="reading-md"
           data-chat-prose=""
@@ -76,6 +95,9 @@ export function ChatReplyText({
             </div>
           )}
         </div>
+      )}
+      {asked && answers && (
+        <ChatInlineRound questions={questions} answers={answers} />
       )}
       {bare && (
         <div className="chat-bare-note">

@@ -767,27 +767,48 @@ export function buttonLeadsTo(
   return next >= 0 ? next : "send";
 }
 
+/** The words a pick of Claude's own recommendation sends. */
+export const RECO_PICK_WORDS = "OK pour ta reco";
+
 /**
- * One line per answered question, `answers` by `key`: `Q1 : b) Label, mes
- * mots`. A question Claude left unnumbered goes by its title: its place
- * in its reply could name another reply's question.
+ * How a reply names a question, before « : »: `Q1`. One Claude left
+ * unnumbered goes by its title: its place in its reply could name another
+ * reply's question.
  */
+export const answerName = (q: RoundQuestion): string =>
+  q.numbered ? q.id : q.title || q.id;
+
+/** A question's line in a reply: `head` (`Q1 : `) starts `line`. */
+export interface ReplyLine {
+  head: string;
+  line: string;
+}
+
+/** One line per answered question, `answers` by `key`: `Q1 : b) Label, mes mots`. */
+export function roundReplyLines(
+  questions: readonly RoundQuestion[],
+  answers: Readonly<Record<string, RoundAnswer>>,
+): ReplyLine[] {
+  return questions.flatMap((q) => {
+    const a = answers[q.key];
+    if (!a) return [];
+    const option = q.options.find((o) => o.key === a.option);
+    const parts = [
+      a.reco ? RECO_PICK_WORDS : null,
+      option ? `${option.key}) ${option.label}` : null,
+      a.text?.trim() || null,
+    ].filter(Boolean);
+    const head = `${answerName(q)} : `;
+    return parts.length > 0 ? [{ head, line: head + parts.join(", ") }] : [];
+  });
+}
+
+/** The reply's text: `roundReplyLines`, one per line. */
 export function roundReply(
   questions: readonly RoundQuestion[],
   answers: Readonly<Record<string, RoundAnswer>>,
 ): string {
-  return questions
-    .flatMap((q) => {
-      const a = answers[q.key];
-      if (!a) return [];
-      const option = q.options.find((o) => o.key === a.option);
-      const parts = [
-        a.reco ? "OK pour ta reco" : null,
-        option ? `${option.key}) ${option.label}` : null,
-        a.text?.trim() || null,
-      ].filter(Boolean);
-      const name = q.numbered ? q.id : q.title || q.id;
-      return parts.length > 0 ? [`${name} : ${parts.join(", ")}`] : [];
-    })
+  return roundReplyLines(questions, answers)
+    .map((l) => l.line)
     .join("\n");
 }

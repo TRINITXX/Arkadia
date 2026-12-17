@@ -83,6 +83,28 @@ export const TALL_ROUND = [
   "➡️ Une semaine.",
 ].join("\n");
 
+/** « Question n sur N » with letters on one line, as the user's
+ *  instructions write them (`chat-preview.html?s=series`). */
+export const SERIES_ROUND = [
+  "Trois versions du mail sont prêtes ci-dessus.",
+  "",
+  "❓ Question 1 sur 2.",
+  "",
+  "Quelle version du mail gardes-tu ?",
+  "",
+  "a) La 1 b) La 2 c) La 3",
+  "",
+  "Je pencherais pour b) : elle lui donne le chemin exact et répond aussi pour le site web.",
+  "",
+  "❓ Question 2 sur 2.",
+  "",
+  "Je mets un crédit de 15 € sur sa fiche client, pour que son prélèvement de janvier passe de 29,99 € à 14,99 € ?",
+  "",
+  "a) Oui b) Non",
+  "",
+  "Je pencherais pour a) : le crédit s'applique une seule fois, sans toucher à sa réduction de 1re année.",
+].join("\n");
+
 /** Three days of one conversation: the day marks, an edit card, artifact cards. */
 export function dayEvents(): ChatEvent[] {
   const day = 86_400_000;

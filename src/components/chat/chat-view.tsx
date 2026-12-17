@@ -44,10 +44,35 @@ import {
 } from "@/lib/pseudoAccounts";
 import { sessionChoice, type ModelChoice } from "@/lib/chat/chatSdkSettings";
 import {
+  EMPTY_DRAFT,
   keepChoiceIn,
   lastChoiceIn,
   type ChatDraft,
+  type DraftImage,
 } from "@/lib/chat/chatDrafts";
+import {
+  ChatAnswerContext,
+  ChatInputAnswersContext,
+  type ChatAnswers,
+} from "@/lib/chat/chatAnswerContext";
+import {
+  headOf,
+  holdsCommand,
+  inputLine,
+  liveOwners,
+  replyOf,
+  withAnswerLine,
+  withSheetAnswers,
+  type InputAnswers,
+} from "@/lib/chat/chatAnswerLines";
+import { withAttachedPaths } from "@/lib/chat/chatAttachments";
+import {
+  brokenPastes,
+  expandPastes,
+  pasteSpans,
+  rememberPastes,
+} from "@/lib/chat/chatPastes";
+import { sentImages } from "@/lib/chat/pastedImages";
 import { followsAfterScroll } from "@/lib/followBottom";
 
 import {
@@ -74,7 +99,12 @@ import { ChatEditConfirm } from "@/components/chat/chat-edit-confirm";
 import { ChatLimitBanner } from "@/components/chat/chat-limit-banner";
 import { ChatOlderButton } from "@/components/chat/chat-older-button";
 import { ChatQuestionSheet } from "@/components/chat/chat-question-sheet";
-import { lastReplyRound, roundShowsNow } from "@/lib/chat/chatQuestionRound";
+import {
+  lastReplyRound,
+  roundShowsNow,
+  type ReplyLine,
+  type RoundQuestion,
+} from "@/lib/chat/chatQuestionRound";
 import { ChatStartup } from "@/components/chat/chat-startup";
 import type { StartupPhase } from "@/lib/chat/chatStartup";
 import { recallColumn } from "@/lib/chat/chatLive";
@@ -189,6 +219,8 @@ export interface ChatViewProps {
 
 const NO_OUTPUTS: Record<string, ShellOutput> = {};
 const NO_AGENTS: Subagent[] = [];
+/** No round asked since the user's last message. */
+const NO_LIVE: readonly string[] = [];
 
 /** A foreground call Ctrl+B can send to the background, as the terminal hints. */
 const BACKGROUNDABLE = new Set(["Bash", "PowerShell", "Agent", "Task"]);
@@ -456,10 +488,8 @@ function ChatViewBody({
   // any message (the user's choice of 02/11/2026: a subagent's report woke
   // Claude and the sheet vanished under his finger); one born mid-turn
   // waits for its end, never covering an input in use (`roundShowsNow`).
-  const roundId = useMemo(
-    () => lastReplyRound(state.items)?.id ?? null,
-    [state.items],
-  );
+  const lastRound = useMemo(() => lastReplyRound(state.items), [state.items]);
+  const roundId = lastRound?.id ?? null;
   const sheetUp =
     !state.closed &&
     !request &&
@@ -761,6 +791,95 @@ function ChatViewBody({
     },
     [onDraft, foldSheet, paneId],
   );
+
+  // A pick among Claude's questions in his message (`ChatInlineRound`): a
+  // line in the input, never sent, as a visual's choice. The sheet that
+  // would hide the input folds first. Read through a ref: the replies read
+  // a value that never changes, none draws again as the user types.
+  // Which reply each line came from: every past round has its Q1 too
+  // (`InputAnswers`). A line erased forgets it.
+  const [owners, setOwners] = useState<Readonly<Record<string, string>>>({});
+  useEffect(() => {
+    setOwners((o) => liveOwners(o, draft.text));
+  }, [draft.text]);
+  // A command in the input (`!ls`, `/compact`) answers nothing: the sheet
+  // sends its answers without it (`sendSheet`).
+  const command = holdsCommand(draft);
+  const inputAnswers = useMemo<InputAnswers>(
+    () => ({
+      text: command ? "" : draft.text,
+      owners,
+      live: lastRound?.ids ?? NO_LIVE,
+    }),
+    [command, draft.text, owners, lastRound],
+  );
+  const focusInput = () =>
+    requestAnimationFrame(() =>
+      rootRef.current
+        ?.querySelector<HTMLTextAreaElement>(".chat-box textarea")
+        ?.focus(),
+    );
+  const pickRef = useRef<ChatAnswers["pick"]>(() => false);
+  useLayoutEffect(() => {
+    pickRef.current = (q: RoundQuestion, pick: string | null) => {
+      if (command) {
+        onToast?.(
+          "info",
+          "La saisie contient une commande : envoie-la ou vide-la avant de répondre",
+        );
+        return false;
+      }
+      const head = headOf(q);
+      const reply = replyOf(q);
+      // A line there for another reply's question of that name: replaced whole.
+      const own = inputLine(inputAnswers, q) !== null;
+      setOwners((o) => (o[head] === reply ? o : { ...o, [head]: reply }));
+      onDraft((d) => ({ ...d, text: withAnswerLine(d.text, q, pick, own) }));
+      if (sheetOpen) foldSheet();
+      focusInput();
+      return true;
+    };
+  });
+  const stableAnswers = useMemo<ChatAnswers>(
+    () => ({ pick: (q, pick) => pickRef.current(q, pick) }),
+    [],
+  );
+  // An ended chat has no input to answer in: its questions stay as written.
+  const answers = state.closed ? null : stableAnswers;
+  // The sheet's answers go after what the input holds, its attachments and
+  // pasted texts as the input sends them (`ChatComposer`), and the input
+  // empties (the user's ask of 17/12/2026: his words went missing). Read
+  // when it sends: a dictation it waited for lands just before.
+  const draftRef = useRef(draft);
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+  });
+  const sendSheet = (lines: ReplyLine[], images: DraftImage[]): boolean => {
+    const before = draftRef.current;
+    // A command in the input (`!ls`, `/compact`) stays there: joined to
+    // the answers, it would run as neither.
+    const joined = holdsCommand(before) ? EMPTY_DRAFT : before;
+    const whole = withSheetAnswers(joined, lines, images);
+    const pastes = whole.pastes ?? [];
+    if (brokenPastes(whole.text, pastes).length > 0) {
+      // Said where it can be mended: the input, under the sheet.
+      foldSheet();
+      focusInput();
+      onToast?.(
+        "info",
+        "Une étiquette de texte collé est abîmée dans la saisie : efface-la et recolle le texte",
+      );
+      return false;
+    }
+    const files = (whole.files ?? []).map((f) => f.path);
+    const body = expandPastes(whole.text, pastes).trim();
+    if (!body && whole.images.length === 0 && files.length === 0) return false;
+    rememberPastes(pasteSpans(whole.text, pastes).map((x) => x.paste.text));
+    stuckRef.current = true;
+    onSend(withAttachedPaths(body, files), sentImages(whole.images));
+    if (joined !== EMPTY_DRAFT) onDraft(EMPTY_DRAFT);
+    return true;
+  };
 
   // The lock beside the microphone: on a pseudo-account (the credits, the
   // local model), only to free the account it goes back to (none to keep
@@ -1115,13 +1234,15 @@ function ChatViewBody({
               voice={voice}
               active={isActive && shown}
               working={state.working}
+              withDraft={
+                !!draft.text.trim() ||
+                draft.images.length > 0 ||
+                !!draft.files?.length
+              }
               onDictating={setSheetDictates}
               onOpen={open}
               onToast={onToast}
-              onSend={(text, images) => {
-                stuckRef.current = true;
-                onSend(text, images);
-              }}
+              onSend={sendSheet}
               onStop={onInterrupt}
             />
           )}
@@ -1148,17 +1269,20 @@ function ChatViewBody({
           {!inInput && <div className="chat-status-row">{sessionItems}</div>}
         </div>
       </div>
+      {/* A subagent's questions are not the user's to answer. */}
       {agentSheet.sheet && (
-        <ChatAgentSheet
-          // Another agent's sheet opens at its own place (`useFollowEnd`).
-          key={agentSheet.sheet.taskId}
-          agent={agentSheet.sheet}
-          conversation={agentSheet.conversation}
-          cwd={cwd}
-          onClose={agentSheet.close}
-          onOpen={open}
-          onToast={onToast}
-        />
+        <ChatAnswerContext.Provider value={null}>
+          <ChatAgentSheet
+            // Another agent's sheet opens at its own place (`useFollowEnd`).
+            key={agentSheet.sheet.taskId}
+            agent={agentSheet.sheet}
+            conversation={agentSheet.conversation}
+            cwd={cwd}
+            onClose={agentSheet.close}
+            onOpen={open}
+            onToast={onToast}
+          />
+        </ChatAnswerContext.Provider>
       )}
       {lightbox && (
         <Lightbox
@@ -1177,7 +1301,11 @@ function ChatViewBody({
       <ChatShownContext.Provider value={shown}>
         <ChatDictationContext.Provider value={dictation}>
           <ScrollFoldContext.Provider value={scrollFold}>
-            {view}
+            <ChatAnswerContext.Provider value={answers}>
+              <ChatInputAnswersContext.Provider value={inputAnswers}>
+                {view}
+              </ChatInputAnswersContext.Provider>
+            </ChatAnswerContext.Provider>
           </ScrollFoldContext.Provider>
         </ChatDictationContext.Provider>
       </ChatShownContext.Provider>

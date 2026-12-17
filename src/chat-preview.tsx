@@ -34,6 +34,7 @@ import {
   longLog,
   olderPage,
   olderStart,
+  SERIES_ROUND,
   TALL_ROUND,
 } from "@/chat-preview-ideas";
 import type { StartupPhase } from "@/lib/chat/chatStartup";
@@ -727,6 +728,7 @@ const SCENARIOS: Record<string, () => ChatState> = {
   // an empty column (`&startup=starting|resuming|welcome`), a long chat.
   grill: () => replay(grillEvents()),
   grilltall: () => replay(grillEvents(TALL_ROUND)),
+  series: () => replay(grillEvents(SERIES_ROUND)),
   days: () => replay(dayEvents()),
   older: () => replay([...olderStart(), ...dayEvents()]),
   empty: () => EMPTY_CHAT,

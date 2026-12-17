@@ -315,6 +315,8 @@ button.chat-visual-ver:hover { color: var(--chat-ink); }
 .chat-frame:hover .chat-frame-foot, .chat-frame-foot:focus-within { opacity: 1; pointer-events: auto; }
 /* A frame ending on a row of its own (« coupé », a queued message's « Envoyer maintenant » and ×): the foot goes top-right, never over those. */
 .chat-frame:has(> .chat-cut-row, > .chat-queued-mark) .chat-frame-foot { bottom: auto; top: 6px; }
+/* Its questions at its foot (ChatInlineRound): the hour and the copy go up, off their « Question n » button. */
+.chat-frame:has(.chat-inline-q) .chat-frame-foot { bottom: auto; top: 6px; }
 .chat-frame-foot time { color: var(--chat-mute); font-variant-numeric: tabular-nums; }
 .chat-frame-foot .tools { display: flex; gap: 2px; }
 .chat-frame-foot .copy { width: 26px; height: 22px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #77708c; cursor: pointer; transition: color .12s, background .12s; }
@@ -841,6 +843,15 @@ button.chat-visual-ver:hover { color: var(--chat-ink); }
 .chat-sheet-q .free .send { width: 32px; height: 32px; flex-shrink: 0; display: grid; place-items: center; border: 0; border-radius: 9px; background: var(--chat-accent); color: var(--chat-accent-ink); cursor: pointer; transition: opacity .12s; }
 .chat-sheet-q .free .send:disabled { opacity: .4; cursor: default; }
 .chat-sheet-q .free .send .lucide { width: 15px; height: 15px; }
+/* Claude's questions in his message while the sheet doesn't show them (the user's pick C of 17/12/2026): the sheet's look, its whole height, a click puts the answer in the input. */
+.chat-sheet-q.chat-inline-q { margin: 12px 0 2px; max-height: none; box-shadow: none; }
+.chat-sheet-q.chat-inline-q .hd .title { display: flex; align-items: center; gap: 8px; padding: 3px 6px; color: #f4f4f5; font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+.chat-sheet-q.chat-inline-q .hd .title .lucide { width: 15px; height: 15px; flex-shrink: 0; color: var(--chat-accent); }
+.chat-sheet-q.chat-inline-q .qs { padding: 12px 14px 4px; overflow: visible; }
+.chat-sheet-q.chat-inline-q .ft { display: flex; align-items: center; gap: 8px; padding: 10px 14px 12px; color: var(--chat-mute); font-size: 12px; }
+.chat-sheet-q.chat-inline-q .ft .nx { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; border: 1px solid #31353b; border-radius: 8px; background: transparent; color: var(--chat-ink); font: inherit; font-size: 12.5px; padding: 3px 8px 3px 10px; cursor: pointer; transition: border-color .12s ease-out, background-color .12s ease-out; }
+.chat-sheet-q.chat-inline-q .ft .nx:hover { border-color: #464a51; background: #222529; }
+.chat-sheet-q.chat-inline-q .ft .nx .lucide { width: 14px; height: 14px; }
 /* A narrow pane (under ~500 px): the switch and the input's chips as icons, the switch above the column, not over it. */
 /* The conversation's map on its right edge: a tick per message, a visual framed at its height (ChatMinimap, the user's pick 12 of 01/11/2026). */
 .chat-minimap { position: absolute; right: 14px; width: 12px; z-index: 2; }

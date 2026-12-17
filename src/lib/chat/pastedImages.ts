@@ -81,6 +81,13 @@ export function withImageTags(
   };
 }
 
+/** Every tag's number moved up by `by`: images joining others numbered before them. */
+export function shiftImageTags(text: string, by: number): string {
+  return by
+    ? text.replace(IMAGE_TAG, (_, n: string) => `[Image #${Number(n) + by}]`)
+    : text;
+}
+
 /** An image removed: its tag goes with it, no « [Image #2] » for nothing. */
 export function withoutImageTag(text: string, n: number | undefined): string {
   return n ? text.split(`[Image #${n}]`).join("") : text;
