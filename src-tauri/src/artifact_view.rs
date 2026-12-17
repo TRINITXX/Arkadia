@@ -178,6 +178,20 @@ fn data_dir(key: &str) -> PathBuf {
         .join(key)
 }
 
+/// The macOS stand-in for a WebView2 data folder, which WKWebView ignores:
+/// the website data store named by a UUID drawn from the same key, so each
+/// account keeps its own sign-in on the Mac too. Stable across builds (never
+/// std's hasher): another id would be a new, signed-out store. macOS 14+;
+/// wry falls back to the shared default store below that.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn data_store_id(key: &str) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("arkadia-webview:{key}").as_bytes());
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&hash[..16]);
+    id
+}
+
 /// Host of the signal an artifact sends once a reply went to Claude: a link
 /// that never loads (`.invalid`), caught by `on_new_window`.
 const SENT_HOST: &str = "arkadia.invalid";
@@ -373,15 +387,16 @@ pub async fn artifact_view_show(
     let title_key = key.clone();
     let sent_app = app.clone();
     let sent_key = key.clone();
+    // The simulator signs in to nothing: its own folder, never an account's.
+    let store_key = if simulator {
+        "simulator".to_string()
+    } else {
+        account_key(&account)
+    };
     let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
         .parent(&main)
         .map_err(|e| e.to_string())?
-        // The simulator signs in to nothing: its own folder, never an account's.
-        .data_directory(data_dir(&if simulator {
-            "simulator".to_string()
-        } else {
-            account_key(&account)
-        }))
+        .data_directory(data_dir(&store_key))
         .title("Artefact")
         .decorations(false)
         .shadow(false)
@@ -457,6 +472,9 @@ pub async fn artifact_view_show(
     } else {
         builder
     };
+    // WKWebView ignores the folder: the same key names its data store.
+    #[cfg(target_os = "macos")]
+    let builder = builder.data_store_identifier(data_store_id(&store_key));
     let window = builder.build().map_err(|e| e.to_string())?;
     let focus_app = app.clone();
     window.on_window_event(move |event| match event {
@@ -723,6 +741,21 @@ mod tests {
         assert_eq!(account_key("main"), "main");
         assert_eq!(account_key("../../x"), "x");
         assert_eq!(account_key(""), "main");
+    }
+
+    /// The Mac's store of an account keeps its id from one build to the
+    /// next: another id would sign the account out of its artifacts.
+    #[test]
+    fn each_account_keeps_its_own_store_on_the_mac() {
+        assert_eq!(
+            data_store_id("main"),
+            [
+                0xe0, 0x9c, 0x4d, 0xb8, 0x55, 0x06, 0x62, 0x14, 0x2e, 0x32, 0x41, 0x35, 0x10, 0xa8,
+                0x81, 0x68
+            ]
+        );
+        assert_ne!(data_store_id("6c78197d"), data_store_id("main"));
+        assert_ne!(data_store_id("simulator"), data_store_id("main"));
     }
 
     #[test]
