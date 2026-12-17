@@ -14,6 +14,8 @@
 //!   account's profile started, or made (`chrome_view_prepare`).
 //! - `opencli`: OpenCLI's profile there, its window followed for the
 //!   « X / Reddit » tab (`opencli_view_prepare`).
+//! - `stuck`: that Chrome stuck mid-restart after an update of Chrome,
+//!   restarted when no session uses it.
 //!
 //! The shell app let only pc1's page in (its own ACL manifest and origin
 //! check). Here no manifest exists (one would make every Arkadia command
@@ -26,6 +28,7 @@ mod cdp;
 pub(crate) mod opencli;
 pub(crate) mod profiles;
 pub(crate) mod session;
+pub(crate) mod stuck;
 pub(crate) mod view;
 
 use tauri::webview::{PageLoadEvent, PageLoadPayload};

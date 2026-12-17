@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 
 use rusty_leveldb::{Options, DB};
 use serde::Serialize;
+
+use super::stuck;
 /// Claude in Chrome's extension id.
 pub(crate) const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
 const DEVICE_KEY: &[u8] = b"bridgeDeviceId";
@@ -43,7 +45,7 @@ const READ_ARG: &str = "--read-chrome-store";
 /// A child that has not answered by then is killed.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(5);
 /// Started directly, not through `open`, which would bring it to front.
-const CHROME_BIN: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+pub(super) const CHROME_BIN: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 pub(crate) const DEBUG_PORT: u16 = 9333;
 /// Where a profile without the extension opens, for its first sign-in.
 const STORE_URL: &str = "https://chromewebstore.google.com/detail/fcoeoabgfenejglbffodgkkbkcdhcgfn";
@@ -164,13 +166,17 @@ pub(crate) fn chrome_pid(ud: &Path) -> Option<u32> {
     let target = std::fs::read_link(ud.join("SingletonLock")).ok()?;
     let pid = target.to_str().and_then(lock_pid)?;
     // Live, and still Chrome: a stale lock's pid may have been reused.
+    is_chrome(pid).then_some(pid)
+}
+
+/// Whether process `pid` lives and is Chrome.
+pub(super) fn is_chrome(pid: u32) -> bool {
     Command::new("/bin/ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("Google Chrome"))
-        .then_some(pid)
 }
 
 // ─── Extension storage ──────────────────────────────────────────────
@@ -419,17 +425,49 @@ fn tidy_profile(ud: &Path, dir: &str) {
     }
 }
 
-/// Starts Chrome's binary for profile `dir`. The Chrome it may start
-/// outlives the app: its own process group, no pipe of the app's, waited
-/// for on a thread of its own so that it leaves no zombie. A Chrome not yet
-/// running is waited for until it holds its lock, so that the next launch
-/// joins it rather than starting a second one.
-pub(crate) fn launch(ud: &Path, dir: &str, url: Option<&str>) -> Result<(), String> {
+/// Starts Chrome's binary for profile `dir`, asked by `user` (a pane's key,
+/// or OpenCLI). A Chrome stuck mid-restart (`stuck`) is restarted with it
+/// when no session uses it, else the error is `stuck::BLOCKED`. Only a
+/// profile the running Chrome has not opened is checked (`lsof`): one it
+/// holds is relayed as before, whatever was seen of that Chrome.
+pub(crate) fn launch(ud: &Path, dir: &str, url: Option<&str>, user: &str) -> Result<(), String> {
     if !Path::new(CHROME_BIN).is_file() {
         return Err("Google Chrome introuvable dans Applications".into());
     }
-    let _launching = LAUNCH.lock().map_err(|e| e.to_string())?;
-    let was_running = running(ud);
+    let _launching = launching()?;
+    let pid = chrome_pid(ud);
+    let relay = pid.map_or(stuck::Relay::Plain, |pid| {
+        stuck::relay_for(stuck::holds_profile(pid, ud, dir), stuck::seen_blocked(pid))
+    });
+    if let (Some(pid), stuck::Relay::Refused) = (pid, &relay) {
+        return stuck::on_block(ud, pid, dir, url, user, stuck::RELAY_LOST);
+    }
+    start(ud, dir, url, pid.is_some())?;
+    if let (Some(pid), stuck::Relay::Checked) = (pid, &relay) {
+        if !stuck::relay_loaded(pid, ud, dir) {
+            return stuck::on_block(ud, pid, dir, url, user, &stuck::relay_lost(ud));
+        }
+    }
+    Ok(())
+}
+
+/// The launch lock (`LAUNCH`).
+pub(super) fn launching() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    LAUNCH.lock().map_err(|e| e.to_string())
+}
+
+/// `launch` without its checks, under the launch lock. The Chrome it may
+/// start outlives the app: its own process group, no pipe of the app's,
+/// waited for on a thread of its own so that it leaves no zombie. A Chrome
+/// not yet running (`was_running` false) is waited for until it holds its
+/// lock, so that the next launch joins it rather than starting a second
+/// one.
+pub(super) fn start(
+    ud: &Path,
+    dir: &str,
+    url: Option<&str>,
+    was_running: bool,
+) -> Result<(), String> {
     tidy_profile(ud, dir);
     let mut command = Command::new(CHROME_BIN);
     command
@@ -620,7 +658,7 @@ fn profile_for(
 /// (`session`). Signed in: loaded, windowless. Not yet: opened on the
 /// extension's page (a window in front), once per 30 min. Unread and
 /// unknown: neither, `opened: false`.
-pub(crate) fn setup(email: &str, name: &str) -> Result<SetupView, String> {
+pub(crate) fn setup(email: &str, name: &str, user: &str) -> Result<SetupView, String> {
     // The table and the profiles are shared with the daily app; its locks
     // hold within one process only (as `chrome_pairing`, the Lab writes none).
     if crate::lab::LAB {
@@ -636,7 +674,7 @@ pub(crate) fn setup(email: &str, name: &str) -> Result<SetupView, String> {
     match step_for(ids_of(&ud, &dir).as_ref()) {
         Step::SignIn => {}
         Step::Load => {
-            launch(&ud, &dir, None)?;
+            launch(&ud, &dir, None, user)?;
             return Ok(SetupView {
                 dir,
                 created,
@@ -660,7 +698,7 @@ pub(crate) fn setup(email: &str, name: &str) -> Result<SetupView, String> {
         )
     };
     if opened {
-        if let Err(e) = launch(&ud, &dir, Some(STORE_URL)) {
+        if let Err(e) = launch(&ud, &dir, Some(STORE_URL), user) {
             // Not opened after all: the next call may try again.
             if let Ok(mut opened) = OPENED.lock() {
                 opened.get_or_insert_with(HashMap::new).remove(&key);

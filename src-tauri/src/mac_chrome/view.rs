@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::cdp::{self, Cdp, Event, Fail};
 use super::guard;
-use super::{opencli, profiles};
+use super::{opencli, profiles, stuck};
 
 const VIEWS_MAX: usize = 4;
 const VIEW_ID_MAX: usize = 64;
@@ -789,6 +789,15 @@ fn views() -> std::sync::MutexGuard<'static, Views> {
     VIEWS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How many views show a page now (`stuck`: Chrome is in use).
+pub(crate) fn running_views() -> usize {
+    views()
+        .0
+        .values()
+        .filter(|e| matches!(e.state, State::Running(_)))
+        .count()
+}
+
 /// Ends every view, those that start included: the page reloads, or the
 /// app quits.
 pub fn close_all() {
@@ -908,6 +917,11 @@ async fn find_worker(browser: &Browser, notes: mpsc::UnboundedSender<Note>) -> R
             kept.store(true, Ordering::SeqCst);
             return Ok(worker);
         }
+    }
+    // A Chrome stuck mid-restart loads no profile: said rather than « not
+    // loaded » (`stuck`).
+    if let Some(blocked) = stuck::message() {
+        return Err(blocked.into());
     }
     Err(match browser {
         Browser::Claude(_) => NO_PROFILE.into(),
@@ -2188,7 +2202,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let ud = profiles::user_data_dir().unwrap();
             if !profiles::running(&ud) {
-                profiles::launch(&ud, "Profile 1", None).unwrap();
+                profiles::launch(&ud, "Profile 1", None, "test").unwrap();
             }
             let (notes, _keep) = mpsc::unbounded_channel();
             let mut worker = None;

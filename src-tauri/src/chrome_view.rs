@@ -2008,7 +2008,7 @@ pub async fn chrome_view_prepare(
         let ready = if engaged.as_deref() == Some("pc1") {
             crate::mac_chrome::session::Ready::default()
         } else {
-            crate::mac_chrome::session::prepare(&account, || write_wait(&wait_id)).await
+            crate::mac_chrome::session::prepare(&account, &key, || write_wait(&wait_id)).await
         };
         let mut prepared = Prepared::on_mac(String::new(), None);
         prepared.profile_started = ready.profile_started;

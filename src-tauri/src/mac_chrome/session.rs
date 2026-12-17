@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{log, profiles, view};
+use super::{log, profiles, stuck, view};
 
 /// How long a profile just started has for its extension to run.
 const EXTENSION_WAIT: Duration = Duration::from_secs(15);
@@ -76,10 +76,12 @@ fn profile_name(email: &str) -> String {
 }
 
 /// Account `account`'s profile of Claude's Chrome, made ready for one of its
-/// sessions. `on_start` runs before a profile is started (the waiting hook
-/// then waits longer). Never fails: what goes wrong is logged, and the
-/// session goes on without a browser named.
-pub(crate) async fn prepare(account: &str, on_start: impl FnOnce()) -> Ready {
+/// sessions (pane `user`). `on_start` runs before a profile is started (the
+/// waiting hook then waits longer). Never fails: what goes wrong is logged,
+/// and the session goes on without a browser named, but for a Chrome stuck
+/// mid-restart (`stuck`): its browser is named, so that the pane's tab
+/// shows why it does not load.
+pub(crate) async fn prepare(account: &str, user: &str, on_start: impl FnOnce()) -> Ready {
     let Some(uuid) = account_uuid(account) else {
         log(&format!("{account}: no Claude account read"));
         return Ready::default();
@@ -112,6 +114,7 @@ pub(crate) async fn prepare(account: &str, on_start: impl FnOnce()) -> Ready {
             }
             if let Some(device) = &device {
                 if view::loaded(device).await {
+                    stuck::note_use(user);
                     return Ready {
                         device_id: Some(device.clone()),
                         profile_started: false,
@@ -120,12 +123,24 @@ pub(crate) async fn prepare(account: &str, on_start: impl FnOnce()) -> Ready {
             }
             on_start();
             let launched = {
-                let (ud, dir) = (ud.clone(), dir.clone());
-                tauri::async_runtime::spawn_blocking(move || profiles::launch(&ud, &dir, None))
-                    .await
+                let (ud, dir, user) = (ud.clone(), dir.clone(), user.to_owned());
+                tauri::async_runtime::spawn_blocking(move || {
+                    profiles::launch(&ud, &dir, None, &user)
+                })
+                .await
             };
             match launched {
-                Ok(Ok(())) => log(&format!("{dir}: started for a session of {account}")),
+                Ok(Ok(())) => {
+                    stuck::note_use(user);
+                    log(&format!("{dir}: started for a session of {account}"));
+                }
+                Ok(Err(e)) if e == stuck::BLOCKED => {
+                    log(&format!("{dir}: not started, Chrome blocked"));
+                    return Ready {
+                        device_id: device,
+                        profile_started: false,
+                    };
+                }
                 Ok(Err(e)) => {
                     log(&format!("{dir}: not started: {e}"));
                     return Ready::default();
@@ -151,8 +166,10 @@ pub(crate) async fn prepare(account: &str, on_start: impl FnOnce()) -> Ready {
                 return Ready::default();
             };
             let name = profile_name(&email);
+            let user = user.to_owned();
             let made =
-                tauri::async_runtime::spawn_blocking(move || profiles::setup(&email, &name)).await;
+                tauri::async_runtime::spawn_blocking(move || profiles::setup(&email, &name, &user))
+                    .await;
             match made {
                 Ok(Ok(made)) => log(&format!(
                     "{}: set up for {account} (created {}, sign-in window {})",

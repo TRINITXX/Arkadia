@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::cdp::{self, Cdp};
-use super::{log, profiles};
+use super::{log, profiles, stuck};
 
 /// The profile folder in Claude's Chrome's user data dir.
 pub(crate) const PROFILE_DIR: &str = "OpenCLI";
@@ -33,6 +33,8 @@ pub(crate) const PROFILE_DIR: &str = "OpenCLI";
 const PROFILE_NAME: &str = "X / Reddit";
 /// OpenCLI's Browser Bridge extension, as `chrome_profile` knows it on pc1.
 pub(crate) const EXTENSION: &str = "ildkmabpimmkaediidaifkhjpohdnifk";
+/// Who OpenCLI's requests come from, for `stuck::note_use`.
+const USER: &str = "opencli";
 /// The error pc1 gives too: the hook falls back to opening the profile.
 const NOT_INSTALLED: &str = "no Chrome profile has OpenCLI's extension";
 
@@ -129,13 +131,15 @@ async fn running() -> bool {
 /// the waiting hook waits longer).
 pub(crate) async fn prepare(ud: &Path, on_launch: impl FnOnce()) -> Result<bool, String> {
     if running().await {
+        stuck::note_use(USER);
         return Ok(false);
     }
     on_launch();
     let ud = ud.to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || profiles::launch(&ud, PROFILE_DIR, None))
+    tauri::async_runtime::spawn_blocking(move || profiles::launch(&ud, PROFILE_DIR, None, USER))
         .await
         .map_err(|e| e.to_string())??;
+    stuck::note_use(USER);
     log("OpenCLI's profile started");
     Ok(true)
 }
