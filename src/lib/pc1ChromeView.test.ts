@@ -14,6 +14,7 @@ import {
   MIRROR_SIZE_MIN,
   mirrorKeyAction,
   mirrorOverlay,
+  refusalOf,
   mirrorSize,
   closedDuringOutage,
   pc1ChromePanes,
@@ -116,6 +117,12 @@ describe("applyMirrorEvent", () => {
     expect(run([{ type: "accepted", epoch: 0, resumed: false }], paused)).toBe(
       paused,
     );
+  });
+
+  it("shows pc1 as not answering when it cannot watch its own input", () => {
+    const refused = run([{ type: "state", state: "hooks" }]);
+    expect(mirrorOverlay(refused, true)).toBe("unreachable");
+    expect(refusalOf(new Error("hooks"))).toBe("hooks");
   });
 
   it("keeps the pause through the open asked every 10 s, not a resume", () => {

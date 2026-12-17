@@ -207,6 +207,7 @@ const MIRROR_STATES: ReadonlySet<string> = new Set<ChromeMirrorState>([
   "no-window",
   "mac-absent",
   "locked",
+  "hooks",
 ]);
 
 /** A `chrome-mirror-state` of pane `paneId`, null for another pane's. */
@@ -220,13 +221,18 @@ export function parseMirrorState(
 }
 
 /** pc1's refusals, as `chrome_mirror_open` may name them in its error. */
-type Refusal = "no-window" | "mac-absent" | "locked";
+type Refusal = "no-window" | "mac-absent" | "locked" | "hooks";
 
 /** What a failed open or resume says: one of pc1's refusals when its error
  *  names it, else pc1 did not answer (link down, timeout). */
 export function refusalOf(error: unknown): Refusal | "unreachable" {
   const text = error instanceof Error ? error.message : String(error);
-  for (const refusal of ["no-window", "mac-absent", "locked"] as const) {
+  for (const refusal of [
+    "no-window",
+    "mac-absent",
+    "locked",
+    "hooks",
+  ] as const) {
     if (text.includes(refusal)) return refusal;
   }
   return "unreachable";
@@ -397,6 +403,7 @@ export function mirrorOverlay(
     case "gone":
       return "no-window";
     case "mac-absent":
+    case "hooks":
     case "unreachable":
       return "unreachable";
   }

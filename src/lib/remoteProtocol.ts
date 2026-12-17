@@ -183,7 +183,9 @@ export type ChromeMirrorState =
   | "closed"
   | "no-window"
   | "mac-absent"
-  | "locked";
+  | "locked"
+  /** pc1 could not watch its own keyboard and mouse: it refuses to film. */
+  | "hooks";
 
 /** `chrome-mirror-state`. */
 export interface ChromeMirrorStatePayload {
