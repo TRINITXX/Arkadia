@@ -234,6 +234,21 @@ Lot C fait le 17/12 : onglet « Chrome de pc1 » du panneau du Mac (`usePc1Chrom
 Copier dans la vue (Cmd+C, Cmd+X, « Copier » du clic droit de Chrome) remplit le presse-papiers du Mac (fait le 17/12, pas encore essayé devant le Mac) : pc1 envoie `chrome-mirror-clipboard {paneId, text}` quand son presse-papiers change moins de 1 s après un Cmd+C, un Cmd+X ou un clic gauche relâché du Mac, la fenêtre filmée (ou un de ses menus) au premier plan, personne sur pc1, la copie venant du processus de Chrome, du texte de 1 Mo au plus. Rien d'autre ne quitte le presse-papiers de pc1, ni à l'ouverture ni à la reprise ; le journal note un refus et sa raison (une fois de suite par raison), jamais le texte, ni la taille de la copie d'un autre programme, dont les données ne sont pas lues. Limite : tous les profils de Chrome partagent un processus, donc une écriture d'une autre fenêtre de Chrome dans cette seconde (page pilotée par CDP, extension) partirait aussi. Décision pure : `copy_for_mac` (`chrome_mirror.rs`).
 Globe sur un volet de pc1 (fait le 17/12, pas encore essayé devant le Mac), et la pastille « Chrome » d'un chat avec lui : l'onglet « Chrome de pc1 » à l'écran s'en va ; fenêtre déjà annoncée par pc1, l'onglet vient devant ; sinon il vient devant tout de suite (« Pas encore de fenêtre Chrome pour cette session ») et le Mac demande `chrome_mirror_window {paneId}`. pc1 ouvre une fenêtre vide du compte du volet, garée, sans prendre son panneau ni son premier plan, et l'annonce (`chrome-mirror-ready`) : l'onglet la filme aussitôt. Refus (pc1 absent, volet inconnu) : un message, et l'onglet repart. Décision pure : `pc1GlobeAction` (`artifactTabs.ts`). Une fenêtre que pc1 n'arrive pas à ouvrir (aucun profil Chrome pour le compte) n'est dite que dans le journal de pc1 : l'onglet garde son message.
 
+## Égalité pc1 / Mac (demande d'Alexis du 17/12/2026, au soir)
+
+Alexis a vu un drapeau 🏁 sur pc1 et un badge vert sur le Mac pour la même session : « il faut vraiment que ce soit tout pareil, et chaque ajout fait sur PC doit arriver sur le Mac ». Règle durable : `CLAUDE.md` du dépôt, puce « pc1 et le Mac à égalité » de `REVIEW.md`, test `src/lib/macParity.test.ts` avec `docs/mac-parity.json`.
+
+Inventaire du 17/12 (3 audits en lecture seule) rangé en lots :
+- Fait le 17/12 : badge entier dans l'instantané (🏁, anneau rouge, infobulle) ; lot 1, onglets de l'autre machine (pastille du compte, cloche, chemin du projet, ordre « Actifs », réapparition d'un onglet masqué, barre de boutons d'un terminal Claude, boutons du rail).
+- En cours : lot 6, le Mac lui-même (magasin de cookies par compte pour les artefacts et la Console, profils Chrome du Mac, gate du téléphone arrêtée sur le Mac, enfants des serveurs MCP et du modèle local tués avec leur parent, rangement du Chrome de Claude, son de fin identique, bouton « insérer des fichiers » qui ouvre le Finder) ; lot 4a, boutons de la barre et veille des chats communs.
+- À faire : 4b liste de projets et espaces commune ; 2 agir sur un onglet de l'autre machine (chat ↔ terminal, scinder et fermer un volet, compte, verrou, `/resume`, `/rewind`, copier et chercher dans un terminal, boutons qui suivent l'interrupteur pc1/Mac) ; 3 fichiers d'une machine à l'autre (images et vidéos d'un chat, chemins de l'autre machine, fichier glissé, Alt+V qui doit porter la capture au presse-papiers de l'autre machine) ; 5 notifications dans l'autre sens (session du Mac qui sonne sur pc1, dictée de pc1 dans un onglet du Mac) ; 7 onglet X / Reddit sur le Mac.
+
+Choix d'Alexis (17/12) :
+- Gros morceaux : seul l'onglet X / Reddit est porté. Restent sur pc1 seul : son de Chrome coupé pendant la dictée, image Twitch qui suit Arkadia, Chrome du Mac filmé sur pc1.
+- Capture d'une zone d'artefact abandonnée sur le Mac (bouton caché). Photos récentes : sur le Mac, le bouton « insérer des fichiers » ouvre le Finder. Popup du Mac laissée telle quelle.
+- Projets et espaces : une liste commune, chaque machine avec ses dossiers (remplace « chaque machine garde sa liste » du 15/12).
+- Boutons de la barre et de la barre de prompt : communs aux deux machines.
+
 ---
 
 # Annexe : inventaire du portage complet (écarté le 13/12/2026)
