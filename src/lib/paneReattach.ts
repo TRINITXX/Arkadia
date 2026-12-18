@@ -33,7 +33,7 @@ export interface ReattachPlan {
   tabs: ReattachedTab[];
   /** Snapshot tabs that kept nothing alive, left to the manual restore button
    *  (null when nothing is left to offer, so the button stops offering).
-   *  Never a tab opened for a command (`namesACommand`), nor one that only
+   *  Never a tab where Claude never ran (`onlyShells`), nor one that only
    *  holds a chat never used (`neverUsed`). */
   leftover: SessionSnapshot | null;
 }
@@ -114,14 +114,14 @@ function reattachTab(
 }
 
 /**
- * A tab opened for a command (`--tab-add --name`) and used for nothing else:
- * every pane carries a label and none ran Claude. A restore does not relaunch
- * that command, so it would bring the tab back as an empty, nameless shell.
- * The label outlives what the pane becomes: one that ran Claude since (in its
- * terminal or as a chat) comes back on its conversation, so it is restored.
+ * A tab where Claude never ran: plain shells, or a tab opened for a command
+ * (`--tab-add --name`). A restore relaunches Claude only, so it would bring
+ * the tab back as empty shells, opened by themselves at launch, which Alexis
+ * does not want (18/12/2026). A pane that ran Claude since (in its terminal
+ * or as a chat) comes back on its conversation, so its tab is restored whole.
  */
-function namesACommand(tab: SnapshotTab): boolean {
-  return tab.panes.every((p) => !!p.label && !p.wasClaude);
+function onlyShells(tab: SnapshotTab): boolean {
+  return tab.panes.every((p) => !p.wasClaude);
 }
 
 /** Whether a pane id still holds a chat draft (text or images) on disk. */
@@ -150,7 +150,7 @@ function restorable(
 ): SessionSnapshot | null {
   if (!snapshot) return null;
   const tabs = snapshot.tabs.filter(
-    (tab) => !namesACommand(tab) && !neverUsed(tab, holdsDraft),
+    (tab) => !onlyShells(tab) && !neverUsed(tab, holdsDraft),
   );
   if (tabs.length === snapshot.tabs.length) return snapshot;
   return tabs.length > 0 ? { savedAt: snapshot.savedAt, tabs } : null;

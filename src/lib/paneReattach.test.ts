@@ -146,6 +146,20 @@ describe("planReattach", () => {
     });
   });
 
+  describe("a tab of plain shells", () => {
+    it("is never reopened by a restore: it would open empty shells at launch", () => {
+      const snap = split();
+      snap.tabs[0].panes[0].wasClaude = false;
+      expect(planReattach(snap, []).leftover).toBeNull();
+      expect(planReattach(snap, ["other"]).leftover).toBeNull();
+    });
+
+    it("is reopened whole once Claude ran in one of its panes", () => {
+      const snap = split();
+      expect(planReattach(snap, []).leftover).toBe(snap);
+    });
+  });
+
   describe("a chat never typed in", () => {
     /** The split tab, plus a tab holding one chat opened asleep. */
     function withChat(chat: SnapshotPane["chat"]): SessionSnapshot {
