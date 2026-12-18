@@ -15,6 +15,9 @@
 //! Listing stays cheap despite the roll holding thousands of files: on Windows a
 //! directory entry already carries its last-write time, so `metadata()` here
 //! reads what `read_dir` cached instead of issuing a syscall per file.
+//!
+//! The Mac has no such folder: its « Photos » tab is the iCloud Photos library
+//! itself, through PhotoKit (`mac_photos.rs`), its photos as `photos:` paths.
 
 use std::collections::HashSet;
 use std::fs;
@@ -111,13 +114,41 @@ pub struct FileEntry {
     pub is_image: bool,
 }
 
-#[tauri::command(async)]
+/// The picker's commands. `list_recent_files` sits in a module of its own:
+/// the command awaits, and the phone's socket (`remote/server.rs`) calls the
+/// blocking function of the same name below from its own blocking thread.
+pub mod command {
+    use tauri::AppHandle;
+
+    use super::{FileEntry, Source, MAX_LIMIT};
+
+    #[tauri::command]
+    pub async fn list_recent_files(
+        app: AppHandle,
+        source: String,
+        limit: usize,
+    ) -> Result<Vec<FileEntry>, String> {
+        if Source::parse(&source)? == Source::Photos && cfg!(target_os = "macos") {
+            // The first listing waits for the access prompt's answer: off the
+            // async runtime (`mac_photos::off_runtime`).
+            let limit = limit.min(MAX_LIMIT);
+            return crate::mac_photos::off_runtime(move || crate::mac_photos::recent(limit)).await;
+        }
+        super::list_recent_files(app, source, limit)
+    }
+}
+
+/// `command::list_recent_files`'s listing, blocking: the Mac's library waits
+/// for PhotoKit, up to the access prompt's answer.
 pub fn list_recent_files(
     app: AppHandle,
     source: String,
     limit: usize,
 ) -> Result<Vec<FileEntry>, String> {
     let source = Source::parse(&source)?;
+    if source == Source::Photos && cfg!(target_os = "macos") {
+        return crate::mac_photos::recent(limit.min(MAX_LIMIT));
+    }
     let dir = source.root().ok_or("no such folder on this machine")?;
     if !dir.is_dir() {
         return Err(format!("no folder at {}", dir.display()));
@@ -187,9 +218,9 @@ fn is_still_image(path: &Path) -> bool {
 
 /// Longest edge of a generated thumbnail — 2× the tile so it stays crisp on a
 /// HiDPI display without paying for the full image.
-const THUMB_EDGE: u32 = 256;
+pub(crate) const THUMB_EDGE: u32 = 256;
 /// JPEG quality. At this size the difference above 80 is invisible.
-const THUMB_QUALITY: u8 = 80;
+pub(crate) const THUMB_QUALITY: u8 = 80;
 /// Largest source worth decoding for a thumbnail. Phone captures stay well
 /// under it; a giant image in the downloads would cost a decode of hundreds of
 /// MB, several at once while the list scrolls, and keeps its placeholder.
@@ -201,13 +232,25 @@ const MAX_SOURCE_BYTES: u64 = 50 * 1024 * 1024;
 /// Cached on disk under the app data dir and keyed by path + mtime + size, so
 /// the cost is paid once ever rather than once per app start; editing a photo
 /// in place changes its mtime and therefore its key.
-#[tauri::command(async)]
-pub fn photo_thumbnail(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+///
+/// A photo of the Mac's library may come from iCloud (up to a minute): it is
+/// made off the async runtime (`mac_photos::off_runtime`).
+#[tauri::command]
+pub async fn photo_thumbnail(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+    if crate::mac_photos::asset_id(&path).is_some() {
+        return crate::mac_photos::off_runtime(move || thumbnail_bytes(&app, &path))
+            .await
+            .map(tauri::ipc::Response::new);
+    }
     thumbnail_bytes(&app, &path).map(tauri::ipc::Response::new)
 }
 
 /// The thumbnail's JPEG bytes, for the desktop picker and the phone's.
+/// Blocking (a `photos:` path waits for PhotoKit).
 pub fn thumbnail_bytes(app: &AppHandle, path: &str) -> Result<Vec<u8>, String> {
+    if let Some(id) = crate::mac_photos::asset_id(path) {
+        return crate::mac_photos::thumbnail(app, id);
+    }
     if !is_still_image(Path::new(path)) {
         return Err("not a still image".into());
     }
@@ -245,7 +288,7 @@ pub fn thumbnail_bytes(app: &AppHandle, path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn cache_key(path: &str, mtime: u128, len: u64) -> String {
+pub(crate) fn cache_key(path: &str, mtime: u128, len: u64) -> String {
     let mut hasher = Sha256::new();
     hasher.update(path.as_bytes());
     hasher.update(mtime.to_le_bytes());

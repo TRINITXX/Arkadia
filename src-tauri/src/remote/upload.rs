@@ -60,7 +60,7 @@ const MAX_NAME: usize = 120;
 /// read without asking (`answerImagesRoots`): `%LOCALAPPDATA%\Arkadia` on
 /// pc1, `~/Library/Application Support/Arkadia` on the Mac, as
 /// `arkadiaDataDir` (`chat-server/platform.ts`) has it.
-fn answer_images() -> PathBuf {
+pub(crate) fn answer_images() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Arkadia")

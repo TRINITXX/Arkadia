@@ -10,7 +10,6 @@ import {
   Mic,
   Square,
 } from "lucide-react";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { FilePicker, prefetchPhotos } from "@/components/FilePicker";
 import { measureCellSize } from "@/lib/cellSize";
 import { copiedCodeMessage } from "@/lib/codeCopy";
@@ -338,8 +337,8 @@ export function PaneInputRail({
     return () => document.removeEventListener("mousedown", onDown);
   }, [picking, closePicker]);
 
-  // The Finder dialog, or a file on its way to the other machine, may outlive
-  // the rail (pane closed or replaced).
+  // A file on its way to the other machine may outlive the rail (pane closed or
+  // replaced).
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -382,21 +381,6 @@ export function PaneInputRail({
     },
     [paneId, onToast, send, fail, closePicker],
   );
-
-  // The Mac has no photo roll or downloads folder to list: the button opens
-  // Finder's own dialog and inserts what was chosen the way the picker does.
-  const pickWithFinder = useCallback(async () => {
-    let chosen: string[] | null;
-    try {
-      chosen = await openFileDialog({ multiple: true, directory: false });
-    } catch (e) {
-      if (mountedRef.current) onToast?.("error", `Finder : ${String(e)}`);
-      return;
-    }
-    if (!mountedRef.current) return;
-    if (chosen && chosen.length > 0) insertFiles(chosen);
-    else focusPaneElement(paneId);
-  }, [insertFiles, onToast, paneId]);
 
   // Last known input row. While dictating, Claude Code may replace the `❯` line
   // with its recording UI — the buttons then hold their spot instead of
@@ -461,6 +445,7 @@ export function PaneInputRail({
             onClose={closePicker}
             bottom={pickerBottom}
             maxHeight={stackRoom - pickerBottom}
+            onNotify={onToast}
           />
         )}
         <button
@@ -530,21 +515,12 @@ export function PaneInputRail({
         </button>
         <button
           type="button"
-          onClick={() =>
-            isMacOS
-              ? void pickWithFinder()
-              : picking
-                ? closePicker()
-                : setPicking(true)
-          }
+          onClick={() => (picking ? closePicker() : setPicking(true))}
           // Warm the listing and its thumbnails while the pointer travels, so the
-          // panel usually has something to paint the moment it opens.
-          onMouseEnter={isMacOS ? undefined : prefetchPhotos}
-          title={
-            isMacOS
-              ? "Insérer des fichiers"
-              : "Insérer des fichiers (photos, téléchargements)"
-          }
+          // panel usually has something to paint the moment it opens (not in the
+          // Mac's app: `prefetchPhotos` leaves the Photos permission to the click).
+          onMouseEnter={prefetchPhotos}
+          title="Insérer des fichiers (photos, téléchargements)"
           aria-label="Insérer des fichiers"
           aria-pressed={picking}
           className={`pointer-events-auto flex size-6 items-center justify-center rounded transition-colors ${

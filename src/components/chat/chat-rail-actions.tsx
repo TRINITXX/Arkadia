@@ -67,6 +67,7 @@ export function ChatRailActions({
             bottom={PICKER_GAP_PX}
             maxHeight={room}
             above
+            onNotify={onToast}
           />
         </PaneMediaContext.Provider>
       )}
@@ -76,7 +77,8 @@ export function ChatRailActions({
         title="Insérer des fichiers (photos, téléchargements)"
         aria-label="Insérer des fichiers"
         aria-pressed={picking}
-        // Warm the listing while the pointer travels (the rail does too).
+        // Warm the listing while the pointer travels (the rail does too; not in
+        // the Mac's app, where `prefetchPhotos` waits for the click).
         onMouseEnter={prefetchPhotos}
         onClick={picking ? close : show}
       >

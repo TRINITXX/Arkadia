@@ -1,13 +1,17 @@
 import { backendInvoke } from "@/lib/bridge";
 import { fetchPeerUrl } from "@/lib/peerMedia";
+import { isLibraryPhoto } from "@/lib/photoExport";
 
 /**
  * Shared path → object-URL cache for on-disk images fetched over IPC.
  *
  * Failures are cached too, so a non-existent path mentioned in prose is probed
- * exactly once. LRU-ish capped: the oldest entry is revoked when full, which
- * keeps a long reading session (or many photo-picker scrolls) from pinning
- * every image it ever showed in memory.
+ * exactly once. Not a photo of the Mac's library: its thumbnail may come from
+ * iCloud and time out, and its version (creation date) never changes.
+ *
+ * LRU-ish capped: the oldest entry is revoked when full, which keeps a long
+ * reading session (or many photo-picker scrolls) from pinning every image it
+ * ever showed in memory.
  */
 const urlCache = new Map<string, Promise<string | null>>();
 const URL_CACHE_MAX = 80;
@@ -63,6 +67,7 @@ export function fetchThumbnailUrl(
     path,
     "image/jpeg",
     version,
+    isLibraryPhoto(path),
   );
 }
 
@@ -73,6 +78,8 @@ function fetchVia(
   path: string,
   mediaType?: string,
   version?: number,
+  /** A failure is not kept: the next request tries again. */
+  retryFailure = false,
 ): Promise<string | null> {
   // Namespaced by command: the full image and the thumbnail of one path are two
   // different blobs and must not share an entry.
@@ -99,5 +106,10 @@ function fetchVia(
     });
   }
   cache.set(key, promise);
+  if (retryFailure) {
+    void promise.then((url) => {
+      if (url === null && cache.get(key) === promise) cache.delete(key);
+    });
+  }
   return promise;
 }

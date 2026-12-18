@@ -20,6 +20,12 @@ import {
 import { formatSize } from "@/lib/fileSize";
 import { isImagePath } from "@/lib/imagePaths";
 import { fetchThumbnailUrl } from "@/lib/imageUrlCache";
+import {
+  hasPhotoLibrary,
+  isLibraryPhoto,
+  resolvePickedPaths,
+} from "@/lib/photoExport";
+import type { Notify } from "@/lib/sendToPaneOwner";
 import { formatWhen } from "@/lib/sessionsIndex";
 import { subscribeStable } from "@/lib/tauriEvents";
 import { useLazyThumbnail } from "@/lib/useLazyThumbnail";
@@ -73,8 +79,14 @@ function listSource(source: SourceKey, limit: number): Promise<FileEntry[]> {
   return invoke<FileEntry[]>("list_recent_files", { source, limit });
 }
 
-/** Lists the roll's first page and warms its thumbnails. Safe to call repeatedly. */
+/**
+ * Lists the roll's first page and warms its thumbnails. Safe to call repeatedly.
+ * Not in the Mac's desktop app, where listing the Photos library is what asks
+ * for the system's permission: a mere hover must not raise that prompt, the
+ * click does. The thin client lists pc1's folders and warms them as pc1 does.
+ */
 export function prefetchPhotos() {
+  if (hasPhotoLibrary()) return;
   if (prefetched && Date.now() - prefetched.at < PREFETCH_TTL_MS) return;
   const roll = listSource("photos", PAGE);
   void roll
@@ -117,7 +129,15 @@ interface FilePickerProps {
    * `bottom` px over it, left-aligned and no wider than the container.
    */
   above?: boolean;
+  /**
+   * Where a failure is told once the panel is gone: some photos came down from
+   * iCloud, the others did not, and the ones that did were inserted.
+   */
+  onNotify?: Notify;
 }
+
+/** A download shorter than this never shows the « Téléchargement » notice. */
+const SLOW_EXPORT_MS = 300;
 
 /**
  * The input rail's file picker: the camera roll as a grid of thumbnails, and
@@ -137,6 +157,7 @@ export function FilePicker({
   bottom,
   maxHeight,
   above = false,
+  onNotify,
 }: FilePickerProps) {
   // The artifact page steps aside while this layer is open.
   useOverlay();
@@ -271,14 +292,53 @@ export function FilePicker({
     loadMoreNearEnd();
   };
 
+  // Photos of the Mac's library are no files until `photo_export` has brought
+  // them down (iCloud, up to minutes): the owner only ever gets real paths.
+  const [downloading, setDownloading] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const onNotifyRef = useRef(onNotify);
+  useEffect(() => {
+    onNotifyRef.current = onNotify;
+  }, [onNotify]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const toggle = useCallback((path: string) => {
+    // A new pick moves on from the last failed download.
+    setExportError(null);
     setSelected((prev) =>
       prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
     );
   }, []);
 
-  const insert = useCallback(() => {
-    if (selected.length > 0) onInsert(selected);
+  const insert = useCallback(async () => {
+    if (selected.length === 0 || exportingRef.current) return;
+    if (!selected.some(isLibraryPhoto)) {
+      onInsert(selected);
+      return;
+    }
+    exportingRef.current = true;
+    setExportError(null);
+    const timer = window.setTimeout(() => setDownloading(true), SLOW_EXPORT_MS);
+    const { paths, errors } = await resolvePickedPaths(selected, (cmd, args) =>
+      invoke<string>(cmd, args),
+    );
+    window.clearTimeout(timer);
+    exportingRef.current = false;
+    // Closed meanwhile: that was a cancel, nothing is typed after the fact.
+    if (!mountedRef.current) return;
+    setDownloading(false);
+    if (paths.length > 0) onInsert(paths);
+    if (errors.length === 0) return;
+    const message = errors.join(" ");
+    if (paths.length === 0) setExportError(message);
+    else onNotifyRef.current?.("error", message);
   }, [selected, onInsert]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -295,7 +355,7 @@ export function FilePicker({
       onClose();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      insert();
+      void insert();
     } else if (e.key === "Tab") {
       e.preventDefault();
       setTab((t) => (t === "photos" ? "downloads" : "photos"));
@@ -359,13 +419,19 @@ export function FilePicker({
       {error !== null ? (
         <p className="px-1 py-4 text-center text-xs text-zinc-500">{error}</p>
       ) : entries === null ? (
-        <p className="flex items-center justify-center gap-2 py-10 text-xs text-zinc-500">
-          <Loader2 size={13} className="animate-spin" /> Lecture du dossier…
+        <p className="flex items-center justify-center gap-2 px-1 py-10 text-center text-xs text-zinc-500">
+          <Loader2 size={13} className="shrink-0 animate-spin" />
+          {tab === "photos" && hasPhotoLibrary()
+            ? // The first listing waits for the answer to macOS's prompt.
+              "Lecture de la photothèque… Autorisez l'accès si macOS le demande."
+            : "Lecture du dossier…"}
         </p>
       ) : entries.length === 0 ? (
         <p className="px-1 py-8 text-center text-xs text-zinc-500">
           {tab === "photos"
-            ? "Aucune photo (HEIC, JPEG, PNG, GIF, WebP) dans le dossier."
+            ? hasPhotoLibrary()
+              ? "Aucune photo dans la photothèque."
+              : "Aucune photo (HEIC, JPEG, PNG, GIF, WebP) dans le dossier."
             : "Aucun fichier dans le dossier."}
         </p>
       ) : (
@@ -420,16 +486,29 @@ export function FilePicker({
       )}
       {preview && <ImageHoverPreview preview={preview} elRef={previewElRef} />}
 
+      {exportError !== null && (
+        <p className="mt-2 shrink-0 px-1 text-[11px] text-red-300" role="alert">
+          {exportError}
+        </p>
+      )}
+
       <div className="mt-2.5 flex shrink-0 items-center justify-between gap-3 border-t border-zinc-800 pt-2">
         <span className="truncate text-[11px] text-zinc-500">
-          {selected.length === 0
-            ? "Clic pour sélectionner · Tab pour changer d'onglet · Échap pour fermer"
-            : `${selected.length} élément${selected.length > 1 ? "s" : ""} sélectionné${selected.length > 1 ? "s" : ""}`}
+          {downloading ? (
+            <span className="flex items-center gap-1.5 text-sky-200">
+              <Loader2 size={11} className="animate-spin" /> Téléchargement
+              depuis iCloud…
+            </span>
+          ) : selected.length === 0 ? (
+            "Clic pour sélectionner · Tab pour changer d'onglet · Échap pour fermer"
+          ) : (
+            `${selected.length} élément${selected.length > 1 ? "s" : ""} sélectionné${selected.length > 1 ? "s" : ""}`
+          )}
         </span>
         <button
           type="button"
-          onClick={insert}
-          disabled={selected.length === 0}
+          onClick={() => void insert()}
+          disabled={selected.length === 0 || downloading}
           className="shrink-0 rounded bg-[rgba(56,189,248,0.15)] px-2.5 py-1 text-[11px] text-sky-200 transition-colors hover:bg-[rgba(56,189,248,0.28)] disabled:cursor-not-allowed disabled:bg-zinc-900 disabled:text-zinc-600"
         >
           Insérer{selected.length > 0 ? ` (${selected.length})` : ""}

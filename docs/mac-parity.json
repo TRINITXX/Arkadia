@@ -109,7 +109,7 @@
   },
   "src-tauri/src/photos.rs": {
     "count": 1,
-    "mac": "Recent photos picker: iCloud Photos folder on Windows; on the Mac the insert-files button opens the Finder picker instead (Alexis, 17/12/2026)."
+    "mac": "Recent photos picker: iCloud Photos folder on Windows; on the Mac the same picker lists the Photos library through PhotoKit (`mac_photos.rs`, Alexis, 18/12/2026)."
   },
   "src-tauri/src/pip_follow.rs": {
     "count": 8,

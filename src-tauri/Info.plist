@@ -4,5 +4,7 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Arkadia écoute le micro du Mac pendant que vous maintenez Espace, pour dicter dans les terminaux et les chats.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Arkadia montre vos photos récentes dans « Insérer des fichiers », pour les envoyer à Claude.</string>
 </dict>
 </plist>

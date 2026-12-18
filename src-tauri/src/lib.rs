@@ -31,6 +31,8 @@ pub mod lab;
 mod local_model;
 pub mod login_path;
 mod mac_auth;
+// The picker's « Photos » tab on the Mac: the iCloud Photos library.
+mod mac_photos;
 // Claude's own Chrome on the Mac, and its live view in the panel.
 #[cfg(target_os = "macos")]
 pub mod mac_chrome;
@@ -493,8 +495,9 @@ pub fn run() {
             session_search::warm_session_index,
             session_search::release_session_index,
             session_search::session_passage,
-            photos::list_recent_files,
+            photos::command::list_recent_files,
             photos::photo_thumbnail,
+            mac_photos::photo_export,
             popup::popup_request_state,
             popup::popup_log_ui,
             popup::popup_set_style,

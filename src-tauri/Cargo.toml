@@ -117,6 +117,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSRunningApplication",
     "NSWindow",
     "NSWorkspace",
+    # A PhotoKit image as JPEG bytes (`mac_photos.rs`).
+    "NSBitmapImageRep",
+    "NSImage",
+    "NSImageRep",
 ] }
 # Touch ID at launch (`mac_auth.rs`): LocalAuthentication's system sheet,
 # answered in a block. Same versions as the Mac shell app.
@@ -126,12 +130,37 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "block2",
     "NSError",
     "NSString",
+    # PhotoKit (`mac_photos.rs`): fetch options, dates, image data.
+    "NSArray",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSGeometry",
+    "NSSortDescriptor",
+    "NSValue",
 ] }
 objc2-local-authentication = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
     "LAContext",
     "LAError",
+] }
+# The picker's « Photos » tab on the Mac (`mac_photos.rs`): the iCloud
+# Photos library through PhotoKit, iCloud-only photos fetched on demand.
+objc2-photos = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "PHAsset",
+    "PHAssetResource",
+    "PHFetchOptions",
+    "PHFetchResult",
+    "PHImageManager",
+    "PHObject",
+    "PHPhotoLibrary",
+    "PhotosTypes",
 ] }
 
 [dev-dependencies]
