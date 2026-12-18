@@ -136,9 +136,13 @@ describe("sendFileToPeer", () => {
       ["pc1 did not answer in time", "unreachable"],
       ["the link to the Mac is busy", "unreachable"],
       ["too many calls waiting on the peer link", "unreachable"],
+      ["the Mac is locked", "unreachable"],
+      ["too many files at once", "unreachable"],
+      ["no such upload", "unreachable"],
       ["file too large", "tooBig"],
       ["peer_upload: not a pane of the Mac", "refused"],
-      ["no such upload", "refused"],
+      ["not a file name", "refused"],
+      ["offset not where the file ends", "refused"],
       ["file not written", "refused"],
     ];
     for (const [error, refused] of cases) {

@@ -19,9 +19,11 @@ export const PEER_UPLOAD_PART = 1024 * 1024;
 const MAX_SENDS = 1;
 
 /** Why a file did not reach the other machine. `tooBig`: past
- *  `PEER_UPLOAD_MAX`. `unreachable`: the link is down, busy or slow (the
- *  part written there is dropped). `refused`: the other machine said no
- *  (not one of its panes, a name it will not write, its disk). */
+ *  `PEER_UPLOAD_MAX`. `unreachable`: for now (any part already written
+ *  there is dropped): the link is down, busy or slow, the Mac is locked, the other
+ *  machine receives too many files at once or dropped this one after a
+ *  pause. `refused`: the other machine said no (not one of its panes, a name
+ *  it will not write, its disk). */
 export type PeerUploadRefusal = "tooBig" | "unreachable" | "refused";
 
 /** The file's path on the other machine, or why it is not there. */
@@ -29,9 +31,12 @@ export type PeerUpload = { path: string } | { refused: PeerUploadRefusal };
 
 const sendSlot = gate(MAX_SENDS);
 
-/** The link's own failures (`peer_link.rs`, `Side`), either machine's. */
+/** The link's own failures (`peer_link.rs`, `Side`, `peer_client.rs`),
+ *  either machine's, and the other machine's passing refusals
+ *  (`UploadRefusal` in `upload.rs`: `TooMany`, and `Unknown` for a file it
+ *  dropped after `PEER_IDLE`): another try may go through. */
 const UNREACHABLE =
-  /is not connected|^(?:the Mac|pc1) left$|did not answer in time|is busy|too many calls waiting|replaced by a newer/;
+  /is not connected|^(?:the Mac|pc1) left$|did not answer in time|is busy|too many calls waiting|replaced by a newer|the Mac is locked|too many files at once|no such upload/;
 
 /** What a failed call means for the file. */
 function refusalOf(err: unknown): PeerUploadRefusal {

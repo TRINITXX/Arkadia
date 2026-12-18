@@ -7,8 +7,11 @@
 //! folder every chat session may read without asking (`answerImagesRoots`,
 //! `chat-server/answerImages.ts`). Only a file name is taken from the client,
 //! cleaned (`file_name`), never a folder; a name in use gets a number, never
-//! overwrites. The body is streamed to the file (`write_body`), never held
-//! whole in memory. Files older than `KEEP` are pruned at the next upload.
+//! overwrites. The body is streamed to a hidden `.part` file (`create_part`,
+//! `write_body`), never held whole in memory, and gets its name only once
+//! whole (`publish`): a process that quits in the middle leaves no cut file
+//! under a name a chat is given. Files older than `KEEP`, and `.part` files
+//! idle for `PART_KEEP`, are pruned at the next upload.
 //!
 //! The other machine's Arkadia sends its files through the peer link
 //! instead, both ways (`peer_upload`, lot 3b of « Égalité pc1 / Mac »,
@@ -16,6 +19,7 @@
 //! under the same rules.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -42,6 +46,12 @@ const NUMBERED: u64 = 9;
 /// As long as the answers' images (`KEEP_MS`): a resumed session may read
 /// them again.
 const KEEP: Duration = Duration::from_secs(30 * 86_400);
+
+/// A `.part` file (`create_part`) untouched for this long is a dead
+/// upload's: the process writing it quit in the middle, its `Partial` never
+/// ran. Far above a live one's pauses (a peer part comes within `PEER_IDLE`,
+/// a body streams), whose last write time moves at each write.
+const PART_KEEP: Duration = Duration::from_secs(3600);
 
 /// Longest name kept, in chars (extension included).
 const MAX_NAME: usize = 120;
@@ -119,61 +129,91 @@ fn is_device_name(stem: &str) -> bool {
     })
 }
 
-/// A new file in `dir` named `name`, or `name (2)`… up to `NUMBERED`, then
-/// `name (<ms since 1970>)`, `name (<ms>-2)`…: never an existing file. The
-/// file, open for writing, and its path.
-pub fn create(dir: &Path, name: &str, now: SystemTime) -> io::Result<(File, PathBuf)> {
-    fs::create_dir_all(dir)?;
+/// The names a file called `name` may take in `dir`, in order: `name`,
+/// `name (2)`… up to `NUMBERED`, then `name (<ms since 1970>)`,
+/// `name (<ms>-2)`…, without end.
+fn candidates(dir: &Path, name: &str, now: SystemTime) -> impl Iterator<Item = PathBuf> {
     let (stem, ext) = split_ext(name);
+    let (dir, name, stem, ext) = (
+        dir.to_path_buf(),
+        name.to_owned(),
+        stem.to_owned(),
+        ext.to_owned(),
+    );
     let stamp = now
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or_default();
+    (1u64..).map(move |n| match n {
+        1 => dir.join(&name),
+        2..=NUMBERED => dir.join(format!("{stem} ({n}){ext}")),
+        _ if n == NUMBERED + 1 => dir.join(format!("{stem} ({stamp}){ext}")),
+        _ => dir.join(format!("{stem} ({stamp}-{}){ext}", n - NUMBERED)),
+    })
+}
+
+/// A new hidden file of `dir`, `.<uuid>.part`, open for writing, and its
+/// path: a file is written there until whole, then `publish` names it. A
+/// process that quits in the middle (its `Partial` never runs) leaves it
+/// under no name a chat is ever given, and `prune` removes it.
+pub fn create_part(dir: &Path) -> io::Result<(File, PathBuf)> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!(".{}.part", uuid::Uuid::new_v4()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    Ok((file, path))
+}
+
+/// Whether `name` is a `create_part` file's: its UUID in the hyphenated
+/// form `create_part` writes (36 characters), no other spelling.
+fn is_part(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|n| n.strip_prefix('.'))
+        .and_then(|n| n.strip_suffix(".part"))
+        .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
+}
+
+/// Gives `part`, a whole file of `dir` (`create_part`, closed), the name
+/// `name` there, or `name (2)`… (`candidates`): never an existing file's. A
+/// hard link is only ever made where no file is, on Windows
+/// (`CreateHardLinkW`) as on macOS (`link`), where a rename would replace
+/// one (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, `rename`). The new
+/// path; `part` stays, for its `Partial` to remove.
+pub fn publish(part: &Path, dir: &Path, name: &str, now: SystemTime) -> io::Result<PathBuf> {
     // Ends: each try names another file, and a folder holds a finite count.
-    let mut n: u64 = 0;
-    loop {
-        n += 1;
-        let candidate = match n {
-            1 => dir.join(name),
-            2..=NUMBERED => dir.join(format!("{stem} ({n}){ext}")),
-            _ if n == NUMBERED + 1 => dir.join(format!("{stem} ({stamp}){ext}")),
-            _ => dir.join(format!("{stem} ({stamp}-{}){ext}", n - NUMBERED)),
-        };
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((file, candidate)),
+    for candidate in candidates(dir, name, now) {
+        match fs::hard_link(part, &candidate) {
+            Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// A file being written, removed when dropped unless `keep` is called: the
-/// handler may be dropped in the middle of the body (a closed connection),
-/// never to reach its own clean-up.
-pub struct Partial(Option<PathBuf>);
+/// A `.part` file (`create_part`), removed when dropped: the handler may be
+/// dropped in the middle of the body (a closed connection), never to reach
+/// its own clean-up. Once `publish` named the whole file, dropping it
+/// removes the `.part` name alone: the file stays under its own.
+pub struct Partial(PathBuf);
 
 impl Partial {
     pub fn new(path: PathBuf) -> Self {
-        Self(Some(path))
+        Self(path)
     }
 
-    /// The whole file's path: it stays.
-    pub fn keep(mut self) -> PathBuf {
-        self.0.take().unwrap_or_default()
+    pub fn path(&self) -> &Path {
+        &self.0
     }
 }
 
 impl Drop for Partial {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            // Removed even while a write is still open on it (std shares
-            // delete), at its last handle's close.
-            let _ = fs::remove_file(path);
-        }
+        // Removed even while a write is still open on it (std shares
+        // delete), at its last handle's close.
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -210,18 +250,30 @@ where
     Ok(total)
 }
 
-/// Removes the files of `dir` last written before `now - KEEP`.
+/// Removes the files of `dir` last written before `now - KEEP`, and the
+/// `.part` files (`create_part`) untouched for `PART_KEEP`: left by a
+/// process that quit in the middle. Never every `.part`: another Arkadia
+/// sharing the folder (`tauri dev` beside the daily app) may be writing one.
 pub fn prune(dir: &Path, now: SystemTime) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let Ok(meta) = entry.metadata() else { continue };
+        let part = is_part(&entry.file_name());
+        // A `.part` may be open for writing: on Windows the folder's entry
+        // can lag behind its writes, the file's own metadata does not.
+        let meta = if part {
+            fs::symlink_metadata(entry.path())
+        } else {
+            entry.metadata()
+        };
+        let Ok(meta) = meta else { continue };
+        let keep = if part { PART_KEEP } else { KEEP };
         let old = meta
             .modified()
             .ok()
             .and_then(|t| now.duration_since(t).ok())
-            .is_some_and(|age| age > KEEP);
+            .is_some_and(|age| age > keep);
         if meta.is_file() && old {
             let _ = fs::remove_file(entry.path());
         }
@@ -339,6 +391,8 @@ impl UploadRefusal {
 struct Incoming {
     /// The pane it is for: each part names it again.
     pane: String,
+    /// The file's cleaned name (`peer_file_name`), given at its last part.
+    name: String,
     /// Declared before `partial`: closed before the file is removed.
     file: File,
     partial: Partial,
@@ -375,10 +429,15 @@ impl PeerUploads {
         self.open.contains_key(id)
     }
 
-    /// Writes `part` to its file in `dir` (a new one under its cleaned name,
-    /// never over an existing file, the old ones pruned first), exactly where
-    /// the bytes so far end and never past `MAX_UPLOAD`. The last part closes
-    /// the file and answers its path.
+    /// Ends file `id`, its part written so far removed.
+    fn end(&mut self, id: &str) {
+        self.open.remove(id);
+    }
+
+    /// Writes `part` to its file in `dir` (a new `.part`, the old ones pruned
+    /// first), exactly where the bytes so far end and never past
+    /// `MAX_UPLOAD`. The last part closes the file, names it (`publish`:
+    /// its cleaned name, never over an existing file) and answers its path.
     pub(crate) fn receive(
         &mut self,
         dir: &Path,
@@ -390,7 +449,7 @@ impl PeerUploads {
         if part.data.len() as u64 > PEER_CHUNK || (part.data.is_empty() && !part.last) {
             // A bad part ends its file too.
             if let PartOf::Next(id) = &part.of {
-                self.open.remove(id);
+                self.end(id);
             }
             return Err(UploadRefusal::BadData);
         }
@@ -404,10 +463,10 @@ impl PeerUploads {
                     return Err(UploadRefusal::TooMany);
                 }
                 prune(dir, clock);
-                let (file, path) =
-                    create(dir, &name, clock).map_err(|_| UploadRefusal::NotWritten)?;
+                let (file, path) = create_part(dir).map_err(|_| UploadRefusal::NotWritten)?;
                 let incoming = Incoming {
                     pane: part.pane,
+                    name,
                     file,
                     partial: Partial::new(path),
                     written: 0,
@@ -438,10 +497,20 @@ impl PeerUploads {
         incoming.written = written;
         incoming.touched = now;
         if part.last {
-            let Incoming { file, partial, .. } = incoming;
-            file.sync_all().map_err(|_| UploadRefusal::NotWritten)?;
+            let Incoming {
+                name,
+                file,
+                partial,
+                ..
+            } = incoming;
+            // Closed, never synced: its bytes are the system's, which every
+            // reader goes through (as `/upload`'s `flush`), and a sync of
+            // 200 MB under `PEER_UPLOADS` could outlast the link's wait.
             drop(file);
-            let path = partial.keep();
+            let path = publish(partial.path(), dir, &name, clock)
+                .map_err(|_| UploadRefusal::NotWritten)?;
+            // Its `.part` name removed: the file stays under `path`.
+            drop(partial);
             return Ok(PeerUploadAnswer::Done {
                 path: path.to_string_lossy().into_owned(),
             });
@@ -451,7 +520,39 @@ impl PeerUploads {
     }
 }
 
+/// Never dropped: at the process's exit, the `.part` files of the uploads
+/// still open stay, under no name a chat is given, until `prune`.
 static PEER_UPLOADS: LazyLock<Mutex<PeerUploads>> = LazyLock::new(Default::default);
+
+/// A call's fields as a part: the file it goes to and its bytes. A refusal
+/// comes with the id of the file it ends, when the call names one: a bad
+/// call ends its file, as any refused part.
+pub(crate) fn decode_part(
+    name: Option<String>,
+    upload_id: Option<String>,
+    data: &str,
+) -> Result<(PartOf, Vec<u8>), (UploadRefusal, Option<String>)> {
+    let of = match (name, upload_id) {
+        (Some(name), None) => PartOf::New(name),
+        (None, Some(id)) => PartOf::Next(id),
+        (Some(_), Some(id)) => return Err((UploadRefusal::BadName, Some(id))),
+        (None, None) => return Err((UploadRefusal::BadName, None)),
+    };
+    let data = if data.len() > PEER_PART_B64 {
+        Err(UploadRefusal::BadData)
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| UploadRefusal::BadData)
+    };
+    match data {
+        Ok(data) => Ok((of, data)),
+        Err(refusal) => match of {
+            PartOf::Next(id) => Err((refusal, Some(id))),
+            PartOf::New(_) => Err((refusal, None)),
+        },
+    }
+}
 
 /// Drops file `id` once idle for `PEER_IDLE` (`PeerUploads::sweep`), and
 /// stops when it is gone: a file the other machine never ends leaves no
@@ -500,24 +601,11 @@ pub async fn peer_upload(
         return Err("only the other machine's link sends a file this way".into());
     }
     let received = tauri::async_runtime::spawn_blocking(move || {
-        let of = match (name, upload_id) {
-            (Some(name), None) => PartOf::New(name),
-            (None, Some(id)) => PartOf::Next(id),
-            _ => return Err(UploadRefusal::BadName),
-        };
-        let data = if data.len() > PEER_PART_B64 {
-            Err(UploadRefusal::BadData)
-        } else {
-            base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|_| UploadRefusal::BadData)
-        };
-        let data = match data {
-            Ok(data) => data,
-            Err(refusal) => {
-                // Ends the file the part was for, as any refusal.
-                if let PartOf::Next(id) = &of {
-                    PEER_UPLOADS.lock().open.remove(id);
+        let (of, data) = match decode_part(name, upload_id, &data) {
+            Ok(part) => part,
+            Err((refusal, ends)) => {
+                if let Some(id) = ends {
+                    PEER_UPLOADS.lock().end(&id);
                 }
                 return Err(refusal);
             }
@@ -601,11 +689,14 @@ mod tests {
         assert!(name.ends_with(".mp4"));
     }
 
-    /// The name `create` gave, with `bytes` written in it.
+    /// The name `publish` gave a file of `bytes` written as a `.part`.
     fn save(dir: &Path, name: &str, bytes: &[u8], now: SystemTime) -> String {
-        use std::io::Write;
-        let (mut file, path) = create(dir, name, now).unwrap();
+        let (mut file, part) = create_part(dir).unwrap();
         file.write_all(bytes).unwrap();
+        drop(file);
+        let partial = Partial::new(part);
+        let path = publish(partial.path(), dir, name, now).unwrap();
+        drop(partial);
         path.file_name().unwrap().to_string_lossy().into_owned()
     }
 
@@ -635,18 +726,57 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_file_is_removed_unless_kept() {
+    fn a_partial_file_is_removed_and_a_published_one_stays() {
         let dir = tempfile::tempdir().unwrap();
-        let cut = dir
-            .path()
-            .join(save(dir.path(), "a.mp4", b"x", SystemTime::now()));
+        let (file, cut) = create_part(dir.path()).unwrap();
+        drop(file);
+        assert!(is_part(cut.file_name().unwrap()));
         drop(Partial::new(cut.clone()));
         assert!(!cut.exists());
-        let whole = dir
-            .path()
-            .join(save(dir.path(), "b.mp4", b"x", SystemTime::now()));
-        assert_eq!(Partial::new(whole.clone()).keep(), whole);
-        assert!(whole.exists());
+        let whole = save(dir.path(), "b.mp4", b"x", SystemTime::now());
+        assert_eq!(whole, "b.mp4");
+        assert_eq!(names(dir.path()), ["b.mp4"], "no .part left");
+        assert_eq!(fs::read(dir.path().join(whole)).unwrap(), b"x");
+    }
+
+    #[test]
+    fn publishing_never_replaces_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        fs::write(dir.path().join("a.png"), b"mine").unwrap();
+        fs::create_dir(dir.path().join("b.png")).unwrap();
+        let (mut file, part) = create_part(dir.path()).unwrap();
+        file.write_all(b"new").unwrap();
+        drop(file);
+        let a = publish(&part, dir.path(), "a.png", now).unwrap();
+        assert_eq!(a, dir.path().join("a (2).png"));
+        let b = publish(&part, dir.path(), "b.png", now).unwrap();
+        assert_eq!(b, dir.path().join("b (2).png"));
+        assert_eq!(fs::read(dir.path().join("a.png")).unwrap(), b"mine");
+        assert!(dir.path().join("b.png").is_dir());
+        assert_eq!(fs::read(&a).unwrap(), b"new");
+        // Named twice, never over its own first name either.
+        let again = publish(&part, dir.path(), "a.png", now).unwrap();
+        assert_eq!(again, dir.path().join("a (3).png"));
+        // A `.part` gone (pruned by another Arkadia) names nothing.
+        fs::remove_file(&part).unwrap();
+        assert!(publish(&part, dir.path(), "c.png", now).is_err());
+        assert!(!dir.path().join("c.png").exists());
+    }
+
+    #[test]
+    fn only_a_part_s_own_name_is_a_part() {
+        let id = uuid::Uuid::new_v4();
+        assert!(is_part(OsStr::new(&format!(".{id}.part"))));
+        for name in [
+            format!("{id}.part"),
+            format!(".{id}.part.png"),
+            ".x.part".to_owned(),
+            "clip.part".to_owned(),
+            ".part".to_owned(),
+        ] {
+            assert!(!is_part(OsStr::new(&name)), "{name}");
+        }
     }
 
     /// The chunks of a body as axum streams them.
@@ -672,6 +802,24 @@ mod tests {
         let mut out = Vec::new();
         let cut = write_body(&mut out, chunks(vec![Ok(b"abc"), Err(())]), 5).await;
         assert!(matches!(cut, Err(WriteError::Body)));
+    }
+
+    #[test]
+    fn prune_removes_a_part_a_quit_left_never_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, part) = create_part(dir.path()).unwrap();
+        drop(file);
+        fs::write(dir.path().join("clip.part"), b"x").unwrap();
+        fs::write(dir.path().join("a.png"), b"x").unwrap();
+        let now = SystemTime::now();
+        prune(dir.path(), now + PART_KEEP / 2);
+        assert!(
+            part.exists(),
+            "still being written, maybe by another Arkadia"
+        );
+        prune(dir.path(), now + PART_KEEP + Duration::from_secs(60));
+        assert!(!part.exists());
+        assert_eq!(names(dir.path()), ["a.png", "clip.part"]);
     }
 
     #[test]
@@ -819,6 +967,67 @@ mod tests {
             .unwrap(),
             serde_json::json!({"uploadId": "x"})
         );
+    }
+
+    #[test]
+    fn a_file_has_no_name_before_its_last_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut uploads = PeerUploads::default();
+        let (now, clock) = (Instant::now(), SystemTime::now());
+        let id = id_of(uploads.receive(dir.path(), first("a.png", b"abc", false), now, clock));
+        // What a quit here leaves: a `.part`, never a cut `a.png`.
+        let during = names(dir.path());
+        assert_eq!(during.len(), 1);
+        assert!(is_part(OsStr::new(&during[0])), "{during:?}");
+        // A file named meanwhile keeps its name: this one gets the next.
+        fs::write(dir.path().join("a.png"), b"mine").unwrap();
+        let done = uploads.receive(dir.path(), next(&id, 3, b"d", true), now, clock);
+        let path = dir.path().join("a (2).png");
+        assert_eq!(
+            done,
+            Ok(PeerUploadAnswer::Done {
+                path: path.to_string_lossy().into_owned()
+            })
+        );
+        assert_eq!(names(dir.path()), ["a (2).png", "a.png"]);
+        assert_eq!(fs::read(&path).unwrap(), b"abcd");
+        assert_eq!(fs::read(dir.path().join("a.png")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_call_naming_both_a_name_and_an_id_ends_the_file() {
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let id = || Some("u-1".to_owned());
+        let name = || Some("a.png".to_owned());
+        assert_eq!(
+            decode_part(name(), id(), &b64(b"x")).unwrap_err(),
+            (UploadRefusal::BadName, id())
+        );
+        assert_eq!(
+            decode_part(None, id(), "not base64!").unwrap_err(),
+            (UploadRefusal::BadData, id())
+        );
+        assert_eq!(
+            decode_part(None, None, &b64(b"x")).unwrap_err(),
+            (UploadRefusal::BadName, None)
+        );
+        assert_eq!(
+            decode_part(name(), None, "not base64!").unwrap_err(),
+            (UploadRefusal::BadData, None)
+        );
+        assert!(matches!(
+            decode_part(name(), None, &b64(b"x")),
+            Ok((PartOf::New(n), data)) if n == "a.png" && data == b"x"
+        ));
+        // What the command does with the id: the file ends, its part gone.
+        let dir = tempfile::tempdir().unwrap();
+        let mut uploads = PeerUploads::default();
+        let (now, clock) = (Instant::now(), SystemTime::now());
+        let open = id_of(uploads.receive(dir.path(), first("a.png", b"ab", false), now, clock));
+        let (_, ends) = decode_part(name(), Some(open.clone()), &b64(b"c")).unwrap_err();
+        uploads.end(&ends.unwrap());
+        assert!(!uploads.is_open(&open));
+        assert_eq!(names(dir.path()), Vec::<String>::new());
     }
 
     #[test]

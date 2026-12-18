@@ -395,12 +395,11 @@ async fn upload_route(
     };
     let created = tauri::async_runtime::spawn_blocking(move || {
         let dir = upload::upload_dir();
-        let now = std::time::SystemTime::now();
-        upload::prune(&dir, now);
-        upload::create(&dir, &name, now)
+        upload::prune(&dir, std::time::SystemTime::now());
+        upload::create_part(&dir)
     })
     .await;
-    let (file, path) = match created {
+    let (file, part) = match created {
         Ok(Ok(created)) => created,
         Ok(Err(e)) => {
             log_line(&format!("[remote] client file not saved: {e}"));
@@ -408,22 +407,39 @@ async fn upload_route(
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    // Never half a file: a chat would read it as the whole.
-    let partial = upload::Partial::new(path);
+    // Never half a file under a name a chat reads as the whole: written as a
+    // hidden `.part`, removed unless whole (`Partial`, even if the handler is
+    // dropped), and named once whole (`publish`). A quit in the middle leaves
+    // only the `.part`, for `prune`.
+    let partial = upload::Partial::new(part);
     let mut file = tokio::fs::File::from_std(file);
     let written = upload::write_body(&mut file, body.into_data_stream(), upload::MAX_UPLOAD).await;
     drop(file);
     let (status, why) = match written {
         Ok(_) => {
-            let path = partial.keep();
-            log_line(&format!("[remote] client file saved: {}", path.display()));
-            return Json(serde_json::json!({ "path": path.to_string_lossy() })).into_response();
+            let published = tauri::async_runtime::spawn_blocking(move || {
+                let dir = upload::upload_dir();
+                let now = std::time::SystemTime::now();
+                let path = upload::publish(partial.path(), &dir, &name, now);
+                // Its `.part` name removed: the file stays under `path`.
+                drop(partial);
+                path
+            })
+            .await;
+            match published {
+                Ok(Ok(path)) => {
+                    log_line(&format!("[remote] client file saved: {}", path.display()));
+                    return Json(serde_json::json!({ "path": path.to_string_lossy() }))
+                        .into_response();
+                }
+                Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
         }
         Err(upload::WriteError::TooBig) => (StatusCode::PAYLOAD_TOO_LARGE, "too big".to_string()),
         Err(upload::WriteError::Body) => (StatusCode::BAD_REQUEST, "body cut".to_string()),
         Err(upload::WriteError::Disk(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    drop(partial);
     log_line(&format!("[remote] client file not saved: {why}"));
     status.into_response()
 }
