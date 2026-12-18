@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Play } from "lucide-react";
 import { fetchImageUrl } from "@/lib/imageUrlCache";
 import { isVideoPath } from "@/lib/imagePaths";
+import { usePaneMedia, type PaneMedia } from "@/lib/peerMedia";
 import { fetchVideoPoster, formatDuration } from "@/lib/videoPoster";
 
 /** Viewport box (CSS px) of the hovered path the preview hangs from. */
@@ -28,15 +29,17 @@ interface PreviewState {
   duration?: number;
 }
 
-/** What hovering `path` shows; null when it doesn't load (or won't play). */
+/** What hovering `path` shows; null when it doesn't load (or won't play).
+ *  `media`: where the chat names it, here or on the other machine. */
 async function loadPreview(
   path: string,
+  { platform, remoteId }: PaneMedia,
 ): Promise<Pick<PreviewState, "url" | "video" | "duration"> | null> {
-  if (!isVideoPath(path)) {
-    const url = await fetchImageUrl(path);
+  if (!isVideoPath(path, platform)) {
+    const url = await fetchImageUrl(path, undefined, remoteId);
     return url ? { url } : null;
   }
-  const poster = await fetchVideoPoster(path);
+  const poster = await fetchVideoPoster(path, remoteId);
   if (!poster?.url) return null;
   return { url: poster.url, video: true, duration: poster.duration };
 }
@@ -65,6 +68,13 @@ const CARD_CHROME_PX = 10;
 export function useImageHoverPreview() {
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const elRef = useRef<HTMLDivElement>(null);
+  // The chat's pane the paths belong to (this machine's, off a chat): the
+  // api below is stable, it reads the latest.
+  const media = usePaneMedia();
+  const mediaRef = useRef(media);
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
 
   // Timers, the path the pointer currently asks for (null = none) and the one
   // shown. Mutable, read only from the api's callbacks.
@@ -116,7 +126,7 @@ export function useImageHoverPreview() {
         setPreview(null);
         cur.showTimer = window.setTimeout(() => {
           cur.showTimer = null;
-          void loadPreview(path).then((got) => {
+          void loadPreview(path, mediaRef.current).then((got) => {
             if (cur.wanted !== path || !got) return;
             cur.shown = path;
             setPreview({ path, anchor, ...got });

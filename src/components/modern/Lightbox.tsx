@@ -11,6 +11,13 @@ import type { LightboxContent } from "@/components/modern/ImageThumb";
 import type { ImageRef } from "@/lib/imageGallery";
 import { fetchImageUrl } from "@/lib/imageUrlCache";
 import { isVideoPath } from "@/lib/imagePaths";
+import {
+  fetchPeerFile,
+  fetchPeerUrl,
+  PEER_VIDEO_MAX,
+  usePaneMedia,
+} from "@/lib/peerMedia";
+import type { PathPlatform } from "@/lib/paths";
 import { fetchVideoPoster } from "@/lib/videoPoster";
 import { mediaUrl } from "@/lib/bridge";
 import { IDENTITY_VIEW, zoomAt, type ZoomView } from "@/lib/zoomPan";
@@ -61,7 +68,12 @@ interface Media {
   poster?: string;
 }
 
-function initialMedia(content: LightboxContent): Media | null {
+/** `remoteId`: the video's file is on the other machine, read once the
+ *  lightbox is up (the effect in `Lightbox`): no URL yet. */
+function initialMedia(
+  content: LightboxContent,
+  remoteId: string | null,
+): Media | null {
   if (content.kind === "image") {
     return {
       kind: "image",
@@ -73,7 +85,7 @@ function initialMedia(content: LightboxContent): Media | null {
   if (content.kind === "video") {
     return {
       kind: "video",
-      url: mediaUrl(content.path),
+      url: remoteId ? "" : mediaUrl(content.path),
       path: content.path,
       caption: content.caption,
       poster: content.poster,
@@ -82,13 +94,61 @@ function initialMedia(content: LightboxContent): Media | null {
   return null;
 }
 
+/** Why the other machine's video at `path` does not play: it did not come
+ *  (the link cut, no such file), it is past `PEER_VIDEO_MAX`, or it came and
+ *  this view cannot decode it. */
+interface VideoFailure {
+  path: string;
+  kind: "unreadable" | "tooBig" | "undecodable";
+}
+
+/**
+ * The line under a video of the other machine: « Chargement… » while it is
+ * read (`waiting`: its path, as long as it has no bytes), or what went wrong
+ * with `playing`, the video shown.
+ */
+function videoNote(
+  waiting: string | undefined,
+  playing: string | undefined,
+  failure: VideoFailure | null,
+): string | null {
+  const path = waiting ?? playing;
+  if (!path) return null;
+  if (!failure || failure.path !== path) return waiting ? "Chargement…" : null;
+  switch (failure.kind) {
+    case "unreadable":
+      return "Vidéo illisible depuis l'autre machine.";
+    case "tooBig":
+      return "Vidéo trop lourde pour passer d'une machine à l'autre (plus de 100 Mo).";
+    case "undecodable":
+      return "Cette vidéo ne se lit pas ici.";
+  }
+}
+
 /**
  * The gallery entry `ref` as the lightbox shows it; null when it no longer
  * loads, or is a video this view can't decode (it opens from its thumbnail).
  */
-async function loadMedia(ref: ImageRef): Promise<Media | null> {
+async function loadMedia(
+  ref: ImageRef,
+  platform: PathPlatform,
+  remoteId: string | null,
+): Promise<Media | null> {
   if (ref.url) return { kind: "image", url: ref.url, path: ref.path };
-  if (isVideoPath(ref.path)) {
+  if (isVideoPath(ref.path, platform)) {
+    if (remoteId) {
+      // The other machine's video plays from the bytes read through the
+      // link; a long one has no still, it plays all the same.
+      const url = await fetchPeerUrl(remoteId, ref.path, PEER_VIDEO_MAX);
+      if (!url) return null;
+      const still = await fetchVideoPoster(ref.path, remoteId);
+      return {
+        kind: "video",
+        url,
+        path: ref.path,
+        poster: still?.url ?? undefined,
+      };
+    }
     const poster = await fetchVideoPoster(ref.path);
     if (!poster?.url) return null;
     return {
@@ -98,7 +158,7 @@ async function loadMedia(ref: ImageRef): Promise<Media | null> {
       poster: poster.url,
     };
   }
-  const url = await fetchImageUrl(ref.path, ref.mediaType);
+  const url = await fetchImageUrl(ref.path, ref.mediaType, remoteId);
   return url ? { kind: "image", url, path: ref.path } : null;
 }
 
@@ -118,8 +178,15 @@ async function loadMedia(ref: ImageRef): Promise<Media | null> {
 export function Lightbox({ content, gallery, onClose }: LightboxProps) {
   // The artifact page steps aside while this layer is open.
   useOverlay();
+  const { platform, remoteId } = usePaneMedia();
   // `caption` is the clicked mention's; a step clears it for the gallery's.
-  const [image, setImage] = useState<Media | null>(() => initialMedia(content));
+  const [image, setImage] = useState<Media | null>(() =>
+    initialMedia(content, remoteId),
+  );
+  // Why the other machine's video at `path` does not play.
+  const [failure, setFailure] = useState<VideoFailure | null>(null);
+  // Image URLs already read again once (see `reloadImage`).
+  const reloaded = useRef(new Set<string>());
   const videoRef = useRef<HTMLVideoElement>(null);
   const isVideo = image?.kind === "video";
   const [view, setView] = useState<ZoomView>(IDENTITY_VIEW);
@@ -161,21 +228,65 @@ export function Lightbox({ content, gallery, onClose }: LightboxProps) {
       const token = ++navToken.current;
       const tryAt = (i: number) => {
         if (i < 0 || i >= gallery.length) return;
-        void loadMedia(gallery[i]).then((media) => {
+        void loadMedia(gallery[i], platform, remoteId).then((media) => {
           if (token !== navToken.current) return;
           if (!media) {
             tryAt(i + dir);
             return;
           }
           setImage(media);
+          // A failure seen earlier on this item (link down) is no longer true.
+          setFailure(null);
           setView(IDENTITY_VIEW);
           setPathExpanded(false);
         });
       };
       tryAt(index + dir);
     },
-    [gallery, index],
+    [gallery, index, platform, remoteId],
   );
+
+  // A video of the other machine opens without its bytes: read here, then
+  // played from memory. A lightbox closed meanwhile takes nothing.
+  const waitingPath =
+    remoteId && image?.kind === "video" && !image.url ? image.path : undefined;
+  useEffect(() => {
+    if (!remoteId || !waitingPath) return;
+    let mounted = true;
+    void fetchPeerFile(remoteId, waitingPath, PEER_VIDEO_MAX).then((read) => {
+      if (!mounted) return;
+      if (!read || "tooBig" in read) {
+        setFailure({
+          path: waitingPath,
+          kind: read ? "tooBig" : "unreadable",
+        });
+        return;
+      }
+      const { url } = read;
+      setImage((cur) =>
+        cur?.kind === "video" && cur.path === waitingPath
+          ? { ...cur, url }
+          : cur,
+      );
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [remoteId, waitingPath]);
+
+  // An image of the other machine whose URL the cache revoked meanwhile (past
+  // its caps, a few big videos later) draws nothing: read it again, once.
+  const reloadImage = (shown: Media) => {
+    const { path, url } = shown;
+    if (!remoteId || !path || reloaded.current.has(url)) return;
+    reloaded.current.add(url);
+    void fetchImageUrl(path, undefined, remoteId).then((fresh) => {
+      if (!fresh || fresh === url) return;
+      setImage((cur) =>
+        cur?.kind === "image" && cur.url === url ? { ...cur, url: fresh } : cur,
+      );
+    });
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -291,6 +402,11 @@ export function Lightbox({ content, gallery, onClose }: LightboxProps) {
     setView((v) => (v.scale > 1 ? IDENTITY_VIEW : zoomAt(v, 2.5, px, py)));
   };
 
+  const note = videoNote(
+    waitingPath,
+    image?.kind === "video" ? image.path : undefined,
+    failure,
+  );
   const zoomed = view.scale > 1;
   const contentCursor = dragging ? "grabbing" : zoomed ? "grab" : "zoom-in";
 
@@ -353,12 +469,17 @@ export function Lightbox({ content, gallery, onClose }: LightboxProps) {
           <video
             key={image.url}
             ref={videoRef}
-            src={image.url}
+            src={image.url || undefined}
             poster={image.poster}
             controls
             autoPlay
             playsInline
             onClick={(e) => e.stopPropagation()}
+            onError={() => {
+              // Read through the link, but a codec this view lacks (HEVC).
+              if (remoteId && image.url && image.path)
+                setFailure({ path: image.path, kind: "undecodable" });
+            }}
           />
         ) : image ? (
           <img
@@ -370,6 +491,7 @@ export function Lightbox({ content, gallery, onClose }: LightboxProps) {
               if (!suppressClick.current) e.stopPropagation();
             }}
             onDoubleClick={onDoubleClick}
+            onError={() => reloadImage(image)}
             style={{ cursor: contentCursor }}
           />
         ) : content.kind === "svg" ? (
@@ -384,6 +506,11 @@ export function Lightbox({ content, gallery, onClose }: LightboxProps) {
           />
         ) : null}
       </div>
+      {note && (
+        <div className="lb-note" onClick={(e) => e.stopPropagation()}>
+          {note}
+        </div>
+      )}
       {hasPrev && (
         <button
           type="button"

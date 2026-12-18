@@ -1,5 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
 import { fetchImageUrl } from "@/lib/imageUrlCache";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /**
  * An image file's bytes as a URL, fetched once `ref`'s element nears the
@@ -10,6 +11,7 @@ export function usePathImage(
   ref: RefObject<Element | null>,
   path: string | null,
 ): { url: string | null; failed: boolean } {
+  const { remoteId } = usePaneMedia();
   const [loaded, setLoaded] = useState<{
     path: string;
     url: string | null;
@@ -23,7 +25,7 @@ export function usePathImage(
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
         io.disconnect();
-        void fetchImageUrl(path).then((url) => {
+        void fetchImageUrl(path, undefined, remoteId).then((url) => {
           if (active) setLoaded({ path, url });
         });
       },
@@ -34,7 +36,7 @@ export function usePathImage(
       active = false;
       io.disconnect();
     };
-  }, [ref, path]);
+  }, [ref, path, remoteId]);
 
   // A card reused for another path shows nothing of the previous one.
   const mine = loaded && loaded.path === path ? loaded : null;

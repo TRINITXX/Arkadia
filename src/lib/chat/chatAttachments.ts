@@ -60,8 +60,11 @@ const MAX_PASTED_PATHS = 50;
 let nextId = 0;
 
 /** The name a card shows: the path's last part (a folder's, too). */
-export function fileName(path: string): string {
-  return basename(path);
+export function fileName(
+  path: string,
+  platform: PathPlatform = currentPathPlatform,
+): string {
+  return basename(path, platform);
 }
 
 /** `paths` deduped (case and slash style ignored), first spelling kept. */
@@ -170,7 +173,7 @@ export function messageCards(
       outsideCode(line, (part) =>
         part.replace(patternsFor(platform).quoted, (_, path: string) => {
           paths.push(path);
-          return `\`${fileName(path)}\``;
+          return `\`${fileName(path, platform)}\``;
         }),
       ),
     );

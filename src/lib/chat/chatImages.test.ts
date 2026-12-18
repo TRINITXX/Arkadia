@@ -250,3 +250,58 @@ describe("the images on a tool's line, on macOS", () => {
     ).toBe("/tmp/shot.png");
   });
 });
+
+describe("the images of a chat of the other machine", () => {
+  // One list read twice: the cache keeps each platform's answer apart.
+  const text = (id: string, body: string): ChatItem => ({
+    kind: "text",
+    id,
+    text: body,
+    streaming: false,
+  });
+
+  it("recognises a Windows path in a pane of pc1 seen from the Mac", () => {
+    const item = text("t1", "Voir C:\\proj\\shots\\a.png et /Users/me/b.png");
+    const gallery = chatGallery([item], "C:\\proj", "windows");
+    expect(gallery.byItem.get("t1")?.map((r) => r.path)).toEqual([
+      "C:\\proj\\shots\\a.png",
+    ]);
+  });
+
+  it("recognises a Mac path in a pane of the Mac seen from pc1", () => {
+    const item = text("t2", "Voir /Users/me/p/a.png et C:\\proj\\b.png");
+    const gallery = chatGallery([item], "/Users/me/p", "mac");
+    expect(gallery.byItem.get("t2")?.map((r) => r.path)).toEqual([
+      "/Users/me/p/a.png",
+    ]);
+  });
+
+  it("keeps the answer of each platform for the same message", () => {
+    const item = text("t3", "C:\\p\\a.png and /Users/me/b.png");
+    const win = chatGallery([item], null, "windows").all.map((r) => r.path);
+    const mac = chatGallery([item], null, "mac").all.map((r) => r.path);
+    expect(win).toEqual(["C:\\p\\a.png"]);
+    expect(mac).toEqual(["/Users/me/b.png"]);
+  });
+
+  it("reads a user message's cards and named images with the pane's platform", () => {
+    const item: ChatItem = {
+      kind: "user",
+      id: "u",
+      text: "Look at /Users/me/p/a.png",
+      images: 0,
+    };
+    expect(userMessageView(item, null, "mac").named).toEqual([
+      "/Users/me/p/a.png",
+    ]);
+    expect(userMessageView(item, null, "windows").named).toEqual([]);
+  });
+
+  it("draws the images of the pane's platform as minis", () => {
+    const win = drawnImageKeys("see C:\\p\\a.png", null, "windows");
+    const mac = drawnImageKeys("see /Users/me/a.png", null, "mac");
+    expect([...win]).toEqual(["c:\\p\\a.png"]);
+    expect([...mac]).toEqual(["\\users\\me\\a.png"]);
+    expect(drawnImageKeys("see /Users/me/a.png", null, "windows").size).toBe(0);
+  });
+});

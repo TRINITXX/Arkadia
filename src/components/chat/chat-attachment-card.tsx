@@ -6,6 +6,7 @@ import { fileName } from "@/lib/chat/chatAttachments";
 import { VideoThumb } from "@/components/modern/VideoThumb";
 import { usePathImage } from "@/lib/chat/usePathImage";
 import { isImagePath, isVideoPath } from "@/lib/imagePaths";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /** What a card shows: an image pasted (in memory) or a file by its path. */
 export type AttachmentSource =
@@ -43,8 +44,13 @@ export function ChatAttachmentCard(props: {
   onToast?: ToastFn;
 }) {
   const { source, onOpen } = props;
+  const { platform } = usePaneMedia();
   // A video named in a sentence: its still, as the reading view shows it.
-  if (source.kind === "path" && source.quiet && isVideoPath(source.path))
+  if (
+    source.kind === "path" &&
+    source.quiet &&
+    isVideoPath(source.path, platform)
+  )
     return <VideoThumb path={source.path} onOpen={onOpen} />;
   return <AttachmentCard {...props} />;
 }
@@ -61,12 +67,15 @@ function AttachmentCard({
   onToast?: ToastFn;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const media = usePaneMedia();
+  const { platform } = media;
   const path = source.kind === "path" ? source.path : null;
-  const video = !!path && isVideoPath(path);
-  const image = !path || isImagePath(path);
+  const video = !!path && isVideoPath(path, platform);
+  const image = !path || isImagePath(path, platform);
   const read = usePathImage(ref, path && image ? path : null);
   const url = source.kind === "pasted" ? source.url : read.url;
-  const name = source.kind === "pasted" ? source.name : fileName(source.path);
+  const name =
+    source.kind === "pasted" ? source.name : fileName(source.path, platform);
   const thumb = image && !read.failed;
   // No extension: a folder, most likely.
   const Icon = video ? Film : /\.[^.\\/]+$/.test(name) ? File : Folder;
@@ -74,9 +83,14 @@ function AttachmentCard({
   const open = () => {
     if (thumb && url) {
       const walk = source.kind === "path" || source.inGallery;
-      onOpen({ kind: "image", url, path: walk ? (path ?? name) : undefined });
-    } else if (video && path) onOpen({ kind: "video", path });
-    else if (path) openPath(path, onToast);
+      onOpen({
+        kind: "image",
+        url,
+        path: walk ? (path ?? name) : undefined,
+        media,
+      });
+    } else if (video && path) onOpen({ kind: "video", path, media });
+    else if (path) openPath(path, onToast, media);
   };
   if (source.kind === "path" && source.quiet && read.failed) return null;
   return (

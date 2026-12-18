@@ -99,6 +99,10 @@
     "count": 1,
     "mac": "Login shell PATH: macOS only need (Finder starts apps without Homebrew in PATH)."
   },
+  "src-tauri/src/media.rs": {
+    "count": 1,
+    "mac": "Peer media read and path check: the Windows walk checks junctions, shares, devices and DOS names; macOS follows and checks symlinks in local_file_on."
+  },
   "src-tauri/src/mic_wake.rs": {
     "count": 9,
     "mac": "Bluetooth mic kept awake: not needed on the Mac (its mic was measured fast, 15/12/2026)."

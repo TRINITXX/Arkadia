@@ -468,6 +468,7 @@ export function ChatQuestionSheet({
                     url: img.url,
                     name: `Image collée ${img.n ?? ""}`.trim(),
                   }))}
+                  local
                   onOpen={onOpen}
                   onRemove={(id) => {
                     const gone = a.images?.find((img) => img.id === id);

@@ -1,5 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
 import { backendInvoke } from "@/lib/bridge";
+import { peerPathExists } from "@/lib/peerMedia";
 
 /** Paths probed, by path: a file found stays found. */
 const probes = new Map<string, Promise<boolean>>();
@@ -33,14 +34,19 @@ export function pathExists(path: string, fresh = false): Promise<boolean> {
 /**
  * Whether `path` exists, asked once `ref`'s element nears the view (as
  * `usePathImage`): null until known. A null `path` asks nothing.
+ * `remoteId`: the pane of the other machine whose chat names `path`, asked
+ * there through the peer link (`@/lib/peerMedia`).
  */
 export function usePathExists(
   ref: RefObject<Element | null>,
   path: string | null,
+  remoteId: string | null = null,
 ): boolean | null {
-  const [known, setKnown] = useState<{ path: string; found: boolean } | null>(
-    null,
-  );
+  const [known, setKnown] = useState<{
+    path: string;
+    remoteId: string | null;
+    found: boolean;
+  } | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el || !path) return;
@@ -49,8 +55,11 @@ export function usePathExists(
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
         io.disconnect();
-        void pathExists(path).then((found) => {
-          if (active) setKnown({ path, found });
+        const asked = remoteId
+          ? peerPathExists(remoteId, path)
+          : pathExists(path);
+        void asked.then((found) => {
+          if (active) setKnown({ path, remoteId, found });
         });
       },
       { rootMargin: "300px" },
@@ -60,6 +69,8 @@ export function usePathExists(
       active = false;
       io.disconnect();
     };
-  }, [ref, path]);
-  return known && known.path === path ? known.found : null;
+  }, [ref, path, remoteId]);
+  return known && known.path === path && known.remoteId === remoteId
+    ? known.found
+    : null;
 }

@@ -7,12 +7,14 @@ import {
   type VideoPoster,
 } from "@/lib/videoPoster";
 import type { LightboxContent } from "@/components/modern/ImageThumb";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /**
  * The poster of `path`, fetched only when the returned ref nears the viewport.
  * `undefined` while that is pending, `null` when there is no such file.
  */
 function useLazyPoster<T extends Element>(path: string) {
+  const { remoteId } = usePaneMedia();
   const ref = useRef<T>(null);
   const [poster, setPoster] = useState<VideoPoster | null | undefined>();
 
@@ -24,7 +26,7 @@ function useLazyPoster<T extends Element>(path: string) {
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
         io.disconnect();
-        void fetchVideoPoster(path).then((p) => {
+        void fetchVideoPoster(path, remoteId).then((p) => {
           if (active) setPoster(p);
         });
       },
@@ -35,7 +37,7 @@ function useLazyPoster<T extends Element>(path: string) {
       active = false;
       io.disconnect();
     };
-  }, [path]);
+  }, [path, remoteId]);
 
   return { ref, poster };
 }
@@ -58,16 +60,28 @@ function VideoFace({
   caption?: string;
   onOpen: (content: LightboxContent) => void;
 }) {
+  const { remoteId } = usePaneMedia();
   const name = path.split(/[\\/]/).pop() ?? path;
   const playable = poster.url !== null;
   return (
     <span
       className="modern-video"
-      title={playable ? path : `${path}\nOuvrir avec le lecteur vidéo du PC`}
+      title={
+        playable || remoteId
+          ? path
+          : `${path}\nOuvrir avec le lecteur vidéo du PC`
+      }
       onClick={(e) => {
         e.stopPropagation();
-        if (poster.url) {
-          onOpen({ kind: "video", path, poster: poster.url, caption });
+        if (poster.url || remoteId) {
+          // The other machine's file has no player here: the lightbox reads
+          // it through the link, even without a still (a long one).
+          onOpen({
+            kind: "video",
+            path,
+            poster: poster.url ?? undefined,
+            caption,
+          });
         } else {
           // The phone has no player of the PC to hand it to.
           void backendInvoke("open_path", { path }).catch(() => {});

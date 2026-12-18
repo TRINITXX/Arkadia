@@ -62,6 +62,7 @@ import { visualVersions } from "@/lib/chat/visualVersions";
 import { copiedCodeMessage } from "@/lib/codeCopy";
 import type { ImageRef } from "@/lib/imageGallery";
 import { imagePathKey } from "@/lib/imagePaths";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 const NO_IMAGES: ImageRef[] = [];
 const NO_VISUALS: Record<string, VisualEntry> = {};
@@ -191,7 +192,11 @@ export const ChatTimeline = memo(function ChatTimeline({
     if (!whole) startTransition(() => setWhole(true));
   }, [whole]);
   const drawn = whole ? units : units.slice(-TAIL_ROWS);
-  const gallery = useMemo(() => chatGallery(items, cwd), [items, cwd]);
+  const { platform } = usePaneMedia();
+  const gallery = useMemo(
+    () => chatGallery(items, cwd, platform),
+    [items, cwd, platform],
+  );
   // What answered each reply's questions: the user's next message.
   const sent = useMemo(() => sentAfter(items), [items]);
   const versions = useMemo(() => visualVersions(items), [items]);
@@ -201,11 +206,11 @@ export const ChatTimeline = memo(function ChatTimeline({
   const lineImages = useMemo(() => {
     const byReply = new Map<string, string[]>();
     for (const [id, units] of places.tools) {
-      const paths = workImagePaths(units, cwd);
+      const paths = workImagePaths(units, cwd, platform);
       if (paths.length > 0) byReply.set(id, paths);
     }
     return byReply;
-  }, [places, cwd]);
+  }, [places, cwd, platform]);
   // A whole reply's: in its strip, its foot of icons showing on hover only.
   const replyRefs = (id: string): ImageRef[] => {
     const refs = gallery.byItem.get(id) ?? NO_IMAGES;
@@ -229,7 +234,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     if (!thoughts && !tools) return null;
     let shots = stepText === undefined ? undefined : lineImages.get(id);
     if (shots && stepText) {
-      const drawn = drawnImageKeys(stepText, cwd);
+      const drawn = drawnImageKeys(stepText, cwd, platform);
       shots = shots.filter((p) => !drawn.has(imagePathKey(p)));
     }
     return (
@@ -540,7 +545,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           <div key={unit.id} className="chat-unit chat-peek-alone">
             <ChatWorkIcon units={unit.units} render={renderUnit} />
             <ChatThumbStrip
-              paths={workImagePaths(unit.units, cwd)}
+              paths={workImagePaths(unit.units, cwd, platform)}
               imagesOnly
             />
           </div>

@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf, Prefix};
 
+use base64::Engine as _;
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{Runtime, UriSchemeContext, UriSchemeResponder, Url};
 
@@ -151,7 +152,7 @@ pub(crate) fn local_file_on(
     path: &str,
     os: Os,
     home: Option<&Path>,
-    link: &dyn Fn(&str) -> Option<String>,
+    link: &dyn Fn(&str) -> Link,
 ) -> Option<PathBuf> {
     match os {
         Os::Windows => {
@@ -190,8 +191,10 @@ pub(crate) fn local_file_on(
                 if mac_remote(&done) {
                     return None;
                 }
-                let Some(target) = link(&format!("/{}", done.join("/"))) else {
-                    continue;
+                let target = match link(&format!("/{}", done.join("/"))) {
+                    Link::To(target) => target,
+                    Link::No => continue,
+                    Link::Unreadable => return None,
                 };
                 hops += 1;
                 if hops > MAX_LINKS || target.contains('\0') {
@@ -228,14 +231,361 @@ fn mac_remote(parts: &[String]) -> bool {
         .is_some_and(|root| MAC_REMOTE_ROOTS.contains(&root.to_lowercase().as_str()))
 }
 
-/// The target of the symbolic link at `path`, `None` for anything else. Reads
-/// the link itself, never what it points to.
-fn read_symlink(path: &str) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
+/// What the last part of a path is, for the walks that follow links
+/// ([`local_file_on`], [`windows_resolved`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// A symbolic link (a junction on Windows), and its target.
+    To(String),
+    /// Not a link, or nothing there.
+    No,
+    /// A link whose target cannot be read as text, or a part the system
+    /// would not describe: the walk stops there. Read as « not a link », it
+    /// let the walk go on through a link it never checked.
+    Unreadable,
+}
+
+/// What `path` is ([`Link`]). Reads the link itself, never what it points to.
+fn read_symlink(path: &str) -> Link {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Link::No,
+        Err(_) => return Link::Unreadable,
+    };
     if !meta.file_type().is_symlink() {
+        return Link::No;
+    }
+    match fs::read_link(path) {
+        Ok(target) => target
+            .to_str()
+            .map_or(Link::Unreadable, |t| Link::To(t.to_owned())),
+        Err(_) => Link::Unreadable,
+    }
+}
+
+// ─── The other machine's view (`peer_media_read`, lot 3a) ──────────────────
+
+/// Bytes one peer read carries at most (`peer_media_read`): the page asks
+/// for the next part itself. Every part crosses the link the keystrokes
+/// take, one at a time: a part this size holds them back a moment at most.
+pub(crate) const PEER_CHUNK: u64 = 1 << 20;
+/// Largest image the other machine reads: `read_image_bytes`' own cap.
+pub(crate) const PEER_IMAGE_MAX: u64 = 25 << 20;
+/// Largest video the other machine reads. It plays from memory there (no
+/// range requests over the link): past this, a recording would cost the
+/// view hundreds of megabytes and the link minutes. Mirrored by
+/// `PEER_VIDEO_MAX` in `src/lib/peerMedia.ts`.
+pub(crate) const PEER_VIDEO_MAX: u64 = 100 << 20;
+/// Longest path the other machine may name, in bytes.
+pub(crate) const PEER_PATH_MAX: usize = 4096;
+
+/// The MIME type of an image path the other machine may read, `None` for
+/// anything else. Mirrors `IMAGE_EXT_RE` in `src/lib/imagePaths.ts`: never
+/// an SVG, which is a document.
+pub(crate) fn image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => return None,
+    })
+}
+
+/// One part of a file read for the other machine's view.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(crate) struct PeerChunk {
+    /// The file's size.
+    pub total: u64,
+    /// Where this part starts.
+    pub offset: u64,
+    pub mime: &'static str,
+    /// The part's bytes, in base64 (the link carries JSON).
+    pub data: String,
+}
+
+/// Why a peer read was refused: logged and answered as is, never with the
+/// path nor a byte of the file.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum PeerRefusal {
+    /// Not an absolute local path, or a link that leaves the disk.
+    NotLocal,
+    /// Not an image or a video by its extension.
+    NotMedia,
+    /// No such file, or not a regular file.
+    NotFound,
+    /// Past `PEER_IMAGE_MAX` or `PEER_VIDEO_MAX`.
+    TooLarge,
+    /// A part past the end.
+    BadOffset,
+}
+
+impl PeerRefusal {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            PeerRefusal::NotLocal => "not a local path",
+            PeerRefusal::NotMedia => "not an image or a video",
+            PeerRefusal::NotFound => "no such file",
+            PeerRefusal::TooLarge => "file too large",
+            PeerRefusal::BadOffset => "offset past the end",
+        }
+    }
+}
+
+/// The file at `path` the other machine may read, link free, or `None`
+/// (see [`peer_file_on`]).
+pub(crate) fn peer_file(path: &str) -> Option<PathBuf> {
+    peer_file_on(path, Os::HOST, dirs::home_dir().as_deref(), &read_symlink)
+}
+
+/// The file at `path` the other machine may read on `os`, or `None`: a
+/// [`local_file_on`] path whose every link was followed and checked, so the
+/// path returned names the file itself, through no link at all. macOS:
+/// `local_file_on` already does it. Windows: see [`windows_resolved`].
+pub(crate) fn peer_file_on(
+    path: &str,
+    os: Os,
+    home: Option<&Path>,
+    link: &dyn Fn(&str) -> Link,
+) -> Option<PathBuf> {
+    if path.len() > PEER_PATH_MAX || path.contains('\0') {
         return None;
     }
-    fs::read_link(path).ok()?.to_str().map(str::to_owned)
+    let file = local_file_on(path, os, home, link)?;
+    match os {
+        Os::Mac => Some(file),
+        Os::Windows => windows_resolved(&file, link),
+    }
+}
+
+/// The drive root (`C:\`) of a Windows path prefix, plain or verbatim
+/// (`\\?\C:\`, as a junction's target reads); `None` for any other (a share,
+/// a device, `\\?\UNC\…`).
+fn drive_root(prefix: Prefix<'_>) -> Option<String> {
+    match prefix {
+        Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(format!("{}:\\", d as char)),
+        _ => None,
+    }
+}
+
+/// The parts of a path past its prefix and root, as text, last first (a
+/// stack to walk). `as_written`: its `..` taken off here, as Win32 does to
+/// a path it is given (`GetFullPathName`) before it reads any link of it;
+/// otherwise kept, for the walk to take off what precedes them (a relative
+/// link target).
+fn parts_to_walk<'a>(
+    parts: impl Iterator<Item = Component<'a>>,
+    as_written: bool,
+) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for part in parts {
+        match part {
+            Component::Normal(name) => out.push(name.to_str()?.to_owned()),
+            Component::ParentDir if as_written => {
+                out.pop();
+            }
+            Component::ParentDir => out.push("..".to_owned()),
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    out.reverse();
+    Some(out)
+}
+
+/// Whether the file name `name` is one of DOS's reserved device names
+/// (`NUL`, `COM1`, `CON.png`: before any dot, trailing spaces cut), which
+/// Win32 may open as the device rather than a file: refused, never probed.
+fn dos_device(name: &str) -> bool {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    let base = base.to_ascii_uppercase();
+    if matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let numbered = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"));
+    numbered.is_some_and(|n| {
+        matches!(
+            n,
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+    })
+}
+
+/// A drive-letter path (`local_file_on`'s Windows answer) with each link and
+/// junction followed (`link`: its target), every target checked as the path
+/// was: a link to a share (`\\server\share`), a device, a path rooted on no
+/// drive (`\x`) or a drive-relative one (`C:x`) ends the walk with `None`,
+/// as a link it cannot read ([`Link::Unreadable`]), a name with a colon past
+/// the drive (an alternate stream, `notes.txt:x.png`), with a `/` (a
+/// verbatim target, `\\?\C:\x/y`, keeps it in one part, Win32 splits it
+/// again), a DOS device name (`NUL`) or more than `MAX_LINKS` links. A part
+/// is looked at only once the parts before it are known local: no link is
+/// ever followed to another machine. The path's own `..` go first, as
+/// written ([`parts_to_walk`]): `junction\..` is the folder that holds the
+/// junction, as Windows reads it, never its target's parent.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_resolved(path: &Path, link: &dyn Fn(&str) -> Link) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return None;
+    };
+    let mut root = drive_root(prefix.kind())?;
+    if parts.next() != Some(Component::RootDir) {
+        return None;
+    }
+    let mut todo = parts_to_walk(parts, true)?;
+    let mut done: Vec<String> = Vec::new();
+    let mut hops = 0;
+    let joined = |root: &str, done: &[String]| format!("{root}{}", done.join("\\"));
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            done.pop();
+            continue;
+        }
+        if part.contains([':', '/']) || dos_device(&part) {
+            return None;
+        }
+        done.push(part);
+        let target = match link(&joined(&root, &done)) {
+            Link::To(target) => target,
+            Link::No => continue,
+            Link::Unreadable => return None,
+        };
+        hops += 1;
+        if hops > MAX_LINKS || target.contains('\0') {
+            return None;
+        }
+        done.pop();
+        let target = Path::new(&target);
+        let mut target_parts = target.components();
+        match target_parts.clone().next() {
+            Some(Component::Prefix(prefix)) => {
+                root = drive_root(prefix.kind())?;
+                target_parts.next();
+                if target_parts.next() != Some(Component::RootDir) {
+                    return None;
+                }
+                done.clear();
+            }
+            Some(Component::RootDir) => return None,
+            _ => {}
+        }
+        // Last first, as `todo`: the target's first part is walked next.
+        todo.extend(parts_to_walk(target_parts, false)?);
+    }
+    Some(PathBuf::from(joined(&root, &done)))
+}
+
+/// One part of the image or video at `path` for the other machine's view,
+/// from `offset`, at most `PEER_CHUNK` bytes (`peer_media_read`).
+pub(crate) fn read_peer_chunk(path: &str, offset: u64) -> Result<PeerChunk, PeerRefusal> {
+    let file = peer_file(path).ok_or(PeerRefusal::NotLocal)?;
+    peer_chunk_of(&file, offset)
+}
+
+/// [`read_peer_chunk`] once the path is known local and link free.
+fn peer_chunk_of(file: &Path, offset: u64) -> Result<PeerChunk, PeerRefusal> {
+    let (mime, max) = match (image_mime(file), video_mime(file)) {
+        (Some(mime), _) => (mime, PEER_IMAGE_MAX),
+        (None, Some(mime)) => (mime, PEER_VIDEO_MAX),
+        (None, None) => return Err(PeerRefusal::NotMedia),
+    };
+    let meta = fs::metadata(file).map_err(|_| PeerRefusal::NotFound)?;
+    if !meta.is_file() {
+        return Err(PeerRefusal::NotFound);
+    }
+    let total = meta.len();
+    if total > max {
+        return Err(PeerRefusal::TooLarge);
+    }
+    if offset > total {
+        return Err(PeerRefusal::BadOffset);
+    }
+    let len = (total - offset).min(PEER_CHUNK);
+    let mut body = Vec::with_capacity(len as usize);
+    let mut handle = File::open(file).map_err(|_| PeerRefusal::NotFound)?;
+    handle
+        .seek(SeekFrom::Start(offset))
+        .map_err(|_| PeerRefusal::NotFound)?;
+    handle
+        .take(len)
+        .read_to_end(&mut body)
+        .map_err(|_| PeerRefusal::NotFound)?;
+    Ok(PeerChunk {
+        total,
+        offset,
+        mime,
+        data: base64::engine::general_purpose::STANDARD.encode(body),
+    })
+}
+
+/// One part of an image or a video of this machine, for the other
+/// machine's view of one of its chats (`docs/portage-mac.md`, « Égalité
+/// pc1 / Mac », lot 3a). Only through the peer link: the hidden webview its
+/// calls run as (`client::PEER_LABEL`), after the link checked the call
+/// (`peer_link::check_media_read`: a pane of this machine, the listed
+/// fields). Read only, image and video extensions only, capped, the path
+/// local and link free (`peer_file`). A refusal is logged with its reason
+/// alone.
+#[tauri::command]
+pub async fn peer_media_read(
+    webview: tauri::Webview,
+    path: String,
+    offset: u64,
+) -> Result<PeerChunk, String> {
+    if webview.label() != crate::remote::client::PEER_LABEL {
+        return Err("only the other machine's link reads a file this way".into());
+    }
+    let read = tauri::async_runtime::spawn_blocking(move || read_peer_chunk(&path, offset))
+        .await
+        .map_err(|e| e.to_string())?;
+    read.map_err(|refusal| {
+        crate::popup::log_line(&format!("[peer] media read refused: {}", refusal.reason()));
+        refusal.reason().to_owned()
+    })
+}
+
+/// Whether `path` names a file or a folder of this machine, for the other
+/// machine's view (`peer_path_exists`): the path resolved as a read would be
+/// ([`peer_file`]: local, every link followed and checked), any extension,
+/// nothing read but the entry's kind. Not local: [`PeerRefusal::NotLocal`].
+pub(crate) fn peer_path_found(path: &str) -> Result<bool, PeerRefusal> {
+    let found = peer_file(path).ok_or(PeerRefusal::NotLocal)?;
+    Ok(fs::metadata(found).is_ok_and(|meta| meta.is_file() || meta.is_dir()))
+}
+
+/// Whether a path a chat of this machine shows names a file or a folder
+/// here, for the other machine's view of that chat: its file label is
+/// drawn only then (lot 3a). Only through the peer link, as
+/// [`peer_media_read`] (`client::PEER_LABEL`, after
+/// `peer_link::check_path_exists`), the path resolved as `peer_file` does
+/// but for any extension. Every refusal answers `false`, logged with its
+/// reason alone.
+#[tauri::command]
+pub async fn peer_path_exists(webview: tauri::Webview, path: String) -> bool {
+    if webview.label() != crate::remote::client::PEER_LABEL {
+        crate::popup::log_line("[peer] path check refused: not the peer link");
+        return false;
+    }
+    match tauri::async_runtime::spawn_blocking(move || peer_path_found(&path)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(refusal)) => {
+            crate::popup::log_line(&format!("[peer] path check refused: {}", refusal.reason()));
+            false
+        }
+        Err(_) => false,
+    }
 }
 
 /// The bytes of the video at `path` that `range` (an HTTP `Range` value) asks
@@ -430,7 +780,7 @@ mod tests {
 
     #[test]
     fn only_drive_letter_paths_count_as_local_on_windows() {
-        let local = |p: &str| local_file_on(p, Os::Windows, None, &|_| None);
+        let local = |p: &str| local_file_on(p, Os::Windows, None, &|_| Link::No);
         // The drive prefix is only parsed by a Windows build of `Path`.
         if cfg!(windows) {
             assert_eq!(
@@ -459,7 +809,7 @@ mod tests {
     #[test]
     fn rooted_paths_off_the_automounter_count_as_local_on_macos() {
         let home = Path::new("/Users/me");
-        let local = |p: &str| local_file_on(p, Os::Mac, Some(home), &|_| None);
+        let local = |p: &str| local_file_on(p, Os::Mac, Some(home), &|_| Link::No);
         assert_eq!(
             local("/Users/me/a.png"),
             Some(PathBuf::from("/Users/me/a.png"))
@@ -476,7 +826,7 @@ mod tests {
             local("/Volumes/Disque/clip.mp4"),
             Some(PathBuf::from("/Volumes/Disque/clip.mp4"))
         );
-        assert_eq!(local_file_on("~/a.png", Os::Mac, None, &|_| None), None);
+        assert_eq!(local_file_on("~/a.png", Os::Mac, None, &|_| Link::No), None);
         // Another machine (the automounter), a device, or not a rooted path.
         for path in [
             "/net/server/share/clip.mp4",
@@ -503,11 +853,13 @@ mod tests {
     #[test]
     fn links_are_followed_before_the_check_on_macos() {
         let links = |p: &str| match p {
-            "/Volumes/Macintosh HD" => Some("/".to_owned()),
-            "/tmp" => Some("private/tmp".to_owned()),
-            "/Users/me/loop" => Some("/Users/me/loop".to_owned()),
-            "/Users/me/up" => Some("../..".to_owned()),
-            _ => None,
+            "/Volumes/Macintosh HD" => Link::To("/".to_owned()),
+            "/tmp" => Link::To("private/tmp".to_owned()),
+            "/Users/me/loop" => Link::To("/Users/me/loop".to_owned()),
+            "/Users/me/up" => Link::To("../..".to_owned()),
+            // A target that is not text (`/net/host/\xff/x.png`).
+            "/Users/me/odd" => Link::Unreadable,
+            _ => Link::No,
         };
         let local = |p: &str| local_file_on(p, Os::Mac, None, &links);
         assert_eq!(
@@ -523,9 +875,276 @@ mod tests {
             "/Volumes/Macintosh HD/dev/fd/0",
             "/Users/me/up/home/me/clip.mp4",
             "/Users/me/loop/a.png",
+            // A link it cannot read is never taken for a plain folder.
+            "/Users/me/odd/x.png",
+            "/Users/me/odd",
         ] {
             assert_eq!(local(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn the_other_machine_reads_only_link_free_local_paths_on_windows() {
+        // The drive prefix is only parsed by a Windows build of `Path`.
+        if !cfg!(windows) {
+            return;
+        }
+        let links = |p: &str| match p {
+            "C:\\Users\\me\\share" => Link::To("\\\\server\\share".to_owned()),
+            "C:\\Users\\me\\unc" => Link::To("\\\\?\\UNC\\server\\share".to_owned()),
+            "C:\\Users\\me\\pipe" => Link::To("\\\\.\\pipe\\x".to_owned()),
+            "C:\\Users\\me\\rooted" => Link::To("\\elsewhere".to_owned()),
+            "C:\\Users\\me\\driverel" => Link::To("D:elsewhere".to_owned()),
+            "C:\\Users\\me\\junction" => Link::To("\\\\?\\D:\\real".to_owned()),
+            "C:\\Users\\me\\sibling" => Link::To("..\\other".to_owned()),
+            "C:\\Users\\me\\loop" => Link::To("C:\\Users\\me\\loop".to_owned()),
+            "D:\\real\\hop" => Link::To("\\\\server\\share".to_owned()),
+            // A target that is not text (`\\server\share\<lone surrogate>`).
+            "C:\\Users\\me\\odd" => Link::Unreadable,
+            // A junction's verbatim target keeps a `/` in one part, which
+            // Win32 splits again: `share` would never be checked.
+            "C:\\Users\\me\\slashed" => Link::To("\\\\?\\C:\\Users\\me\\share/a.png".to_owned()),
+            _ => Link::No,
+        };
+        let read = |p: &str| peer_file_on(p, Os::Windows, None, &links);
+        assert_eq!(
+            read("C:\\Users\\me\\a.png"),
+            Some(PathBuf::from("C:\\Users\\me\\a.png"))
+        );
+        assert_eq!(
+            read("C:/Users/me/x/../a.png"),
+            Some(PathBuf::from("C:\\Users\\me\\a.png"))
+        );
+        assert_eq!(
+            read("C:\\Users\\me\\junction\\a.png"),
+            Some(PathBuf::from("D:\\real\\a.png"))
+        );
+        assert_eq!(
+            read("C:\\Users\\me\\sibling\\a.png"),
+            Some(PathBuf::from("C:\\Users\\other\\a.png"))
+        );
+        // Win32 takes `..` off as written, before any junction: the folder
+        // that holds it, never the target's parent (`D:\`).
+        assert_eq!(
+            read("C:\\Users\\me\\junction\\..\\a.png"),
+            Some(PathBuf::from("C:\\Users\\me\\a.png"))
+        );
+        assert_eq!(
+            read("C:\\..\\Users\\.\\me\\a.png"),
+            Some(PathBuf::from("C:\\Users\\me\\a.png"))
+        );
+        // Names close to a device's, which are not one.
+        for name in ["console.png", "COM10.png", "nullish", "AUXILIARY"] {
+            let path = format!("C:\\Users\\me\\{name}");
+            assert_eq!(read(&path), Some(PathBuf::from(&path)), "{name}");
+        }
+        for path in [
+            "C:\\Users\\me\\share\\a.png",
+            "C:\\Users\\me\\unc\\a.png",
+            "C:\\Users\\me\\pipe\\a.png",
+            "C:\\Users\\me\\rooted\\a.png",
+            "C:\\Users\\me\\driverel\\a.png",
+            // A link reached through a link is checked too.
+            "C:\\Users\\me\\junction\\hop\\a.png",
+            "C:\\Users\\me\\loop\\a.png",
+            // An alternate stream of another file.
+            "C:\\Users\\me\\notes.txt:a.png",
+            // A link it cannot read, a `/` in a target's part.
+            "C:\\Users\\me\\odd\\a.png",
+            "C:\\Users\\me\\odd",
+            "C:\\Users\\me\\slashed",
+            // A device under its DOS name.
+            "C:\\Users\\me\\NUL",
+            "C:\\Users\\me\\com1.png",
+            "C:\\Users\\me\\Con .txt",
+            "C:\\Users\\me\\LPT\u{b2}",
+            "C:\\Users\\me\\x\\..\\aux",
+            "\\\\server\\share\\a.png",
+            "/Users/me/a.png",
+        ] {
+            assert_eq!(read(path), None, "{path}");
+        }
+        let long = format!("C:\\{}.png", "a".repeat(PEER_PATH_MAX));
+        assert_eq!(read(&long), None);
+    }
+
+    #[test]
+    fn a_real_junction_is_followed_on_windows() {
+        if !cfg!(windows) {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("arkadia-peer-{}", uuid::Uuid::new_v4()));
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("a.png"), b"png").unwrap();
+        let junction = base.join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&real)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if made {
+            let through = junction.join("a.png");
+            assert_eq!(
+                peer_file(through.to_str().unwrap()),
+                Some(real.join("a.png"))
+            );
+            // `junction\..` is `base`, as Windows opens it.
+            let up = format!("{}\\..\\b.png", junction.to_str().unwrap());
+            assert_eq!(peer_file(&up), Some(base.join("b.png")));
+            fs::remove_dir(&junction).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A link whose target is not text (`\\server\share\<lone surrogate>`,
+    /// `/net/host/\xff`) is refused, never walked through as a folder.
+    #[test]
+    fn a_link_whose_target_is_not_text_stops_the_walk() {
+        let base = std::env::temp_dir().join(format!("arkadia-peer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let odd = base.join("odd");
+        #[cfg(windows)]
+        let made = {
+            use std::os::windows::ffi::OsStringExt;
+            let target = base.join(std::ffi::OsString::from_wide(&[0xD800]));
+            fs::create_dir(&target).unwrap();
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&odd)
+                .arg(&target)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        #[cfg(unix)]
+        let made = {
+            use std::os::unix::ffi::OsStrExt;
+            let target = std::ffi::OsStr::from_bytes(b"/net/host/\xff");
+            std::os::unix::fs::symlink(target, &odd).is_ok()
+        };
+        assert!(made, "the link is made");
+        let odd = odd.to_str().unwrap();
+        assert_eq!(read_symlink(odd), Link::Unreadable);
+        assert_eq!(peer_file(&format!("{odd}/x.png")), None);
+        assert_eq!(peer_path_found(odd), Err(PeerRefusal::NotLocal));
+        if cfg!(unix) {
+            assert_eq!(local_file(&format!("{odd}/x.png")), None);
+        }
+        let missing = base.join("missing");
+        assert_eq!(read_symlink(missing.to_str().unwrap()), Link::No);
+        assert_eq!(read_symlink(base.to_str().unwrap()), Link::No);
+        if cfg!(windows) {
+            // A junction is no folder: remove it before what it points to.
+            fs::remove_dir(odd).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_other_machine_learns_whether_a_file_or_a_folder_is_here() {
+        let base = std::env::temp_dir().join(format!("arkadia-peer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        // Any extension, a folder too: nothing but the entry's kind is read.
+        let code = base.join("main.ts");
+        fs::write(&code, b"secret").unwrap();
+        for found in [&code, &base] {
+            assert_eq!(peer_path_found(found.to_str().unwrap()), Ok(true));
+        }
+        let missing = base.join("missing.ts");
+        assert_eq!(peer_path_found(missing.to_str().unwrap()), Ok(false));
+        fs::remove_dir_all(&base).unwrap();
+
+        let remote = if cfg!(windows) {
+            "\\\\server\\share\\a.ts"
+        } else {
+            "/net/server/share/a.ts"
+        };
+        for path in [remote, "relative/a.ts", "", "/Users/me/a\0.ts"] {
+            assert_eq!(peer_path_found(path), Err(PeerRefusal::NotLocal), "{path}");
+        }
+        if cfg!(windows) {
+            for path in ["C:\\Users\\NUL", "C:\\x\\notes.txt:secret"] {
+                assert_eq!(peer_path_found(path), Err(PeerRefusal::NotLocal), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_machine_reads_a_media_file_part_by_part() {
+        let path = video_file(b"0123456789");
+        let chunk = peer_chunk_of(&path, 4).unwrap();
+        assert_eq!(
+            (chunk.total, chunk.offset, chunk.mime),
+            (10, 4, "video/mp4")
+        );
+        assert_eq!(chunk.data, "NDU2Nzg5");
+        let end = peer_chunk_of(&path, 10).unwrap();
+        assert_eq!(end.data, "");
+        assert_eq!(peer_chunk_of(&path, 11), Err(PeerRefusal::BadOffset));
+        fs::remove_file(&path).unwrap();
+
+        let big = video_file(b"");
+        File::options()
+            .write(true)
+            .open(&big)
+            .unwrap()
+            .set_len(PEER_CHUNK + 3)
+            .unwrap();
+        let first = peer_chunk_of(&big, 0).unwrap();
+        assert_eq!(first.data.len(), PEER_CHUNK.div_ceil(3) as usize * 4);
+        File::options()
+            .write(true)
+            .open(&big)
+            .unwrap()
+            .set_len(PEER_VIDEO_MAX + 1)
+            .unwrap();
+        assert_eq!(peer_chunk_of(&big, 0), Err(PeerRefusal::TooLarge));
+        fs::remove_file(&big).unwrap();
+    }
+
+    #[test]
+    fn the_other_machine_reads_images_and_videos_only() {
+        let dir = std::env::temp_dir();
+        let image = dir.join(format!("arkadia-peer-{}.PNG", uuid::Uuid::new_v4()));
+        fs::write(&image, b"png").unwrap();
+        let chunk = peer_chunk_of(&image, 0).unwrap();
+        assert_eq!((chunk.mime, chunk.data.as_str()), ("image/png", "cG5n"));
+        File::options()
+            .write(true)
+            .open(&image)
+            .unwrap()
+            .set_len(PEER_IMAGE_MAX + 1)
+            .unwrap();
+        assert_eq!(peer_chunk_of(&image, 0), Err(PeerRefusal::TooLarge));
+        fs::remove_file(&image).unwrap();
+
+        for name in ["notes.txt", "drawing.svg", "tool.exe", "noext"] {
+            let other = dir.join(format!("arkadia-peer-{}-{name}", uuid::Uuid::new_v4()));
+            fs::write(&other, b"secret").unwrap();
+            assert_eq!(
+                peer_chunk_of(&other, 0),
+                Err(PeerRefusal::NotMedia),
+                "{name}"
+            );
+            fs::remove_file(&other).unwrap();
+        }
+        // A folder named like an image.
+        let folder = dir.join(format!("arkadia-peer-{}.png", uuid::Uuid::new_v4()));
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(peer_chunk_of(&folder, 0), Err(PeerRefusal::NotFound));
+        fs::remove_dir(&folder).unwrap();
+
+        let remote = if cfg!(windows) {
+            "\\\\server\\share\\a.png"
+        } else {
+            "/net/server/share/a.png"
+        };
+        assert_eq!(read_peer_chunk(remote, 0), Err(PeerRefusal::NotLocal));
+        assert_eq!(
+            read_peer_chunk("relative/a.png", 0),
+            Err(PeerRefusal::NotLocal)
+        );
     }
 
     #[test]

@@ -1084,6 +1084,50 @@ mod tests {
         );
         let forged = json!({"command": {"type": "start", "chatId": MAC_CHAT}, "phone": "4"});
         assert!(check_invoke(true, &hub, "chat_command", forged).is_err());
+        // A chat's image for pc1's view: on a Mac pane, its fields alone,
+        // never while the Mac is locked.
+        let read = json!({"paneId": MAC_CHAT, "path": "/Users/me/a.png", "offset": 0});
+        assert_eq!(
+            check_invoke(true, &hub, "peer_media_read", read.clone()),
+            Ok(read.clone())
+        );
+        assert_eq!(
+            check_invoke(false, &hub, "peer_media_read", read),
+            Err(LOCKED.into())
+        );
+        for args in [
+            json!({"paneId": PC1_PANE, "path": "/Users/me/a.png", "offset": 0}),
+            json!({"paneId": MAC_CHAT, "path": "/Users/me/a.png", "offset": -1}),
+            json!({"paneId": MAC_CHAT, "path": "", "offset": 0}),
+            json!({"paneId": MAC_CHAT, "path": "/a.png", "offset": 0, "phone": 1}),
+        ] {
+            assert!(
+                check_invoke(true, &hub, "peer_media_read", args.clone()).is_err(),
+                "{args}"
+            );
+        }
+        // Whether a path a chat shows is a Mac file or folder: the same.
+        let ask = json!({"paneId": MAC_CHAT, "path": "/Users/me/main.ts"});
+        assert_eq!(
+            check_invoke(true, &hub, "peer_path_exists", ask.clone()),
+            Ok(ask.clone())
+        );
+        assert_eq!(
+            check_invoke(false, &hub, "peer_path_exists", ask),
+            Err(LOCKED.into())
+        );
+        for args in [
+            json!({"paneId": PC1_PANE, "path": "/Users/me/main.ts"}),
+            json!({"paneId": MAC_CHAT, "path": ""}),
+            json!({"paneId": MAC_CHAT, "path": "/a.ts", "offset": 0}),
+            json!({"paneId": MAC_CHAT, "path": "/a.ts", "phone": 1}),
+            json!({"paneId": MAC_CHAT}),
+        ] {
+            assert!(
+                check_invoke(true, &hub, "peer_path_exists", args.clone()).is_err(),
+                "{args}"
+            );
+        }
         let close = json!({"kind": "closeTab", "tabId": "mac-tab-1"});
         assert!(check_action(true, &hub, &close).is_ok());
         assert_eq!(check_action(false, &hub, &close), Err(LOCKED.into()));

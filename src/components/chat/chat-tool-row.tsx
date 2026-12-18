@@ -7,6 +7,7 @@ import { shellMarks } from "@/lib/chat/chatToolResult";
 import { ChatShellOutput } from "@/components/chat/chat-shell-output";
 import { ChatReadThumbs } from "@/components/chat/chat-read-thumbs";
 import { readImagePath } from "@/lib/chat/chatImages";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /** A tool's output is shown up to this, its tail cut. */
 const OUTPUT_CAP = 6000;
@@ -20,10 +21,11 @@ export function ChatToolRow({
   tool: ToolItem;
   cwd: string | null;
 }) {
+  const { platform } = usePaneMedia();
   const [open, setOpen] = useState(false);
   const Icon = toolIcon(tool.name);
   // An image read: its thumbnail stands for its path (`ChatReadThumbs`).
-  const step = readImagePath(tool)
+  const step = readImagePath(tool, platform)
     ? "lit"
     : toolStep(tool.name, tool.input, cwd);
   const command =

@@ -434,6 +434,11 @@ pub fn run() {
             chrome_mirror::chrome_mirror_input,
             chrome_mirror::chrome_mirror_resume,
             chrome_view::chrome_mirror_window,
+            // An image or video of a chat, read for the other machine's view,
+            // and whether a path it shows is a file or a folder here (its
+            // peer link only).
+            media::peer_media_read,
+            media::peer_path_exists,
             artifact_snip::artifact_snip_grab,
             artifact_snip::artifact_snip_copy,
             artifact_snip::artifact_snip_cancel,

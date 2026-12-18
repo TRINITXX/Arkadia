@@ -44,6 +44,14 @@ describe("imageCaptions", () => {
     );
   });
 
+  it("reads the paths of the pane's platform", () => {
+    const text = "Écran de réglage.\n/Users/me/p/a.png\n";
+    expect(imageCaptions(text, null, "mac").get("\\users\\me\\p\\a.png")).toBe(
+      "Écran de réglage.",
+    );
+    expect(imageCaptions(text, null, "windows").size).toBe(0);
+  });
+
   it("gives nothing to a path inside a code fence", () => {
     const text = "Copie :\n\n```\ncp C:\\s\\x.png .\n```";
     expect(caption(text, "C:\\s\\x.png")).toBeUndefined();

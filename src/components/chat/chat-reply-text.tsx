@@ -18,6 +18,7 @@ import {
 } from "@/lib/chat/chatQuestionRound";
 import { splitTechDetail } from "@/lib/chat/chatTechDetail";
 import type { ImageRef } from "@/lib/imageGallery";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 const NO_QUESTIONS: RoundQuestion[] = [];
 
@@ -56,6 +57,7 @@ export function ChatReplyText({
   onToast?: ToastFn;
 }) {
   const answers = useContext(ChatAnswerContext);
+  const { platform } = usePaneMedia();
   const clickable = !bare && !streaming && answers !== null;
   const questions = useMemo(
     () => (clickable ? parseQuestionRound(text, id) : NO_QUESTIONS),
@@ -71,8 +73,8 @@ export function ChatReplyText({
     [bare, asked, text],
   );
   const strip = useMemo(
-    () => stripRefs(refs, drawnImageKeys(shown, cwd)),
-    [refs, shown, cwd],
+    () => stripRefs(refs, drawnImageKeys(shown, cwd, platform), platform),
+    [refs, shown, cwd, platform],
   );
   // « Détail technique » after the last rule: greyed, apart (03/11/2026).
   const parts = useMemo(() => splitTechDetail(shown), [shown]);

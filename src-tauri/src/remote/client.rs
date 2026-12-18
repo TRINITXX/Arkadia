@@ -333,6 +333,15 @@ pub(super) fn is_uuid(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
 }
 
+/// Whether the `paneId` of checked args is one of pc1's own, as its latest
+/// snapshot (`snapshot`) lists them.
+fn pc1_pane(snapshot: Option<&str>, checked: &Value) -> bool {
+    let pane = checked["paneId"].as_str().unwrap_or_default();
+    snapshot
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|s| super::peer_link::snapshot_ids(&s).0.contains(pane))
+}
+
 /// Whether a client may run `cmd` with `args`, and the args it runs with.
 /// `snapshot` is the brain's latest one (`remote_publish_state`), `client`
 /// the socket's id in the hub, `seat` the session's (`PEER_COMMANDS` need
@@ -355,15 +364,26 @@ pub fn check_invoke(
         if matches!(
             cmd,
             "chrome_mirror_open" | "chrome_mirror_resume" | "chrome_mirror_window"
-        ) {
-            let pane = checked["paneId"].as_str().unwrap_or_default();
-            let own = snapshot
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .map(|s| super::peer_link::snapshot_ids(&s).0)
-                .unwrap_or_default();
-            if !own.contains(pane) {
-                return Err(format!("{cmd}: not a pane of pc1"));
-            }
+        ) && !pc1_pane(snapshot, &checked)
+        {
+            return Err(format!("{cmd}: not a pane of pc1"));
+        }
+        return Ok(checked);
+    }
+    // An image or video of a pc1 chat, or whether a path it shows is here,
+    // for the Mac's view: the Mac's app alone, never the thin client page
+    // (`peer_link::MEDIA_READ`, `PATH_EXISTS`), on a pane of pc1's.
+    if cmd == super::peer_link::MEDIA_READ || cmd == super::peer_link::PATH_EXISTS {
+        if seat != Seat::Peer {
+            return Err(format!("{cmd} is open to the Mac's app only"));
+        }
+        let checked = if cmd == super::peer_link::MEDIA_READ {
+            super::peer_link::check_media_read(args)?
+        } else {
+            super::peer_link::check_path_exists(args)?
+        };
+        if !pc1_pane(snapshot, &checked) {
+            return Err(format!("{cmd}: not a pane of pc1"));
         }
         return Ok(checked);
     }
@@ -1329,6 +1349,50 @@ mod tests {
             {"id": "chat-3", "chat": true, "cwd": "C:/c"}
         ]}]}]}]
     }"#;
+
+    #[test]
+    fn a_chat_s_media_is_read_by_the_mac_s_app_alone_on_pc1_s_panes() {
+        let read = json!({"paneId": "chat-1", "path": "C:\\x\\a.png", "offset": 0});
+        assert_eq!(
+            check_invoke("peer_media_read", &read, Some(SNAPSHOT), 1, Seat::Peer),
+            Ok(read.clone())
+        );
+        assert!(check_invoke("peer_media_read", &read, Some(SNAPSHOT), 1, Seat::Client).is_err());
+        let not_pc1 = json!({"paneId": "mac-chat", "path": "C:\\x\\a.png", "offset": 0});
+        let extra = json!({"paneId": "chat-1", "path": "C:\\x\\a.png", "offset": 0, "len": 9});
+        let no_offset = json!({"paneId": "chat-1", "path": "C:\\x\\a.png"});
+        for args in [not_pc1, extra, no_offset] {
+            assert!(
+                check_invoke("peer_media_read", &args, Some(SNAPSHOT), 1, Seat::Peer).is_err(),
+                "{args}"
+            );
+        }
+        assert!(check_invoke("peer_media_read", &read, None, 1, Seat::Peer).is_err());
+    }
+
+    #[test]
+    fn whether_a_path_is_here_is_asked_by_the_mac_s_app_alone_on_pc1_s_panes() {
+        let ask = json!({"paneId": "chat-1", "path": "C:\\x\\main.ts"});
+        assert_eq!(
+            check_invoke("peer_path_exists", &ask, Some(SNAPSHOT), 1, Seat::Peer),
+            Ok(ask.clone())
+        );
+        assert!(check_invoke("peer_path_exists", &ask, Some(SNAPSHOT), 1, Seat::Client).is_err());
+        for args in [
+            json!({"paneId": "mac-chat", "path": "C:\\x\\main.ts"}),
+            json!({"paneId": "chat-1", "path": "C:\\x\\main.ts", "offset": 0}),
+            json!({"paneId": "chat-1", "path": ""}),
+            json!({"paneId": "chat-1", "path": "C:\\x\u{0}.ts"}),
+            json!({"paneId": "chat-1", "path": "C:\\".repeat(2049)}),
+            json!({"paneId": "chat-1"}),
+        ] {
+            assert!(
+                check_invoke("peer_path_exists", &args, Some(SNAPSHOT), 1, Seat::Peer).is_err(),
+                "{args}"
+            );
+        }
+        assert!(check_invoke("peer_path_exists", &ask, None, 1, Seat::Peer).is_err());
+    }
 
     #[test]
     fn runs_only_the_listed_commands() {

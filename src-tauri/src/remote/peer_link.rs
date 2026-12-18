@@ -100,7 +100,67 @@ pub const COMMANDS: &[&str] = &[
     "messages_only_get",
     "messages_only_set",
     "read_last_code_block",
+    // An image or video of a pane's chat, for the view of the other
+    // machine (`check_media_read`, both ways: the Mac reads pc1's too).
+    MEDIA_READ,
+    // Whether a path a pane's chat shows is a file or a folder there
+    // (`check_path_exists`, both ways too).
+    PATH_EXISTS,
 ];
+
+/// One part of an image or a video of the machine that holds a pane
+/// (`media::peer_media_read`): read by the other machine's Arkadia alone,
+/// never a phone (`PHONE_COMMANDS`) nor the thin client (`client::check_invoke`).
+pub const MEDIA_READ: &str = "peer_media_read";
+
+/// Whether a path a pane's chat shows names a file or a folder on the
+/// machine that holds the pane (`media::peer_path_exists`): its file label
+/// is drawn on the other machine only then. The other machine's Arkadia
+/// alone, as `MEDIA_READ`.
+pub const PATH_EXISTS: &str = "peer_path_exists";
+
+/// The pane and the path of a `MEDIA_READ` or `PATH_EXISTS` call, whose
+/// fields are these and `more` alone. The path is checked where it is read
+/// (`media::peer_file`): here only its type and length.
+fn pane_and_path<'a>(
+    cmd: &str,
+    args: &'a Value,
+    more: &[&str],
+) -> Result<(&'a str, &'a str), String> {
+    let fields = args.as_object().ok_or("arguments are not an object")?;
+    if let Some(extra) = fields
+        .keys()
+        .find(|k| !["paneId", "path"].contains(&k.as_str()) && !more.contains(&k.as_str()))
+    {
+        return Err(format!("{cmd}: unexpected field {extra}"));
+    }
+    let pane = args["paneId"]
+        .as_str()
+        .filter(|p| !p.is_empty() && p.len() <= ACTION_ID_MAX)
+        .ok_or_else(|| format!("{cmd} without a pane"))?;
+    let path = args["path"]
+        .as_str()
+        .filter(|p| !p.is_empty() && p.len() <= crate::media::PEER_PATH_MAX && !p.contains('\0'))
+        .ok_or_else(|| format!("{cmd} without a valid path"))?;
+    Ok((pane, path))
+}
+
+/// The args of a `MEDIA_READ` call, rebuilt from its listed fields only:
+/// the pane whose chat shows the file, the file's path, the part's offset.
+pub fn check_media_read(args: &Value) -> Result<Value, String> {
+    let (pane, path) = pane_and_path(MEDIA_READ, args, &["offset"])?;
+    let offset = args["offset"]
+        .as_u64()
+        .ok_or_else(|| format!("{MEDIA_READ} without an offset"))?;
+    Ok(serde_json::json!({ "paneId": pane, "path": path, "offset": offset }))
+}
+
+/// The args of a `PATH_EXISTS` call, rebuilt from its listed fields only:
+/// the pane whose chat shows the path, and the path.
+pub fn check_path_exists(args: &Value) -> Result<Value, String> {
+    let (pane, path) = pane_and_path(PATH_EXISTS, args, &[])?;
+    Ok(serde_json::json!({ "paneId": pane, "path": path }))
+}
 
 /// Events pc1 hears from the Mac. `terminal-render` only for the Mac panes
 /// pc1 shows (`set_shown_panes`); the rest is small.
@@ -552,9 +612,11 @@ pub(super) fn snapshot_ids(snapshot: &Value) -> (HashSet<String>, HashSet<String
 fn call_pane<'a>(cmd: &str, args: &'a Value) -> Option<&'a str> {
     match cmd {
         "chat_command" => args["command"]["chatId"].as_str(),
-        "messages_only_get" | "messages_only_set" | "read_last_code_block" => {
-            args["paneId"].as_str()
-        }
+        "messages_only_get"
+        | "messages_only_set"
+        | "read_last_code_block"
+        | MEDIA_READ
+        | PATH_EXISTS => args["paneId"].as_str(),
         _ => args["sessionId"].as_str(),
     }
 }
@@ -586,6 +648,12 @@ pub fn check_invoke(
     let pane = call_pane(cmd, &args).ok_or_else(|| format!("{cmd} without a pane"))?;
     if !panes.contains(pane) {
         return Err(format!("{cmd}{NOT_THE_MAC_S}"));
+    }
+    if cmd == MEDIA_READ {
+        return Ok((check_media_read(&args)?, None));
+    }
+    if cmd == PATH_EXISTS {
+        return Ok((check_path_exists(&args)?, None));
     }
     if cmd != "chat_command" {
         return Ok((args, None));
@@ -2679,6 +2747,15 @@ mod tests {
             invoke(
                 "chat_command",
                 json!({"command": {"type": "send", "chatId": MAC_CHAT}}),
+            ),
+            // A Mac file, for the other machine's Arkadia alone.
+            invoke(
+                MEDIA_READ,
+                json!({"paneId": MAC_CHAT, "path": "/Users/me/a.png", "offset": 0}),
+            ),
+            invoke(
+                PATH_EXISTS,
+                json!({"paneId": MAC_CHAT, "path": "/Users/me/a.ts"}),
             ),
             // pc1's pane, a tab of pc1, a new tab.
             invoke("send_input", json!({"sessionId": PC1_PANE, "bytes": [104]})),

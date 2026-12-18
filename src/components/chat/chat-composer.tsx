@@ -577,6 +577,7 @@ export function ChatComposer({
       <ChatSlashMenu menu={slashMenu} />
       <ChatAttachments
         sources={cards}
+        local
         onOpen={(content) => onOpen?.(content)}
         onRemove={removeCard}
         onToast={onToast}

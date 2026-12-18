@@ -1,4 +1,5 @@
 import { backendInvoke } from "@/lib/bridge";
+import { fetchPeerUrl } from "@/lib/peerMedia";
 
 /**
  * Shared path → object-URL cache for on-disk images fetched over IPC.
@@ -30,10 +31,16 @@ const MIME_FOR_EXT: Record<string, string> = {
   svg: "image/svg+xml",
 };
 
+/**
+ * `remoteId`: the pane of the other machine whose chat names `path`, read
+ * there through the peer link (`@/lib/peerMedia`).
+ */
 export function fetchImageUrl(
   path: string,
   mediaType?: string,
+  remoteId?: string | null,
 ): Promise<string | null> {
+  if (remoteId) return fetchPeerUrl(remoteId, path);
   return fetchVia(urlCache, URL_CACHE_MAX, "read_image_bytes", path, mediaType);
 }
 

@@ -19,6 +19,7 @@ import {
   type FoldedUnit,
 } from "@/lib/chat/chatGroups";
 import { workTail } from "@/lib/chat/chatSteps";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 const ICONS: Record<ActivityKind, LucideIcon> = {
   command: Terminal,
@@ -48,10 +49,11 @@ export function ChatActivityLine({
   /** Draws a unit unfolded, as the column would. */
   render: (unit: FoldedUnit) => ReactNode;
 }) {
+  const { platform } = usePaneMedia();
   const [open, setOpen] = useState(false);
   const tools = useMemo(() => activityTools(units), [units]);
   const counts = useMemo(() => activityCounts(units), [units]);
-  const { last, failed } = workTail(tools, cwd);
+  const { last, failed } = workTail(tools, cwd, platform);
   return (
     <div className="chat-unit chat-activity">
       <div

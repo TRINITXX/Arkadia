@@ -6,6 +6,7 @@ import {
 import { VideoThumb } from "@/components/modern/VideoThumb";
 import type { ImageRef } from "@/lib/imageGallery";
 import { isVideoPath } from "@/lib/imagePaths";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /**
  * The strip under a message: its pasted images, then the image files its
@@ -23,6 +24,7 @@ export function ChatGallery({
   dropped?: number;
   onOpen: (content: LightboxContent) => void;
 }) {
+  const { platform } = usePaneMedia();
   if (refs.length === 0 && dropped === 0) return null;
   return (
     <div className="chat-gallery">
@@ -51,7 +53,7 @@ export function ChatGallery({
             />
           );
         }
-        return isVideoPath(ref.path) ? (
+        return isVideoPath(ref.path, platform) ? (
           <VideoThumb key={ref.path} path={ref.path} onOpen={onOpen} />
         ) : (
           <ImageThumb

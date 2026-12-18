@@ -1,4 +1,5 @@
 import { mediaUrl } from "@/lib/bridge";
+import { fetchPeerFile, wasPeerUrlRevoked } from "@/lib/peerMedia";
 
 /** What a video's thumbnail shows. */
 export interface VideoPoster {
@@ -26,16 +27,61 @@ const PROBE_TIMEOUT_MS = 4000;
 /** Decoders running at once: a screen of videos must not open them all. */
 const MAX_GRABS = 2;
 
-export function fetchVideoPoster(path: string): Promise<VideoPoster | null> {
-  const cached = cache.get(path);
+/**
+ * A video of the other machine past this is not read for its still: its
+ * thumbnail stays blank, and the lightbox reads it whole when clicked.
+ */
+const PEER_POSTER_MAX = 16 * 1024 * 1024;
+
+/**
+ * `remoteId`: the pane of the other machine whose chat names `path`. The
+ * file is read there through the peer link (`@/lib/peerMedia`), whole: no
+ * range requests cross the link. Past `PEER_POSTER_MAX`, a blank still.
+ */
+export function fetchVideoPoster(
+  path: string,
+  remoteId?: string | null,
+): Promise<VideoPoster | null> {
+  const key = remoteId ? `peer ${path}` : path;
+  const cached = cache.get(key);
   if (cached) return cached;
-  const promise = probe(path).then((found) => {
-    // Unreachable is no answer: the next look asks again.
-    if (found === "unreachable" && cache.get(path) === promise) {
-      cache.delete(path);
-    }
-    return found === "found" ? withSlot(() => grabFrame(mediaUrl(path))) : null;
-  });
+  const forget = () => {
+    if (cache.get(key) === promise) cache.delete(key);
+  };
+  const promise = remoteId
+    ? // Read outside the decoder slots, which local stills share: a slow
+      // link must not hold one. Asked again inside the slot, the still taken
+      // at once: the peer cache serves it, or reads it again if its URL was
+      // pushed out (`peerMedia`) and revoked while waiting for the slot.
+      fetchPeerFile(remoteId, path, PEER_POSTER_MAX).then((first) => {
+        if (!first) {
+          // Missing or the link down: the next look asks again.
+          forget();
+          return null;
+        }
+        if ("tooBig" in first) return { url: null };
+        return withSlot(async () => {
+          const read = await fetchPeerFile(remoteId, path, PEER_POSTER_MAX);
+          if (!read) {
+            forget();
+            return null;
+          }
+          if ("tooBig" in read) return { url: null };
+          const still = await grabFrame(read.url);
+          // Revoked meanwhile: the decode failed for that, not for the file.
+          if (!still.url && wasPeerUrlRevoked(read.url)) forget();
+          return still;
+        });
+      })
+    : probe(path).then((found) => {
+        // Unreachable is no answer: the next look asks again.
+        if (found === "unreachable" && cache.get(key) === promise) {
+          cache.delete(key);
+        }
+        return found === "found"
+          ? withSlot(() => grabFrame(mediaUrl(path)))
+          : null;
+      });
   if (cache.size >= CACHE_MAX) {
     const [oldestKey, oldest] = cache.entries().next().value!;
     cache.delete(oldestKey);
@@ -43,7 +89,7 @@ export function fetchVideoPoster(path: string): Promise<VideoPoster | null> {
       if (poster?.url) URL.revokeObjectURL(poster.url);
     });
   }
-  cache.set(path, promise);
+  cache.set(key, promise);
   return promise;
 }
 

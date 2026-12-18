@@ -39,6 +39,12 @@ import { LinkCardsContext } from "@/lib/linkCards";
 import { usePathHover } from "@/lib/pathHover";
 import { pathExists, usePathExists } from "@/lib/chat/usePathExists";
 import { usePathImage } from "@/lib/chat/usePathImage";
+import {
+  elsewhereMessage,
+  otherPlatform,
+  usePaneMedia,
+  type PaneMedia,
+} from "@/lib/peerMedia";
 
 export type ToastFn = (level: "info" | "error", message: string) => void;
 
@@ -52,8 +58,9 @@ function MentionImage(
   props: Omit<React.ComponentProps<typeof InlineImage>, "caption">,
 ) {
   const captions = useContext(CaptionsContext);
+  const { platform } = usePaneMedia();
   const caption = captions.get(imagePathKey(props.path));
-  return isVideoPath(props.path) ? (
+  return isVideoPath(props.path, platform) ? (
     <InlineVideo {...props} caption={caption} />
   ) : (
     <InlineImage {...props} caption={caption} />
@@ -84,9 +91,10 @@ function ImagePathLink({
   onToast?: ToastFn;
 }) {
   const Tag = code ? "code" : "span";
+  const { platform, remoteId } = usePaneMedia();
   const hover = usePathHover();
   const ref = useRef<HTMLSpanElement>(null);
-  const { url } = usePathImage(ref, isVideoPath(path) ? null : path);
+  const { url } = usePathImage(ref, isVideoPath(path, platform) ? null : path);
   // Bytes that don't draw (an empty or half-written file, a URL revoked by
   // the cache meanwhile): the path again, never a broken picture.
   const [broken, setBroken] = useState<string | null>(null);
@@ -123,12 +131,15 @@ function ImagePathLink({
       onClick={(e) => {
         e.stopPropagation();
         leave();
-        if (isVideoPath(path)) {
+        if (isVideoPath(path, platform)) {
           onOpen({ kind: "video", path });
           return;
         }
-        void fetchImageUrl(path).then((url) => {
+        void fetchImageUrl(path, undefined, remoteId).then((url) => {
           if (url) onOpen({ kind: "image", url, path });
+          // The other machine's file opens there only: never with this one's app.
+          else if (remoteId)
+            onToast?.("error", "Image illisible depuis l'autre machine.");
           else openPath(path, onToast);
         });
       }}
@@ -172,15 +183,25 @@ function FilePathTag({
   onToast?: ToastFn;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const found = usePathExists(ref, path);
+  const media = usePaneMedia();
+  // The other machine's file: asked there (`peer_path_exists`), as `path_exists`
+  // would answer for this machine's disk. The `file` pattern runs wide and
+  // counts on that check to drop the prose it caught: until it answers, the
+  // words stay words. The click then says where the file is.
+  const remote = media.remoteId !== null;
+  const found = usePathExists(ref, path, media.remoteId);
   if (!found) return <span ref={ref}>{fallback}</span>;
   const name = label.split(/[\\/]/).pop() ?? label;
   return (
     <span
       className="modern-filetag"
-      title={`Ouvrir ${path}`}
+      title={remote ? path : `Ouvrir ${path}`}
       onClick={(e) => {
         e.stopPropagation();
+        if (remote) {
+          openPath(path, onToast, media);
+          return;
+        }
         // Asked again: `open_path` would create a text file deleted since.
         void pathExists(path, true).then((still) => {
           if (still) openPath(path, onToast);
@@ -284,8 +305,16 @@ function MarkdownLink({
   );
 }
 
-/** Opens a file with the OS default app; failures surface as a toast. */
-export function openPath(path: string, onToast?: ToastFn) {
+/**
+ * Opens a file with the OS default app; failures surface as a toast. A file
+ * of the other machine (`media` of a remote pane) opens there only: this
+ * machine says so instead of failing.
+ */
+export function openPath(path: string, onToast?: ToastFn, media?: PaneMedia) {
+  if (media?.remoteId) {
+    onToast?.("info", elsewhereMessage(otherPlatform(media.platform)));
+    return;
+  }
   backendInvoke("open_path", { path }).catch((e) => {
     onToast?.("error", `Ouverture impossible : ${String(e)}`);
   });
@@ -299,10 +328,12 @@ export function openPath(path: string, onToast?: ToastFn) {
  */
 function buildComponents(
   onOpen: (content: LightboxContent) => void,
-  onToast?: ToastFn,
-  baseDir?: string | null,
-  inlineImages = true,
+  onToast: ToastFn | undefined,
+  baseDir: string | null | undefined,
+  inlineImages: boolean,
+  media: PaneMedia,
 ): Components {
+  const { platform } = media;
   return {
     // The marker the plugin above leaves behind. Every other span — the
     // highlighter's code tokens — passes straight through.
@@ -361,7 +392,7 @@ function buildComponents(
       // image itself, or a click that opens it with the OS default app. Block
       // code is left to `pre` above.
       if (!className && typeof children === "string") {
-        const segments = splitImagePaths(children, baseDir);
+        const segments = splitImagePaths(children, baseDir, platform);
         if (segments.length === 1 && segments[0].path) {
           return inlineImages ? (
             <MentionImage
@@ -379,15 +410,15 @@ function buildComponents(
             />
           );
         }
-        const path = clickablePath(children);
+        const path = clickablePath(children, platform);
         if (path) {
           const link = (
             <code
               className="modern-path"
-              title={`Ouvrir ${path}`}
+              title={media.remoteId ? path : `Ouvrir ${path}`}
               onClick={(e) => {
                 e.stopPropagation();
-                openPath(path, onToast);
+                openPath(path, onToast, media);
               }}
             >
               {children}
@@ -397,7 +428,7 @@ function buildComponents(
             </code>
           );
           // The chat: a file's path alone is a tag, as in its prose.
-          const file = inlineImages ? null : filePathAlone(children);
+          const file = inlineImages ? null : filePathAlone(children, platform);
           return file ? (
             <FilePathTag
               path={file}
@@ -436,13 +467,17 @@ export const MarkdownContent = memo(function MarkdownContent({
   onToast,
   inlineImages = true,
 }: MarkdownContentProps) {
+  const media = usePaneMedia();
   const components = useMemo(
-    () => buildComponents(onOpen, onToast, baseDir, inlineImages),
-    [onOpen, onToast, baseDir, inlineImages],
+    () => buildComponents(onOpen, onToast, baseDir, inlineImages, media),
+    [onOpen, onToast, baseDir, inlineImages, media],
   );
   // Through context, not `components`: rebuilding those on every streamed
   // chunk would remount every image and diagram of the message.
-  const captions = useMemo(() => imageCaptions(text, baseDir), [text, baseDir]);
+  const captions = useMemo(
+    () => imageCaptions(text, baseDir, media.platform),
+    [text, baseDir, media.platform],
+  );
   // Only explicitly-tagged fences highlight; auto-detection would run on every
   // untagged block for little value.
   const rehypePlugins = useMemo(
@@ -456,10 +491,11 @@ export const MarkdownContent = memo(function MarkdownContent({
             baseDir,
             group: inlineImages,
             files: !inlineImages,
+            platform: media.platform,
           },
         ],
       ] as never[],
-    [text, baseDir, inlineImages],
+    [text, baseDir, inlineImages, media.platform],
   );
   return (
     <CaptionsContext.Provider value={captions}>

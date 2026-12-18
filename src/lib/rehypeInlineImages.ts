@@ -3,6 +3,7 @@
 // be rendered as the images themselves.
 
 import { splitFilePaths, splitImagePaths } from "@/lib/imagePaths";
+import { currentPathPlatform, type PathPlatform } from "@/lib/paths";
 
 /** The bits of a hast node this file needs; the tree is walked by hand. */
 export interface HastNode {
@@ -45,7 +46,10 @@ export function rehypeInlineImages(options: {
   group?: boolean;
   /** True: marks the paths of other files too (`splitFilePaths`). */
   files?: boolean;
+  /** The platform the paths are written for: the chat pane's (`usePaneMedia`). */
+  platform?: PathPlatform;
 }) {
+  const platform = options.platform ?? currentPathPlatform;
   const walk = (node: HastNode): void => {
     if (!node.children || node.tagName === "code" || node.tagName === "pre") {
       return;
@@ -59,11 +63,12 @@ export function rehypeInlineImages(options: {
         const segments = splitImagePaths(
           options.source.slice(start, end),
           options.baseDir,
+          platform,
         );
         const nodes = segments.flatMap((seg): HastNode[] => {
           if (seg.path) return [marker(IMAGE_PATH_PROP, seg.path, seg.text)];
           if (!options.files) return [{ type: "text", value: seg.text }];
-          return splitFilePaths(seg.text).map((part) =>
+          return splitFilePaths(seg.text, platform).map((part) =>
             part.path
               ? marker(FILE_PATH_PROP, part.path, part.text)
               : { type: "text", value: part.text },
@@ -79,7 +84,8 @@ export function rehypeInlineImages(options: {
       out.push(child);
     }
     if (changed) node.children = out;
-    if (options.group !== false) groupGalleries(node, options.baseDir);
+    if (options.group !== false)
+      groupGalleries(node, options.baseDir, platform);
   };
   return (tree: HastNode) => walk(tree);
 }
@@ -122,13 +128,20 @@ export const GALLERY_CELL_CLASS = "modern-gallery-cell";
  * into one. Anything with prose of its own is left alone — a screenshot that
  * illustrates a sentence belongs next to that sentence.
  */
-function groupGalleries(node: HastNode, baseDir?: string | null): void {
+function groupGalleries(
+  node: HastNode,
+  baseDir: string | null | undefined,
+  platform: PathPlatform,
+): void {
   const children = node.children;
   if (!children) return;
 
   if (node.tagName === "ul" || node.tagName === "ol") {
     const items = children.filter((c) => c.tagName === "li");
-    if (items.length >= 2 && items.every((li) => hasImage(li, baseDir))) {
+    if (
+      items.length >= 2 &&
+      items.every((li) => hasImage(li, baseDir, platform))
+    ) {
       node.tagName = "div";
       node.properties = { ...node.properties, className: [GALLERY_CLASS] };
       for (const li of items) {
@@ -160,7 +173,7 @@ function groupGalleries(node: HastNode, baseDir?: string | null): void {
     run = [];
   };
   for (const child of children) {
-    if (child.tagName === "p" && isImageOnly(child, baseDir)) {
+    if (child.tagName === "p" && isImageOnly(child, baseDir, platform)) {
       run.push(child);
       continue;
     }
@@ -176,25 +189,35 @@ function groupGalleries(node: HastNode, baseDir?: string | null): void {
 }
 
 /** Whether `node` shows an image: a marker, or inline code that is one path. */
-function hasImage(node: HastNode, baseDir?: string | null): boolean {
+function hasImage(
+  node: HastNode,
+  baseDir: string | null | undefined,
+  platform: PathPlatform,
+): boolean {
   if (node.tagName === "pre") return false;
   if (node.properties?.[IMAGE_PATH_PROP] !== undefined) return true;
   if (node.tagName === "code") {
-    const segments = splitImagePaths(textOf(node), baseDir);
+    const segments = splitImagePaths(textOf(node), baseDir, platform);
     return segments.length === 1 && segments[0].path !== undefined;
   }
-  return (node.children ?? []).some((child) => hasImage(child, baseDir));
+  return (node.children ?? []).some((child) =>
+    hasImage(child, baseDir, platform),
+  );
 }
 
 /** Whether `node` holds images and nothing else that reads as prose. */
-function isImageOnly(node: HastNode, baseDir?: string | null): boolean {
+function isImageOnly(
+  node: HastNode,
+  baseDir: string | null | undefined,
+  platform: PathPlatform,
+): boolean {
   let images = 0;
   for (const child of node.children ?? []) {
     if (child.type === "text") {
       if (child.value?.trim()) return false;
       continue;
     }
-    if (!hasImage(child, baseDir)) return false;
+    if (!hasImage(child, baseDir, platform)) return false;
     images++;
   }
   return images > 0;

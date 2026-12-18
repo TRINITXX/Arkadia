@@ -3,6 +3,7 @@
 // shows it above the inline one.
 
 import { imagePathKey, splitImagePaths } from "@/lib/imagePaths";
+import { currentPathPlatform, type PathPlatform } from "@/lib/paths";
 
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+/;
@@ -19,9 +20,10 @@ const RULE_RE = /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
 export function imageCaptions(
   text: string,
   baseDir?: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): Map<string, string> {
   const out = new Map<string, string>();
-  const segments = splitImagePaths(text, baseDir);
+  const segments = splitImagePaths(text, baseDir, platform);
   if (!segments.some((seg) => seg.path)) return out;
   const lines = text.split("\n");
   const fenced = fencedLines(lines);
@@ -30,7 +32,7 @@ export function imageCaptions(
     const key = seg.path ? imagePathKey(seg.path) : null;
     if (key && !out.has(key)) {
       const line = text.slice(0, at).split("\n").length - 1;
-      const caption = captionAt(lines, fenced, line, baseDir);
+      const caption = captionAt(lines, fenced, line, baseDir, platform);
       if (caption) out.set(key, caption);
     }
     at += seg.text.length;
@@ -42,7 +44,8 @@ function captionAt(
   lines: string[],
   fenced: boolean[],
   i: number,
-  baseDir?: string | null,
+  baseDir: string | null | undefined,
+  platform: PathPlatform,
 ): string {
   if (fenced[i]) return "";
   if (TABLE_ROW_RE.test(lines[i])) {
@@ -50,7 +53,7 @@ function captionAt(
       .trim()
       .replace(/^\||\|$/g, "")
       .split("|")
-      .map((cell) => prose([cell], baseDir))
+      .map((cell) => prose([cell], baseDir, platform))
       .filter(Boolean)
       .join(" · ");
   }
@@ -74,14 +77,14 @@ function captionAt(
     !opensBlock(lines[end + 1])
   )
     end++;
-  const own = prose(lines.slice(start, end + 1), baseDir);
+  const own = prose(lines.slice(start, end + 1), baseDir, platform);
   if (own) return own;
   // A path on its own illustrates the line written just above it.
   for (let j = start - 1; j >= 0; j--) {
     if (fenced[j] || TABLE_ROW_RE.test(lines[j]) || RULE_RE.test(lines[j])) {
       return "";
     }
-    const above = prose([lines[j]], baseDir);
+    const above = prose([lines[j]], baseDir, platform);
     if (above) return above;
   }
   return "";
@@ -95,10 +98,14 @@ function opensBlock(line: string): boolean {
  * `lines` as plain text: image paths and markdown syntax removed. Inline code
  * keeps its content verbatim, as the conversation shows it.
  */
-function prose(lines: string[], baseDir?: string | null): string {
+function prose(
+  lines: string[],
+  baseDir: string | null | undefined,
+  platform: PathPlatform,
+): string {
   return lines
     .map((line) =>
-      splitImagePaths(line, baseDir)
+      splitImagePaths(line, baseDir, platform)
         .filter((seg) => !seg.path)
         .map((seg) => seg.text)
         .join(" ")

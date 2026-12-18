@@ -3,6 +3,7 @@ import type { LightboxContent } from "@/components/modern/ImageThumb";
 import { fileName } from "@/lib/chat/chatAttachments";
 import { usePathImage } from "@/lib/chat/usePathImage";
 import { usePathHover } from "@/lib/pathHover";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /**
  * An image Claude read, small in its tool line, in place of its path; a
@@ -20,6 +21,7 @@ export function ChatReadThumb({
   fallback?: ReactNode;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
+  const { platform } = usePaneMedia();
   const { url, failed } = usePathImage(ref, path);
   const hover = usePathHover();
   // Hovered when it goes (the line redrawn) or changes path: no mouseleave
@@ -53,7 +55,7 @@ export function ChatReadThumb({
       {url && (
         <img
           src={url}
-          alt={fileName(path)}
+          alt={fileName(path, platform)}
           draggable={false}
           onMouseEnter={(e) => {
             const box = e.currentTarget.getBoundingClientRect();

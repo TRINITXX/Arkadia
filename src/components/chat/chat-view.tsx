@@ -133,6 +133,7 @@ import { ChatStatusBar } from "@/components/chat/chat-status-bar";
 import { ChatSessionMenu } from "@/components/chat/chat-session-menu";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
 import { chatGallery } from "@/lib/chat/chatImages";
+import { PaneMediaContext, usePaneMedia } from "@/lib/peerMedia";
 import { folderOf, modelLabel } from "@/lib/chat/chatLabels";
 import { createChatLayers } from "@/lib/chat/chatLayers";
 import { ChatLayersContext, useLayer } from "@/lib/chat/useChatLayers";
@@ -295,6 +296,8 @@ function ChatViewBody({
   // « hook … en cours » once one lasts; an MCP server's request waits like a tool's.
   const hook = useRunningHook(state.sdk.hooks);
   const elicitation = state.sdk.elicitations[0];
+  const media = usePaneMedia();
+  const { platform } = media;
   const [lightbox, setLightbox] = useState<LightboxContent | null>(null);
   // Off while its tab is hidden (the pane sized to nothing), or said hidden:
   // its clocks stop, here and in its children (`ChatShownContext`).
@@ -359,14 +362,21 @@ function ChatViewBody({
   const { openSheet } = agentSheet;
   // Every image of the conversation, for the lightbox's ←/→; a visual's
   // image walks its own page's.
+  // A file of this machine opened from an input of a chat of the other one
+  // (`LightboxContent.media`): read here, and not in the other chat's gallery.
+  const lightboxMedia =
+    lightbox && lightbox.kind !== "svg" && lightbox.media
+      ? lightbox.media
+      : media;
+  const elsewhere = lightboxMedia.remoteId !== media.remoteId;
   const gallery = useMemo(
     () =>
-      !lightbox
+      !lightbox || elsewhere
         ? []
         : lightbox.kind === "image" && lightbox.gallery
           ? lightbox.gallery
-          : chatGallery(state.items, cwd).all,
-    [lightbox, state.items, cwd],
+          : chatGallery(state.items, cwd, platform).all,
+    [lightbox, elsewhere, state.items, cwd, platform],
   );
   // A match brought into view leaves the end, as the reader's scroll would.
   const leaveBottom = useCallback(() => {
@@ -1359,11 +1369,13 @@ function ChatViewBody({
         </ChatAnswerContext.Provider>
       )}
       {lightbox && (
-        <Lightbox
-          content={lightbox}
-          gallery={gallery}
-          onClose={() => setLightbox(null)}
-        />
+        <PaneMediaContext.Provider value={lightboxMedia}>
+          <Lightbox
+            content={lightbox}
+            gallery={gallery}
+            onClose={() => setLightbox(null)}
+          />
+        </PaneMediaContext.Provider>
       )}
     </div>
   );

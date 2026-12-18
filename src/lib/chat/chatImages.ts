@@ -30,33 +30,39 @@ export function pastedName(n: number): string {
 /** Image paths per message text, so a streamed reply re-reads only itself. */
 const mentions = new WeakMap<
   ChatItem,
-  { cwd: string | null; paths: string[] }
+  { cwd: string | null; platform: PathPlatform; paths: string[] }
 >();
 
 /** A message's strip shows at most this many files it names. */
 const MAX_NAMED = 12;
 
-function mentionedPaths(item: ChatItem, cwd: string | null): string[] {
+function mentionedPaths(
+  item: ChatItem,
+  cwd: string | null,
+  platform: PathPlatform,
+): string[] {
   if (item.kind !== "text") return [];
   const cached = mentions.get(item);
-  if (cached && cached.cwd === cwd) return cached.paths;
+  if (cached && cached.cwd === cwd && cached.platform === platform) {
+    return cached.paths;
+  }
   // As the markdown marks them: a path under a folder with a space
   // (`…\Claude Desktop\x.png`) is one mention, not also a relative one.
   const seen = new Set<string>();
   const paths: string[] = [];
-  for (const { path } of splitImagePaths(item.text, cwd)) {
+  for (const { path } of splitImagePaths(item.text, cwd, platform)) {
     if (!path || seen.has(imagePathKey(path))) continue;
     seen.add(imagePathKey(path));
     if (paths.push(path) >= MAX_NAMED) break;
   }
-  mentions.set(item, { cwd, paths });
+  mentions.set(item, { cwd, platform, paths });
   return paths;
 }
 
 /** A user message as its frame shows it (`messageCards`), by item. */
 const userViews = new WeakMap<
   ChatItem,
-  { cwd: string | null; view: UserMessageView }
+  { cwd: string | null; platform: PathPlatform; view: UserMessageView }
 >();
 
 export interface UserMessageView {
@@ -76,20 +82,23 @@ export interface UserMessageView {
 export function userMessageView(
   item: ChatItem,
   cwd: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): UserMessageView {
   if (item.kind !== "user") return { text: "", paths: [], named: [] };
   const cached = userViews.get(item);
-  if (cached && cached.cwd === cwd) return cached.view;
-  const cards = messageCards(item.text);
+  if (cached && cached.cwd === cwd && cached.platform === platform) {
+    return cached.view;
+  }
+  const cards = messageCards(item.text, platform);
   const seen = new Set(cards.paths.map(imagePathKey));
   const named: string[] = [];
-  for (const { path } of splitImagePaths(cards.text, cwd)) {
+  for (const { path } of splitImagePaths(cards.text, cwd, platform)) {
     if (!path || seen.has(imagePathKey(path))) continue;
     seen.add(imagePathKey(path));
     if (named.push(path) >= MAX_NAMED) break;
   }
   const view = { text: cards.text, paths: cards.paths, named };
-  userViews.set(item, { cwd, view });
+  userViews.set(item, { cwd, platform, view });
   return view;
 }
 
@@ -111,13 +120,14 @@ const LINK_TARGET_RE = /\]\((?:<[^>\n]*>|[^)\n]*)\)/g;
 export function drawnImageKeys(
   markdown: string,
   cwd: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): Set<string> {
   const keys = new Set<string>();
   const add = (text: string, alone = false) => {
-    const segments = splitImagePaths(text, cwd);
+    const segments = splitImagePaths(text, cwd, platform);
     if (alone && !(segments.length === 1 && segments[0].path)) return;
     for (const { path } of segments) {
-      if (path && !isVideoPath(path)) keys.add(imagePathKey(path));
+      if (path && !isVideoPath(path, platform)) keys.add(imagePathKey(path));
     }
   };
   add(
@@ -137,10 +147,16 @@ export function drawnImageKeys(
  * sentences don't show as minis (`drawnImageKeys`, the user's ask of
  * 01/11/2026). The lightbox still walks them all.
  */
-export function stripRefs(refs: ImageRef[], drawn: Set<string>): ImageRef[] {
+export function stripRefs(
+  refs: ImageRef[],
+  drawn: Set<string>,
+  platform: PathPlatform = currentPathPlatform,
+): ImageRef[] {
   return refs.filter(
     (ref) =>
-      !!ref.url || isVideoPath(ref.path) || !drawn.has(imagePathKey(ref.path)),
+      !!ref.url ||
+      isVideoPath(ref.path, platform) ||
+      !drawn.has(imagePathKey(ref.path)),
   );
 }
 
@@ -190,8 +206,11 @@ export function toolImagePath(
 export function workImagePaths(
   units: FoldedUnit[],
   cwd: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): string[] {
-  return lineImagePaths(activityTools(units), (t) => toolImagePath(t, cwd));
+  return lineImagePaths(activityTools(units), (t) =>
+    toolImagePath(t, cwd, platform),
+  );
 }
 
 /** A message's strip, then the images of its tools it doesn't hold yet. */
@@ -232,6 +251,7 @@ export interface ChatGallery {
 export function chatGallery(
   items: ChatItem[],
   cwd: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): ChatGallery {
   const all: ImageRef[] = [];
   const byItem = new Map<string, ImageRef[]>();
@@ -248,14 +268,18 @@ export function chatGallery(
       );
       pasted += item.images;
       // Its cards: the images and videos among them.
-      const view = userMessageView(item, cwd);
+      const view = userMessageView(item, cwd, platform);
       for (const path of [...view.paths, ...view.named]) {
-        if (isImagePath(path) || isVideoPath(path)) refs.push({ path });
+        if (isImagePath(path, platform) || isVideoPath(path, platform)) {
+          refs.push({ path });
+        }
       }
     }
-    for (const path of mentionedPaths(item, cwd)) refs.push({ path });
+    for (const path of mentionedPaths(item, cwd, platform)) {
+      refs.push({ path });
+    }
     // An image a tool looks at or makes: the lightbox's ←/→ walk it too.
-    const shown = toolImagePath(item, cwd);
+    const shown = toolImagePath(item, cwd, platform);
     if (shown) refs.push({ path: shown });
     if (refs.length === 0) continue;
     byItem.set(item.id, refs);

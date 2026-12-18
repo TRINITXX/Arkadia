@@ -12,11 +12,11 @@ import {
  * Renders `text` through the very pipeline the modern view uses, turning each
  * marked path into an `<img>` so the assertions can read it back.
  */
-function render(text: string, baseDir?: string) {
+function render(text: string, baseDir?: string, platform?: "windows" | "mac") {
   return renderToStaticMarkup(
     createElement(Markdown, {
       rehypePlugins: [
-        [rehypeInlineImages, { source: text, baseDir }],
+        [rehypeInlineImages, { source: text, baseDir, platform }],
       ] as never[],
       components: {
         span: ({ node, children }) => {
@@ -39,6 +39,23 @@ describe("rehypeInlineImages", () => {
     // path has lost the separator before `.screenshots` and points nowhere.
     const html = render("- C:\\proj\\.screenshots\\shot.png\n");
     expect(html).toContain('src="C:\\proj\\.screenshots\\shot.png"');
+  });
+
+  it("marks the paths of the pane's platform, not this machine's", () => {
+    const mac = render(
+      "voir /Users/me/p/x.png et C:\\a\\y.png",
+      undefined,
+      "mac",
+    );
+    expect(mac).toContain('src="/Users/me/p/x.png"');
+    expect(mac).not.toContain('src="C:');
+    const win = render(
+      "voir /Users/me/p/x.png et C:\\a\\y.png",
+      undefined,
+      "windows",
+    );
+    expect(win).toContain('src="C:\\a\\y.png"');
+    expect(win).not.toContain('src="/Users');
   });
 
   it("marks a path in a paragraph and leaves the prose in place", () => {

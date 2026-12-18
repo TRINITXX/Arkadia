@@ -77,7 +77,13 @@ export type PeerCommand =
   /** The terminal's input rail, a pane named by `paneId`. */
   | "messages_only_get"
   | "messages_only_set"
-  | "read_last_code_block";
+  | "read_last_code_block"
+  /** One part of an image or video of a chat, for the other machine's view
+   *  (`src/lib/peerMedia.ts`). */
+  | "peer_media_read"
+  /** Whether a path a chat shows is a file or a folder on the machine that
+   *  holds the pane (`{ paneId, path }`, answers a boolean). */
+  | "peer_path_exists";
 
 /** What pc1 sends a peer link, besides the client device's messages. */
 export type PeerServerMsg =

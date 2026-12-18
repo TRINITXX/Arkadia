@@ -11,6 +11,7 @@ import { LinkCardsContext, type LinkCards } from "@/lib/linkCards";
 import type { AttachmentSource } from "@/components/chat/chat-attachment-card";
 import { drawnImageKeys, userMessageView } from "@/lib/chat/chatImages";
 import { imagePathKey, isVideoPath } from "@/lib/imagePaths";
+import { usePaneMedia } from "@/lib/peerMedia";
 import type { ChatItem } from "@/lib/chat/chatState";
 import type { ImageRef } from "@/lib/imageGallery";
 
@@ -34,7 +35,8 @@ export function ChatUserBody({
   onOpen: (content: LightboxContent) => void;
   onToast?: ToastFn;
 }) {
-  const view = userMessageView(item, cwd);
+  const { platform } = usePaneMedia();
+  const view = userMessageView(item, cwd, platform);
   // The texts it sent from tags (`chatPastes`): tags again, their text on
   // hover (the user's pick 1 of 01/11/2026), as links the markdown draws
   // through the cards it already knows (`LinkCardsContext`). The iPhone's
@@ -47,7 +49,10 @@ export function ChatUserBody({
     () => withPasteTags(view.text, pasted),
     [pasted, view.text],
   );
-  const drawn = useMemo(() => drawnImageKeys(shown, cwd), [shown, cwd]);
+  const drawn = useMemo(
+    () => drawnImageKeys(shown, cwd, platform),
+    [shown, cwd, platform],
+  );
   const sources = useMemo<AttachmentSource[]>(
     () => [
       ...refs.flatMap((ref) =>
@@ -68,7 +73,10 @@ export function ChatUserBody({
       // an image its shown text doesn't draw (in a code, in a pasted
       // text's tag), gets its card once found, else nothing more.
       ...view.named
-        .filter((path) => isVideoPath(path) || !drawn.has(imagePathKey(path)))
+        .filter(
+          (path) =>
+            isVideoPath(path, platform) || !drawn.has(imagePathKey(path)),
+        )
         .map((path) => ({
           kind: "path" as const,
           key: path,
@@ -76,7 +84,7 @@ export function ChatUserBody({
           quiet: true,
         })),
     ],
-    [refs, view.paths, view.named, drawn],
+    [refs, view.paths, view.named, drawn, platform],
   );
   const outer = useContext(LinkCardsContext);
   const cards = useMemo<LinkCards | null>(() => {

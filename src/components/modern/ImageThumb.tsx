@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { fetchImageUrl } from "@/lib/imageUrlCache";
 import { isVideoPath } from "@/lib/imagePaths";
+import { usePaneMedia, type PaneMedia } from "@/lib/peerMedia";
 import type { ImageRef } from "@/lib/imageRef";
 import { VideoThumb } from "@/components/modern/VideoThumb";
 
@@ -11,6 +12,9 @@ export type LightboxContent =
    * `path` places the image in the conversation gallery (arrow navigation);
    * `caption` is the prose around the mention that was clicked. `gallery`:
    * a walk of its own (a chat visual's images) in place of the conversation's.
+   * `media`: where the file is when it is not the pane's (an input's card of
+   * a chat of the other machine: this machine's file); the lightbox reads it
+   * there and walks no gallery of the other machine's.
    */
   | {
       kind: "image";
@@ -18,9 +22,16 @@ export type LightboxContent =
       path?: string;
       caption?: string;
       gallery?: ImageRef[];
+      media?: PaneMedia;
     }
   /** `poster` is the still the thumbnail showed, held up while it loads. */
-  | { kind: "video"; path: string; poster?: string; caption?: string }
+  | {
+      kind: "video";
+      path: string;
+      poster?: string;
+      caption?: string;
+      media?: PaneMedia;
+    }
   | { kind: "svg"; html: string };
 
 interface ImageThumbProps {
@@ -40,6 +51,7 @@ export const ImageThumb = memo(function ImageThumb({
   mediaType,
   onOpen,
 }: ImageThumbProps) {
+  const { remoteId } = usePaneMedia();
   const ref = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -52,7 +64,7 @@ export const ImageThumb = memo(function ImageThumb({
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
         io.disconnect();
-        void fetchImageUrl(path, mediaType).then((u) => {
+        void fetchImageUrl(path, mediaType, remoteId).then((u) => {
           if (!active) return;
           if (u) setUrl(u);
           else setFailed(true);
@@ -65,7 +77,7 @@ export const ImageThumb = memo(function ImageThumb({
       active = false;
       io.disconnect();
     };
-  }, [path, mediaType]);
+  }, [path, mediaType, remoteId]);
 
   if (failed) return null;
   if (!url) {
@@ -111,6 +123,7 @@ export const InlineImage = memo(function InlineImage({
   caption?: string;
   onOpen: (content: LightboxContent) => void;
 }) {
+  const { remoteId } = usePaneMedia();
   const ref = useRef<HTMLSpanElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -124,7 +137,7 @@ export const InlineImage = memo(function InlineImage({
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
         io.disconnect();
-        void fetchImageUrl(path).then((u) => {
+        void fetchImageUrl(path, undefined, remoteId).then((u) => {
           if (!active) return;
           if (u) setUrl(u);
           else setFailed(true);
@@ -137,7 +150,7 @@ export const InlineImage = memo(function InlineImage({
       active = false;
       io.disconnect();
     };
-  }, [path]);
+  }, [path, remoteId]);
 
   if (failed || !url) {
     return (
@@ -180,11 +193,12 @@ export function ThumbStrip({
   paths: { path: string; mediaType?: string }[];
   onOpen: (content: LightboxContent) => void;
 }) {
+  const { platform } = usePaneMedia();
   if (paths.length === 0) return null;
   return (
     <div className="modern-thumbs">
       {paths.map((p) =>
-        isVideoPath(p.path) ? (
+        isVideoPath(p.path, platform) ? (
           <VideoThumb key={p.path} path={p.path} onOpen={onOpen} />
         ) : (
           <ImageThumb

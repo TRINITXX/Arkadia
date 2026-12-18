@@ -10,6 +10,7 @@ import { openPath, type ToastFn } from "@/components/modern/MarkdownContent";
 import { ChatDiffRows } from "@/components/chat/chat-diff-rows";
 import { editDiff } from "@/lib/chat/chatDiff";
 import type { ToolItem } from "@/lib/chat/chatGroups";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /** A path as read from the session's folder. */
 function shortPath(path: string, cwd: string | null): string {
@@ -32,6 +33,7 @@ export function ChatEditCard({
   /** « Ouvrir le fichier » failing says so. */
   onToast?: ToastFn;
 }) {
+  const media = usePaneMedia();
   // The real diff once the result is in (line numbers, context), else the input's.
   const patch = tool.result?.detail?.patch;
   const diff = useMemo(
@@ -62,7 +64,7 @@ export function ChatEditCard({
             aria-label="Ouvrir le fichier"
             onClick={(e) => {
               e.stopPropagation();
-              openPath(path, onToast);
+              openPath(path, onToast, media);
             }}
           >
             <SquareArrowOutUpRight />

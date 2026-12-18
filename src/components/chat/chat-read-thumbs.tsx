@@ -4,6 +4,7 @@ import { fileName } from "@/lib/chat/chatAttachments";
 import type { ToolItem } from "@/lib/chat/chatGroups";
 import { lineImagePaths, readImagePath } from "@/lib/chat/chatImages";
 import { useChatLightbox } from "@/lib/chat/chatLightbox";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /**
  * Thumbnails of the images Claude read in these calls (`Read` of an image
@@ -11,7 +12,11 @@ import { useChatLightbox } from "@/lib/chat/chatLightbox";
  * « 1 fichier lu · lit [capture] ».
  */
 export function ChatReadThumbs({ tools }: { tools: ToolItem[] }) {
-  const paths = useMemo(() => lineImagePaths(tools, readImagePath), [tools]);
+  const { platform } = usePaneMedia();
+  const paths = useMemo(
+    () => lineImagePaths(tools, (t) => readImagePath(t, platform)),
+    [tools, platform],
+  );
   return <ChatThumbStrip paths={paths} />;
 }
 
@@ -29,6 +34,7 @@ export function ChatThumbStrip({
   imagesOnly?: boolean;
 }) {
   const onOpen = useChatLightbox();
+  const { platform } = usePaneMedia();
   if (paths.length === 0) return null;
   return (
     <span className="chat-read-thumbs">
@@ -38,11 +44,11 @@ export function ChatThumbStrip({
             key={path}
             path={path}
             onOpen={onOpen}
-            fallback={imagesOnly ? null : fileName(path)}
+            fallback={imagesOnly ? null : fileName(path, platform)}
           />
         ) : imagesOnly ? null : (
           <span key={path} className="chat-read-alt">
-            {fileName(path)}
+            {fileName(path, platform)}
           </span>
         ),
       )}

@@ -7,6 +7,7 @@ import {
   useDraftFilePicker,
 } from "@/lib/chat/useDraftFilePicker";
 import { useChatLayer } from "@/lib/chat/useChatLayers";
+import { LOCAL_MEDIA, PaneMediaContext } from "@/lib/peerMedia";
 
 /**
  * The terminal rail's buttons (`PaneInputRail`) in the chat's input, with
@@ -44,13 +45,17 @@ export function ChatRailActions({
       onMouseDown={(e) => e.preventDefault()}
     >
       {picking && (
-        <FilePicker
-          onInsert={insert}
-          onClose={close}
-          bottom={PICKER_GAP_PX}
-          maxHeight={room}
-          above
-        />
+        // This machine's files (`list_recent_files`), in a chat of the other
+        // machine too: its hover preview reads them here.
+        <PaneMediaContext.Provider value={LOCAL_MEDIA}>
+          <FilePicker
+            onInsert={insert}
+            onClose={close}
+            bottom={PICKER_GAP_PX}
+            maxHeight={room}
+            above
+          />
+        </PaneMediaContext.Provider>
       )}
       <button
         type="button"

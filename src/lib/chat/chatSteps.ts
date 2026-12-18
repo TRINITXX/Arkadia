@@ -2,7 +2,11 @@ import type { JsonObject } from "@/lib/chat/chatProtocol";
 import { toolLabel, toolRunning, type ToolItem } from "@/lib/chat/chatGroups";
 import { readImagePath } from "@/lib/chat/chatImages";
 import { isVisualTool } from "@/lib/chat/chatVisual";
-import { shortenHome } from "@/lib/paths";
+import {
+  currentPathPlatform,
+  shortenHome,
+  type PathPlatform,
+} from "@/lib/paths";
 import type { LivePhase, LiveTool } from "@/lib/chat/chatState";
 
 /**
@@ -164,11 +168,12 @@ export function lastStep(tools: ToolItem[], cwd: string | null): string {
 export function workTail(
   tools: ToolItem[],
   cwd: string | null,
+  platform: PathPlatform = currentPathPlatform,
 ): { last: string; failed: number } {
   const step = lastStep(tools, cwd);
   const lastTool = tools[tools.length - 1];
   return {
-    last: step && lastTool && readImagePath(lastTool) ? "lit" : step,
+    last: step && lastTool && readImagePath(lastTool, platform) ? "lit" : step,
     failed: tools.filter((t) => t.result?.isError).length,
   };
 }

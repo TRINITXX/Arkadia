@@ -454,6 +454,7 @@ export function ChatQuestionPanel({
                     url: img.url,
                     name: `Image collée ${img.n ?? ""}`.trim(),
                   }))}
+                  local
                   onOpen={onOpen}
                   onRemove={(id) => dropImage(step, id)}
                 />

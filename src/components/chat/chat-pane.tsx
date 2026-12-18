@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ToastFn } from "@/components/modern/MarkdownContent";
 import { ChatView } from "@/components/chat/chat-view";
 import {
@@ -13,6 +13,8 @@ import { useChatSdkActions } from "@/lib/chat/useChatSdkActions";
 import { useChatSession } from "@/lib/chat/useChatSession";
 import { useShellOutputs } from "@/lib/chat/useShellOutputs";
 import { useSlashActions } from "@/lib/chat/useSlashActions";
+import { isRemote } from "@/lib/paneTransport";
+import { PaneMediaContext, paneMediaOf } from "@/lib/peerMedia";
 import { useHiddenVoice } from "@/lib/useHiddenVoice";
 import type { PaneChat, PaneState } from "@/types";
 
@@ -142,49 +144,58 @@ export function ChatPane({
     onSlashInfo,
   );
 
+  // Where the files its chat names live: this machine's, or the other's
+  // (`peerMedia`), for every image and video of the view, lightbox included.
+  const media = useMemo(
+    () => paneMediaOf(pane.id, isRemote(pane.id)),
+    [pane.id],
+  );
+
   return (
-    <ChatView
-      state={state}
-      paneId={pane.id}
-      accountId={pane.accountId}
-      agents={session.agents}
-      cwd={chat.cwd}
-      isActive={isActive}
-      onActivate={onActivate}
-      onSend={session.send}
-      onInterrupt={session.interrupt}
-      onAnswer={session.answer}
-      onMode={session.setMode}
-      onModel={session.setModel}
-      onOpenAgent={session.openAgent}
-      onRestart={session.restart}
-      hidden={!shown}
-      onWake={session.wake}
-      onBash={session.bash}
-      onStopBash={session.stopBash}
-      draft={draft}
-      onDraft={setDraft}
-      voice={voice}
-      keepAccount={chat.keepAccount}
-      onKeepAccount={(on) => onKeepAccount(pane.id, on)}
-      onHidden={onHidden}
-      onToast={onToast}
-      slashActions={slashActions}
-      memoryKey={pane.id}
-      startup={startupPhase(
-        state,
-        !!(chat.resume || chat.continue),
-        // Asleep till its first session: the welcome stays while it wakes,
-        // once the server said it sleeps (its list asked before that would
-        // reach a chat it doesn't know yet).
-        state.asleep || (!!chat.asleep && knownAsleep),
-      )}
-      onLoadOlder={session.loadOlder}
-      onBackground={session.background}
-      onStopTask={session.stopTask}
-      onShellOutput={session.taskOutput}
-      shellOutputs={shellOutputs}
-      sdkActions={sdkActions}
-    />
+    <PaneMediaContext.Provider value={media}>
+      <ChatView
+        state={state}
+        paneId={pane.id}
+        accountId={pane.accountId}
+        agents={session.agents}
+        cwd={chat.cwd}
+        isActive={isActive}
+        onActivate={onActivate}
+        onSend={session.send}
+        onInterrupt={session.interrupt}
+        onAnswer={session.answer}
+        onMode={session.setMode}
+        onModel={session.setModel}
+        onOpenAgent={session.openAgent}
+        onRestart={session.restart}
+        hidden={!shown}
+        onWake={session.wake}
+        onBash={session.bash}
+        onStopBash={session.stopBash}
+        draft={draft}
+        onDraft={setDraft}
+        voice={voice}
+        keepAccount={chat.keepAccount}
+        onKeepAccount={(on) => onKeepAccount(pane.id, on)}
+        onHidden={onHidden}
+        onToast={onToast}
+        slashActions={slashActions}
+        memoryKey={pane.id}
+        startup={startupPhase(
+          state,
+          !!(chat.resume || chat.continue),
+          // Asleep till its first session: the welcome stays while it wakes,
+          // once the server said it sleeps (its list asked before that would
+          // reach a chat it doesn't know yet).
+          state.asleep || (!!chat.asleep && knownAsleep),
+        )}
+        onLoadOlder={session.loadOlder}
+        onBackground={session.background}
+        onStopTask={session.stopTask}
+        onShellOutput={session.taskOutput}
+        shellOutputs={shellOutputs}
+        sdkActions={sdkActions}
+      />
+    </PaneMediaContext.Provider>
   );
 }

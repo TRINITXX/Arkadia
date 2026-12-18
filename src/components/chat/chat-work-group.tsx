@@ -4,6 +4,7 @@ import { ChatReadThumbs } from "@/components/chat/chat-read-thumbs";
 import { ChatToolRow } from "@/components/chat/chat-tool-row";
 import { workSummary, type ToolItem } from "@/lib/chat/chatGroups";
 import { workTail } from "@/lib/chat/chatSteps";
+import { usePaneMedia } from "@/lib/peerMedia";
 
 /**
  * A run of tool calls folded into one quiet line, its last call in words
@@ -18,8 +19,9 @@ export function ChatWorkGroup({
   tools: ToolItem[];
   cwd: string | null;
 }) {
+  const { platform } = usePaneMedia();
   const [open, setOpen] = useState(false);
-  const { last, failed } = workTail(tools, cwd);
+  const { last, failed } = workTail(tools, cwd, platform);
   return (
     <div className="chat-unit">
       <div className="chat-line" onClick={() => setOpen((o) => !o)}>
