@@ -314,7 +314,7 @@ Transversal :
 - CSP : les formes `http://ipc.localhost`, `http://arkmedia.localhost`, `http://arkvisual.localhost` sont propres à Windows. Sur macOS : `ipc:` et `arkmedia://localhost`. À corriger aussi dans les URL construites côté `src/`.
 - Ajouter un `src-tauri/Info.plist` (micro, et capture audio si process tap).
 - Signature : build local sans notarisation. Une signature ad hoc change à chaque build et fait perdre les permissions Accessibilité et Enregistrement d'écran : prendre un certificat auto-signé stable.
-- Terminal : `portable-pty` est multiplateforme. Le rendu WebGPU (`crates/terminal-renderer`) est un réglage, coupé par défaut (`useWebGPU: false`, `src/store.ts`). Le rendu normal (`Terminal`) n'en dépend pas. WebGPU dans WKWebView demanderait macOS 26, non vérifié.
+- Terminal : `portable-pty` est multiplateforme. Le rendu WebGPU (`crates/terminal-renderer`) est un réglage, coupé par défaut (`useWebGPU: false`, `src/store.ts`). Le rendu normal (`Terminal`) n'en dépend pas. Vérifié le 18/12/2026 sur le Mac (macOS 27.2) : WKWebView donne un adaptateur et un device WebGPU. Le rendu HTML n'a ni recherche (Cmd+F), ni images, ni chemins cliquables : le Mac doit avoir « Renderer GPU » coché comme pc1.
 
 ## Interface (`src/`, `chat-server/`)
 
