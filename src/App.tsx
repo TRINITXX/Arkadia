@@ -169,7 +169,14 @@ import {
   updateTreeRatio,
 } from "@/lib/paneTree";
 import { measureCellSize } from "@/lib/cellSize";
-import { focusPaneElement } from "@/lib/paneFocus";
+import { focusPaneElement, refocusPaneElement } from "@/lib/paneFocus";
+import { focusIsFree, focusOf } from "@/lib/chat/chatFocus";
+import {
+  pasteClipboardImage,
+  sendToPaneOwner,
+  sourcesOfPaths,
+  typePathsInPane,
+} from "@/lib/sendToPaneOwner";
 import { DEFAULT_CUSTOM_PALETTE, resolveActivePalette } from "@/lib/palettes";
 import { resolveBackground } from "@/lib/backgrounds";
 import {
@@ -1073,12 +1080,26 @@ export function App() {
       return;
     }
     // Alt+V pastes the clipboard of the machine Claude runs on: the capture
-    // is on this one, and no link carries an image to the other.
+    // is on this one. For the other machine's Claude it goes over, and its
+    // path there is typed in.
     if (!local) {
-      pushToast(
-        "info",
-        "Capture copiée sur cette machine : le Claude de l'autre machine ne peut pas la coller",
-      );
+      // The send may take a while: the keyboard goes to the pane only if
+      // the tab and its active pane are still the ones shown and the user
+      // did not go elsewhere meanwhile.
+      const tabId = tab.id;
+      const activeAtStart = activePaneIdRef.current;
+      void pasteClipboardImage(paneId, pushToast).then((sent) => {
+        if (!sent) {
+          pushToast("error", "Aucune image dans le presse-papiers");
+          return;
+        }
+        refocusPaneElement(
+          paneId,
+          () =>
+            activeTabIdRef.current === tabId &&
+            activePaneIdRef.current === activeAtStart,
+        );
+      });
       return;
     }
     focusPaneElement(paneId);
@@ -3868,21 +3889,67 @@ export function App() {
           }
         }
         if (!targetPaneId) return;
+        const dropped = targetPaneId;
+        const isChat = !!targetEl?.querySelector(".chat-root");
+        // A file of this machine means nothing to the other one's Claude: it
+        // goes over to the machine that holds the pane, and its path there
+        // is what the pane gets (a chat's cards, a terminal's prompt).
+        if (isRemote(dropped)) {
+          void (async () => {
+            const sent = await sendToPaneOwner(
+              dropped,
+              sourcesOfPaths(paths),
+              pushToast,
+            );
+            // The pane went meanwhile (closed, or no longer the other
+            // machine's): nothing to put in.
+            if (sent.length === 0 || !isRemote(dropped)) return;
+            // The send may take minutes: the paths still go in, but the
+            // keyboard comes back only to the pane still active, and only
+            // if the user did not go elsewhere meanwhile (`focusIsFree`).
+            const stillActive = () => dropped === activePaneIdRef.current;
+            if (isChat) {
+              // Into the draft even with the pane unmounted (another project
+              // on screen): it is kept outside React (`setDraft`).
+              const area = targetEl?.isConnected
+                ? targetEl.querySelector<HTMLTextAreaElement>(
+                    ".chat-box textarea",
+                  )
+                : null;
+              dropPathsInChat(
+                dropped,
+                sent,
+                area,
+                stillActive() && focusIsFree(focusOf(area)),
+              );
+              return;
+            }
+            try {
+              await typePathsInPane(dropped, sent, pushToast);
+            } catch {
+              pushToast("error", "Chemin non saisi dans le terminal.");
+              return;
+            }
+            refocusPaneElement(dropped, stillActive);
+          })();
+          return;
+        }
         // A chat pane has no terminal: the paths go into its draft.
-        if (targetEl?.querySelector(".chat-root")) {
+        if (isChat) {
           dropPathsInChat(
             targetPaneId,
             paths,
-            targetEl.querySelector<HTMLTextAreaElement>(".chat-box textarea"),
+            targetEl?.querySelector<HTMLTextAreaElement>(
+              ".chat-box textarea",
+            ) ?? null,
             targetPaneId === activePaneIdRef.current,
           );
           return;
         }
         // Quoted for the pane's shell: a file's name must never run a
         // command (`shellQuote`).
-        // pc1 runs pwsh and the Mac zsh; a remote pane runs the other
-        // machine's shell.
-        const shell = isRemote(targetPaneId) === isMacOS ? "pwsh" : "posix";
+        // pc1 runs pwsh and the Mac zsh.
+        const shell = isMacOS ? "posix" : "pwsh";
         const { text, refused } = quotePathsForShell(paths, shell);
         const notice = refusedPathsNotice(refused);
         if (notice) pushToast("error", notice);

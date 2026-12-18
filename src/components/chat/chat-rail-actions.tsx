@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useMemo, type RefObject } from "react";
 import { Images } from "lucide-react";
 import { FilePicker, prefetchPhotos } from "@/components/FilePicker";
 import type { ChatDraft } from "@/lib/chat/chatDrafts";
@@ -7,7 +7,8 @@ import {
   useDraftFilePicker,
 } from "@/lib/chat/useDraftFilePicker";
 import { useChatLayer } from "@/lib/chat/useChatLayers";
-import { LOCAL_MEDIA, PaneMediaContext } from "@/lib/peerMedia";
+import { LOCAL_MEDIA, PaneMediaContext, usePaneMedia } from "@/lib/peerMedia";
+import type { Notify } from "@/lib/sendToPaneOwner";
 
 /**
  * The terminal rail's buttons (`PaneInputRail`) in the chat's input, with
@@ -19,13 +20,25 @@ export function ChatRailActions({
   onDraft,
   areaRef,
   active,
+  onToast,
 }: {
   onDraft: React.Dispatch<React.SetStateAction<ChatDraft>>;
   /** The input: it keeps the focus, the picked files go above it as cards. */
   areaRef: RefObject<HTMLTextAreaElement | null>;
   /** The pane is the active one and on screen (the file picker closes otherwise). */
   active: boolean;
+  /** Where a file's trip to the other machine is told. */
+  onToast?: Notify;
 }) {
+  // A chat of the other machine: the files picked go over to it.
+  const { remoteId } = usePaneMedia();
+  const remote = useMemo(
+    () =>
+      remoteId
+        ? { paneId: remoteId, notify: onToast ?? (() => {}) }
+        : undefined,
+    [remoteId, onToast],
+  );
   const {
     open: picking,
     room,
@@ -33,7 +46,7 @@ export function ChatRailActions({
     show,
     close,
     insert,
-  } = useDraftFilePicker(areaRef, onDraft, active);
+  } = useDraftFilePicker(areaRef, onDraft, active, remote);
   // Esc with the focus back in the input closes it, not Claude's turn.
   useChatLayer(picking, close);
 

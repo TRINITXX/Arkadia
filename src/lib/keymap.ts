@@ -63,6 +63,40 @@ export function clipboardChord(
 }
 
 /**
+ * Alt+V (Option+V on the Mac, whose `key` is the composed « √ »): what Claude
+ * Code reads as « paste the clipboard's image ». The key's place (`code`)
+ * only counts on the Mac: elsewhere Alt leaves the letter as typed, and
+ * `KeyV` is another letter on some layouts (Dvorak's K).
+ */
+export function isImagePasteKey(
+  e: Pick<
+    React.KeyboardEvent,
+    "ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "key" | "code"
+  >,
+  mac: boolean = isMacOS,
+): boolean {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return false;
+  if (e.key.toLowerCase() === "v") return true;
+  return mac && e.code === "KeyV";
+}
+
+/**
+ * Whether a key goes to a field the user types in (the search box a
+ * terminal opens on Ctrl+F, any input, text area or editable element)
+ * rather than to the terminal itself.
+ */
+export function isTextEntry(target: EventTarget | null): boolean {
+  const el = target as { tagName?: unknown; isContentEditable?: unknown };
+  if (!el) return false;
+  if (el.isContentEditable === true) return true;
+  return (
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT"
+  );
+}
+
+/**
  * Mac terminal habits. `undefined` means the key has no Mac-specific meaning
  * and goes through the common mapping; `null` means it sends nothing.
  */

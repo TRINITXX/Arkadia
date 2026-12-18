@@ -2,6 +2,12 @@ import { useCallback } from "react";
 import { backendInvoke } from "@/lib/bridge";
 import { attachPaths, pastedPaths } from "@/lib/chat/chatAttachments";
 import type { ChatDraft } from "@/lib/chat/chatDrafts";
+import { isRemote } from "@/lib/paneTransport";
+import {
+  sendToPaneOwner,
+  sourcesOfPaths,
+  type Notify,
+} from "@/lib/sendToPaneOwner";
 
 /** True when the file or folder exists, as written (`path_exists`): never a
  *  file to create, which `resolve_path_in_pane` also answers for. */
@@ -13,9 +19,12 @@ function exists(path: string): Promise<boolean> {
  * Text pasted in the chat's input that is only paths (`pastedPaths`): cards
  * above the input once they all exist on disk, else the text lands where the
  * caret was, as any paste. Returns true when it took the paste.
+ * `remote`: the chat is the other machine's (`paneId`): the files, this
+ * machine's, go over to it and their paths there become the cards.
  */
 export function usePastedPaths(
   onDraft: React.Dispatch<React.SetStateAction<ChatDraft>>,
+  remote?: { paneId: string; notify: Notify },
 ) {
   return useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>): boolean => {
@@ -31,7 +40,20 @@ export function usePastedPaths(
         // would bring its draft back.
         if (!area.isConnected) return;
         if (found.every(Boolean)) {
-          onDraft((d) => attachPaths(d, paths));
+          if (!remote) {
+            onDraft((d) => attachPaths(d, paths));
+            return;
+          }
+          const { paneId, notify } = remote;
+          void sendToPaneOwner(paneId, sourcesOfPaths(paths), notify).then(
+            (sent) => {
+              // The pane closed meanwhile: its draft stays gone. Merely
+              // unmounted (another project on screen), its draft, kept
+              // outside React, still takes the cards.
+              if (sent.length === 0 || !isRemote(paneId)) return;
+              onDraft((d) => attachPaths(d, sent));
+            },
+          );
           return;
         }
         // Not files after all: the paste as typed, on the draft of now.
@@ -50,6 +72,6 @@ export function usePastedPaths(
       });
       return true;
     },
-    [onDraft],
+    [onDraft, remote],
   );
 }

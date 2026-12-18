@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { PaneInputRail } from "@/components/PaneInputRail";
 import { useRemoteDictation } from "@/lib/useRemoteDictation";
+import { useRemoteImagePaste } from "@/lib/useRemoteImagePaste";
 import type { TerminalFont } from "@/types";
 
 /**
@@ -8,11 +9,13 @@ import type { TerminalFont } from "@/types";
  * the Mac, the Mac's on pc1) dictates with this machine's microphone
  * (`useRemoteDictation`): its held space and the rail's microphone are this
  * machine's, never the other's. For a local pane this is the plain wrapper
- * it was.
+ * it was. Alt+V on such a pane sends this machine's clipboard image over
+ * (`useRemoteImagePaste`).
  */
 export function TerminalLeaf({
   paneId,
   terminal,
+  isActive,
   showRail,
   font,
   useWebGPU,
@@ -20,6 +23,8 @@ export function TerminalLeaf({
 }: {
   paneId: string;
   terminal: ReactNode;
+  /** The active pane of its tab. */
+  isActive: boolean;
   showRail: boolean;
   font: TerminalFont;
   useWebGPU: boolean;
@@ -28,11 +33,17 @@ export function TerminalLeaf({
   const dictation = useRemoteDictation(paneId, (message) =>
     onToast?.("error", message),
   );
+  const notify = (level: "info" | "error", message: string) =>
+    onToast?.(level, message);
+  const imagePaste = useRemoteImagePaste(paneId, isActive, notify);
   return (
     <div
       className="relative h-full w-full"
-      // Capture: before the terminal turns the space into bytes.
-      onKeyDownCapture={dictation.onKeyDownCapture}
+      // Capture: before the terminal turns the key into bytes.
+      onKeyDownCapture={(e) => {
+        dictation.onKeyDownCapture(e);
+        if (!e.isPropagationStopped()) imagePaste.onKeyDownCapture(e);
+      }}
     >
       {terminal}
       {showRail && (

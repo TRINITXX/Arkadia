@@ -18,6 +18,7 @@ import {
 } from "@/lib/chat/chatAttachments";
 import { usePastedPaths } from "@/lib/chat/usePastedPaths";
 import { altClick } from "@/lib/platform";
+import { usePaneMedia } from "@/lib/peerMedia";
 import type { ActionButton } from "@/types";
 import { ChatCommandsMenu } from "@/components/chat/chat-commands-menu";
 import { ChatRailActions } from "@/components/chat/chat-rail-actions";
@@ -312,7 +313,17 @@ export function ChatComposer({
     });
   };
 
-  const pastePaths = usePastedPaths(onDraft);
+  // A chat of the other machine: the files of this one go over to it, the
+  // cards then name their place there (`peerFiles`).
+  const { remoteId } = usePaneMedia();
+  const remote = useMemo(
+    () =>
+      remoteId
+        ? { paneId: remoteId, notify: onToast ?? (() => {}) }
+        : undefined,
+    [remoteId, onToast],
+  );
+  const pastePaths = usePastedPaths(onDraft, remote);
   // Pasted images first, then the files, as the user's frame shows them.
   const cards = useMemo<AttachmentSource[]>(
     () => [
@@ -577,7 +588,7 @@ export function ChatComposer({
       <ChatSlashMenu menu={slashMenu} />
       <ChatAttachments
         sources={cards}
-        local
+        local={!remoteId}
         onOpen={(content) => onOpen?.(content)}
         onRemove={removeCard}
         onToast={onToast}
@@ -711,6 +722,7 @@ export function ChatComposer({
             onDraft={onDraft}
             areaRef={areaRef}
             active={active}
+            onToast={onToast}
           />
           {keepLock && (
             <button

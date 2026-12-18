@@ -4,6 +4,9 @@ import {
   PEER_UPLOAD_MAX,
   PEER_UPLOAD_PART,
   sendFileToPeer,
+  type FilePart,
+  type FileParts,
+  type PartRefusal,
 } from "@/lib/peerUpload";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -38,6 +41,26 @@ function sized(size: number): Blob {
   Object.defineProperty(blob, "size", { value: size });
   return blob;
 }
+
+/** A file read part after part, `parts` answering each read in turn; the
+ *  reads are logged in `log` next to the sends. */
+function partsOf(
+  parts: (FilePart | { refused: PartRefusal })[],
+  log: string[] = [],
+): FileParts {
+  let n = 0;
+  return {
+    read: (offset) => {
+      log.push(`read ${offset}`);
+      return Promise.resolve(parts[n++] ?? { refused: "unreadable" });
+    },
+  };
+}
+
+const part = (total: number, text: string): FilePart => ({
+  total,
+  bytes: new TextEncoder().encode(text),
+});
 
 beforeEach(() => {
   peer.mockReset();
@@ -218,5 +241,90 @@ describe("sendFileToPeer", () => {
       });
     }
     expect(peer).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("sendFileToPeer, a file read part after part", () => {
+  it("reads one part, sends it, then reads the next", async () => {
+    const log: string[] = [];
+    const got: string[] = [];
+    peer.mockImplementation((_cmd, args) => {
+      log.push(`send ${String(args.offset)}`);
+      got.push(Buffer.from(String(args.data), "base64").toString("latin1"));
+      return Promise.resolve(
+        args.last ? { path: "/x/a.mov" } : { uploadId: "u-1" },
+      );
+    });
+    const file = partsOf([part(5, "abc"), part(5, "de")], log);
+    expect(await sendFileToPeer("p1", file, "a.mov")).toEqual({
+      path: "/x/a.mov",
+    });
+    expect(log).toEqual(["read 0", "send 0", "read 3", "send 3"]);
+    expect(got.join("")).toBe("abcde");
+    expect(calls().map(({ last }) => last)).toEqual([false, true]);
+  });
+
+  it("sends an empty file as one last part", async () => {
+    receive();
+    expect(await sendFileToPeer("p1", partsOf([part(0, "")]), "e")).toEqual({
+      path: expect.any(String),
+    });
+    expect(calls()).toEqual([
+      { paneId: "p1", name: "e", offset: 0, data: "", last: true },
+    ]);
+  });
+
+  it("answers why the file could not be read, sending nothing more", async () => {
+    receive();
+    for (const refused of ["folder", "tooBig", "unreadable"] as const) {
+      expect(
+        await sendFileToPeer("p1", partsOf([{ refused }]), "a.mov"),
+      ).toEqual({ refused });
+    }
+    const throws: FileParts = { read: () => Promise.reject(new Error("x")) };
+    expect(await sendFileToPeer("p1", throws, "a.mov")).toEqual({
+      refused: "unreadable",
+    });
+    expect(peer).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file past the cap on its first part, on a later one too", async () => {
+    receive();
+    const huge = partsOf([part(PEER_UPLOAD_MAX + 1, "a")]);
+    expect(await sendFileToPeer("p1", huge, "a.mov")).toEqual({
+      refused: "tooBig",
+    });
+    expect(peer).not.toHaveBeenCalled();
+    const grown = partsOf([part(4, "ab"), part(PEER_UPLOAD_MAX + 1, "cd")]);
+    expect(await sendFileToPeer("p1", grown, "a.mov")).toEqual({
+      refused: "tooBig",
+    });
+    expect(peer).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a file that changed size or came short while read", async () => {
+    receive();
+    const changed = partsOf([part(6, "abc"), part(9, "def")]);
+    expect(await sendFileToPeer("p1", changed, "a.mov")).toEqual({
+      refused: "unreadable",
+    });
+    const short = partsOf([part(6, "abc"), part(6, "")]);
+    expect(await sendFileToPeer("p1", short, "a.mov")).toEqual({
+      refused: "unreadable",
+    });
+    const past = partsOf([part(2, "abc")]);
+    expect(await sendFileToPeer("p1", past, "a.mov")).toEqual({
+      refused: "unreadable",
+    });
+    // Only the first part of each of the first two went.
+    expect(peer).toHaveBeenCalledTimes(2);
+  });
+
+  it("frees its place when the read fails", async () => {
+    receive();
+    await sendFileToPeer("p1", partsOf([{ refused: "folder" }]), "a");
+    expect(await sendFileToPeer("p1", new Blob(["a"]), "b.png")).toEqual({
+      path: expect.any(String),
+    });
   });
 });

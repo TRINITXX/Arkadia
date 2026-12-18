@@ -124,6 +124,7 @@ export function PaneTreeView({
       <TerminalLeaf
         paneId={pane.id}
         terminal={terminal}
+        isActive={isActive}
         showRail={isActive && inputRailEnabled}
         font={font}
         useWebGPU={useWebGPU}

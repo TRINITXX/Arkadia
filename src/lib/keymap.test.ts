@@ -3,6 +3,8 @@ import type React from "react";
 import {
   clipboardChord,
   describeKeyEvent,
+  isImagePasteKey,
+  isTextEntry,
   keyEventToBytes,
 } from "@/lib/keymap";
 
@@ -131,5 +133,69 @@ describe("clipboardChord", () => {
     expect(
       clipboardChord(press({ ctrlKey: true, altKey: true, key: "v" }), false),
     ).toBeNull();
+  });
+});
+
+describe("isImagePasteKey", () => {
+  it("is Alt+V, and Option+V on the Mac where the key is the composed √", () => {
+    for (const mac of [false, true]) {
+      expect(
+        isImagePasteKey(ev({ altKey: true, key: "v", code: "KeyV" }), mac),
+      ).toBe(true);
+    }
+    expect(
+      isImagePasteKey(ev({ altKey: true, key: "√", code: "KeyV" }), true),
+    ).toBe(true);
+  });
+
+  it("goes by the key's place on the Mac only", () => {
+    // Alt+K in Dvorak on Windows: the key sits where QWERTY has V.
+    expect(
+      isImagePasteKey(ev({ altKey: true, key: "k", code: "KeyV" }), false),
+    ).toBe(false);
+    // Alt+V in Dvorak on Windows: the letter counts, wherever it sits.
+    expect(
+      isImagePasteKey(ev({ altKey: true, key: "v", code: "Period" }), false),
+    ).toBe(true);
+  });
+
+  it("is no other chord", () => {
+    expect(isImagePasteKey(ev({ key: "v", code: "KeyV" }))).toBe(false);
+    expect(isImagePasteKey(ev({ ctrlKey: true, key: "v", code: "KeyV" }))).toBe(
+      false,
+    );
+    // AltGr (Ctrl+Alt) composes characters.
+    expect(
+      isImagePasteKey(
+        ev({ ctrlKey: true, altKey: true, key: "v", code: "KeyV" }),
+      ),
+    ).toBe(false);
+    expect(isImagePasteKey(ev({ altKey: true, key: "b", code: "KeyB" }))).toBe(
+      false,
+    );
+  });
+});
+
+describe("isTextEntry", () => {
+  it("is a field the user types in", () => {
+    for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) {
+      expect(isTextEntry({ tagName } as unknown as EventTarget)).toBe(true);
+    }
+    expect(
+      isTextEntry({
+        tagName: "DIV",
+        isContentEditable: true,
+      } as unknown as EventTarget),
+    ).toBe(true);
+  });
+
+  it("is not the terminal itself", () => {
+    expect(
+      isTextEntry({
+        tagName: "DIV",
+        isContentEditable: false,
+      } as unknown as EventTarget),
+    ).toBe(false);
+    expect(isTextEntry(null)).toBe(false);
   });
 });

@@ -588,6 +588,202 @@ pub async fn peer_path_exists(webview: tauri::Webview, path: String) -> bool {
     }
 }
 
+// ─── A file of this machine sent to the other (`local_file_part`, lot 3b-3) ──
+
+/// Largest file of this machine the page reads to send to a pane of the
+/// other machine: what the other machine writes (`upload::MAX_UPLOAD`),
+/// mirrored by `PEER_UPLOAD_MAX` in `src/lib/peerUpload.ts`.
+pub(crate) const LOCAL_READ_MAX: u64 = crate::remote::upload::MAX_UPLOAD as u64;
+
+/// One part of a file of this machine, for the page to send it over.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LocalPart {
+    /// The file's size, as of this part.
+    pub total: u64,
+    /// At most `PEER_CHUNK` bytes from the offset asked.
+    pub data: Vec<u8>,
+}
+
+/// Bytes of the size that starts every answer of `local_file_part`.
+pub(crate) const LOCAL_PART_HEADER: usize = 8;
+
+impl LocalPart {
+    /// What the page receives, raw (REVIEW.md « Octets renvoyés en JSON »):
+    /// the file's size in `LOCAL_PART_HEADER` bytes, big-endian, then the
+    /// part's bytes (`src/lib/localFile.ts`). One answer carries both, so
+    /// the size is the one this very part was read under.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(LOCAL_PART_HEADER + self.data.len());
+        out.extend_from_slice(&self.total.to_be_bytes());
+        out.extend(self.data);
+        out
+    }
+}
+
+/// Why a local read was refused: answered as is to the page, which tells
+/// a folder from the rest (`src/lib/localFile.ts`), and logged as is,
+/// never with the path.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum LocalRefusal {
+    /// Not an absolute local path, or a link that leaves the disk
+    /// (`peer_file`).
+    NotLocal,
+    /// No such entry, or unreadable.
+    NotFound,
+    /// A folder.
+    Folder,
+    /// Neither a file nor a folder (a FIFO, a socket, a device).
+    NotAFile,
+    /// Past `LOCAL_READ_MAX`.
+    TooLarge,
+    /// A part past the end.
+    BadOffset,
+}
+
+impl LocalRefusal {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            LocalRefusal::NotLocal => "notLocal",
+            LocalRefusal::NotFound => "notFound",
+            LocalRefusal::Folder => "folder",
+            LocalRefusal::NotAFile => "notAFile",
+            LocalRefusal::TooLarge => "tooBig",
+            LocalRefusal::BadOffset => "badOffset",
+        }
+    }
+}
+
+/// One part of the file at `path` of this machine, from `offset`, at most
+/// `PEER_CHUNK` bytes: a local path only, a regular file only, the cap
+/// checked again on every part (the file may have grown since the last).
+/// The path is resolved as the other machine's reads are ([`peer_file`]:
+/// [`local_file`], then on Windows every link and junction followed and
+/// checked, DOS device names and alternate streams refused): a path the
+/// page got from a pasted text must not make this machine open a share or
+/// a device either.
+pub(crate) fn read_local_part(path: &str, offset: u64) -> Result<LocalPart, LocalRefusal> {
+    let file = peer_file(path).ok_or(LocalRefusal::NotLocal)?;
+    local_part_of(&file, offset, LOCAL_READ_MAX)
+}
+
+/// [`read_local_part`] once the path is known local, capped at `max`.
+fn local_part_of(file: &Path, offset: u64, max: u64) -> Result<LocalPart, LocalRefusal> {
+    // Checked before opening: opening a FIFO would wait for a writer.
+    let meta = fs::metadata(file).map_err(|_| LocalRefusal::NotFound)?;
+    if meta.is_dir() {
+        return Err(LocalRefusal::Folder);
+    }
+    if !meta.is_file() {
+        return Err(LocalRefusal::NotAFile);
+    }
+    let mut handle = File::open(file).map_err(|_| LocalRefusal::NotFound)?;
+    // What was opened, should the entry have been swapped since.
+    let meta = handle.metadata().map_err(|_| LocalRefusal::NotFound)?;
+    if !meta.is_file() {
+        return Err(LocalRefusal::NotAFile);
+    }
+    let total = meta.len();
+    if total > max {
+        return Err(LocalRefusal::TooLarge);
+    }
+    if offset > total {
+        return Err(LocalRefusal::BadOffset);
+    }
+    let len = (total - offset).min(PEER_CHUNK);
+    let mut body = Vec::with_capacity(len as usize);
+    handle
+        .seek(SeekFrom::Start(offset))
+        .map_err(|_| LocalRefusal::NotFound)?;
+    handle
+        .take(len)
+        .read_to_end(&mut body)
+        .map_err(|_| LocalRefusal::NotFound)?;
+    Ok(LocalPart { total, data: body })
+}
+
+/// One part of a file of this machine, for the page to send it to a pane
+/// of the other machine (`src/lib/localFile.ts`, then `sendFileToPeer`;
+/// `docs/portage-mac.md`, « Égalité pc1 / Mac », lot 3b-3). The desktop
+/// window only (`main`): never a popup, the thin client or the peer link's
+/// webviews, and in none of the link's lists (`peer_link::COMMANDS`,
+/// `client::COMMANDS`, `client::PEER_COMMANDS`): the other machine never
+/// reads a file of this one this way. Any regular file, local path only
+/// (`peer_file`, REVIEW.md « Fichier du PC lu pour une vue »), capped at
+/// `LOCAL_READ_MAX`. Off the main thread. Answers raw bytes
+/// ([`LocalPart::into_bytes`]); a refusal answers its code
+/// ([`LocalRefusal::code`]), logged without the path.
+#[tauri::command]
+pub async fn local_file_part(
+    webview: tauri::Webview,
+    path: String,
+    offset: u64,
+) -> Result<tauri::ipc::Response, String> {
+    if webview.label() != "main" {
+        crate::popup::log_line("[local] file read refused: not the desktop window");
+        return Err("only the desktop window reads a file this way".into());
+    }
+    let read = tauri::async_runtime::spawn_blocking(move || read_local_part(&path, offset))
+        .await
+        .map_err(|e| e.to_string())?;
+    read.map(|part| tauri::ipc::Response::new(part.into_bytes()))
+        .map_err(|refusal| {
+            crate::popup::log_line(&format!("[local] file read refused: {}", refusal.code()));
+            refusal.code().to_owned()
+        })
+}
+
+// ─── The clipboard's image sent to the other machine (lot 3b-2) ─────────────
+
+/// This machine's clipboard image as PNG, for the page to send it to a pane
+/// of the other machine (Alt+V there, a region snipped from an artifact:
+/// `src/lib/sendToPaneOwner.ts`). Read here, not by the page: wry grants
+/// `navigator.clipboard.read()` under WebView2 only, and WKWebView asks for
+/// a click on « Coller » or refuses an image another app wrote. Raw bytes
+/// (REVIEW.md « Octets renvoyés en JSON »), none when the clipboard holds
+/// no image. The desktop window only, in none of the link's lists. Off the
+/// main thread.
+#[tauri::command]
+pub async fn clipboard_image_png(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+) -> Result<tauri::ipc::Response, String> {
+    if webview.label() != "main" {
+        crate::popup::log_line("[local] clipboard read refused: not the desktop window");
+        return Err("only the desktop window reads the clipboard this way".into());
+    }
+    let png = tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        // Text, nothing, or a format the clipboard crate does not read: no
+        // image to send.
+        match app.clipboard().read_image() {
+            Ok(image) => png_of_rgba(image.rgba(), image.width(), image.height()),
+            Err(_) => Ok(Vec::new()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(png))
+}
+
+/// `rgba` (`width` x `height`, 8 bits a channel) as a PNG file. Sent over the
+/// link: the default compression, smaller than the snip's fast one.
+pub(crate) fn png_of_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+    if width == 0 || height == 0 {
+        return Ok(Vec::new());
+    }
+    // The encoder panics on a buffer of the wrong size.
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err("image bytes do not match its size".into());
+    }
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Default, FilterType::Adaptive)
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .map_err(|e| format!("encode: {e}"))?;
+    Ok(png)
+}
+
 /// The bytes of the video at `path` that `range` (an HTTP `Range` value) asks
 /// for, at most `MAX_CHUNK` of them. `head` sizes the answer without reading.
 pub(crate) fn read_video(path: &str, range: Option<&str>, head: bool) -> Result<Chunk, MediaError> {
@@ -1165,5 +1361,166 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         fs::remove_file(path).unwrap();
+    }
+
+    fn any_file(bytes: &[u8]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("arkadia-local-{}.pdf", uuid::Uuid::new_v4()));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+
+    #[test]
+    fn this_machine_reads_any_file_part_by_part_to_send_it() {
+        assert_eq!(LOCAL_READ_MAX, 200 << 20);
+        let bytes: Vec<u8> = (0..PEER_CHUNK * 2 + 5).map(|i| (i % 251) as u8).collect();
+        let path = any_file(&bytes);
+        let name = path.to_str().unwrap();
+        let mut got = Vec::new();
+        loop {
+            let part = read_local_part(name, got.len() as u64).unwrap();
+            assert_eq!(part.total, bytes.len() as u64);
+            let data = part.data;
+            assert!(data.len() as u64 <= PEER_CHUNK);
+            if data.is_empty() {
+                break;
+            }
+            got.extend(data);
+        }
+        assert_eq!(got, bytes);
+        assert_eq!(
+            read_local_part(name, bytes.len() as u64 + 1),
+            Err(LocalRefusal::BadOffset)
+        );
+        fs::remove_file(&path).unwrap();
+
+        let empty = any_file(b"");
+        let part = read_local_part(empty.to_str().unwrap(), 0).unwrap();
+        assert_eq!((part.total, part.data.len()), (0, 0));
+        assert_eq!(local_part_of(&empty, 1, 10), Err(LocalRefusal::BadOffset));
+        fs::remove_file(&empty).unwrap();
+    }
+
+    #[test]
+    fn this_machine_checks_the_cap_on_every_part() {
+        let path = any_file(b"0123456789");
+        assert_eq!(local_part_of(&path, 0, 9), Err(LocalRefusal::TooLarge));
+        assert!(local_part_of(&path, 0, 12).is_ok());
+        // Grown past the cap between two parts.
+        fs::write(&path, b"01234567890123456789").unwrap();
+        assert_eq!(local_part_of(&path, 10, 12), Err(LocalRefusal::TooLarge));
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(LOCAL_READ_MAX + 1)
+            .unwrap();
+        assert_eq!(
+            read_local_part(path.to_str().unwrap(), 0),
+            Err(LocalRefusal::TooLarge)
+        );
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn this_machine_sends_no_folder_share_or_special_file() {
+        let dir = std::env::temp_dir().join(format!("arkadia-local-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            read_local_part(dir.to_str().unwrap(), 0),
+            Err(LocalRefusal::Folder)
+        );
+        assert_eq!(
+            read_local_part(dir.join("missing.pdf").to_str().unwrap(), 0),
+            Err(LocalRefusal::NotFound)
+        );
+        #[cfg(unix)]
+        {
+            let fifo = dir.join("fifo");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|s| s.success());
+            if made {
+                assert_eq!(
+                    read_local_part(fifo.to_str().unwrap(), 0),
+                    Err(LocalRefusal::NotAFile)
+                );
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        // A share, its mixed-slash spelling, a device, a relative path.
+        let refused = if cfg!(windows) {
+            [
+                "\\\\server\\share\\a.pdf",
+                "/\\server\\share\\a.pdf",
+                "C:\\Users\\me\\NUL",
+                "relative\\a.pdf",
+            ]
+        } else {
+            [
+                "/net/server/share/a.pdf",
+                "//server/share/a.pdf",
+                "/dev/zero",
+                "relative/a.pdf",
+            ]
+        };
+        for path in refused {
+            assert_eq!(
+                read_local_part(path, 0),
+                Err(LocalRefusal::NotLocal),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_goes_raw_its_size_first() {
+        let part = LocalPart {
+            total: 0x0102_0304_0506,
+            data: vec![9, 8, 7],
+        };
+        assert_eq!(
+            part.into_bytes(),
+            [0, 0, 1, 2, 3, 4, 5, 6, 9, 8, 7].to_vec()
+        );
+        let empty = LocalPart {
+            total: 0,
+            data: Vec::new(),
+        };
+        assert_eq!(empty.into_bytes(), vec![0; LOCAL_PART_HEADER]);
+    }
+
+    #[test]
+    fn the_clipboard_image_goes_as_png() {
+        // 2 x 1: a red pixel, then a half transparent blue one.
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 128];
+        let png = png_of_rgba(&rgba, 2, 1).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let back = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!((back.width(), back.height()), (2, 1));
+        assert_eq!(back.into_raw(), rgba.to_vec());
+        assert_eq!(png_of_rgba(&[], 0, 0).unwrap(), Vec::<u8>::new());
+        // Fewer bytes than its size says: refused, never padded.
+        assert!(png_of_rgba(&rgba, 3, 1).is_err());
+    }
+
+    #[test]
+    fn the_other_machine_and_the_phone_never_read_a_file_this_way() {
+        use crate::remote::{client, peer_link};
+        for cmd in ["local_file_part", "clipboard_image_png"] {
+            assert!(!peer_link::COMMANDS.contains(&cmd));
+            assert!(!client::COMMANDS.contains(&cmd));
+            assert!(!client::PEER_COMMANDS.contains(&cmd));
+            let args = serde_json::json!({ "path": "C:\\a.pdf", "offset": 0, "paneId": "p" });
+            // Every call of the link, the phone's relayed ones included, is
+            // checked by `peer_link::check_invoke`; the thin client's and the
+            // peer seat's by `client::check_invoke`.
+            let panes = std::collections::HashSet::from(["p".to_owned()]);
+            assert!(peer_link::check_invoke(cmd, args.clone(), &panes).is_err());
+            for seat in [client::Seat::Client, client::Seat::Peer] {
+                assert!(client::check_invoke(cmd, &args, None, 1, seat).is_err());
+            }
+        }
     }
 }

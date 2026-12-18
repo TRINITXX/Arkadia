@@ -17,12 +17,17 @@ import { copiedCodeMessage } from "@/lib/codeCopy";
 import { waitForDictationEnd } from "@/lib/dictationEnd";
 import { getFrame, usePaneFrameSelector } from "@/lib/frameStore";
 import { awayMessage, isLinkError, peerFailureText } from "@/lib/hostTabs";
-import { focusPaneElement } from "@/lib/paneFocus";
+import { focusPaneElement, refocusPaneElement } from "@/lib/paneFocus";
 import { quotePathsForPrompt } from "@/lib/pickerPrompt";
 import { CLEAR_CHUNK_GAP_MS, clearPromptChunks } from "@/lib/promptClear";
 import { isMacOS } from "@/lib/platform";
 import { claimEnter } from "@/lib/railEnter";
 import { localHost, otherHost } from "@/lib/remoteTabs";
+import {
+  sendToPaneOwner,
+  sourcesOfPaths,
+  typePathsInPane,
+} from "@/lib/sendToPaneOwner";
 import type { RemoteDictation } from "@/lib/useRemoteDictation";
 import {
   inputRowIndex,
@@ -333,28 +338,8 @@ export function PaneInputRail({
     return () => document.removeEventListener("mousedown", onDown);
   }, [picking, closePicker]);
 
-  const insertFiles = useCallback(
-    (paths: string[]) => {
-      // A file of this machine means nothing to the other one's Claude.
-      if (isRemote(paneId)) {
-        onToast?.(
-          "error",
-          isMacOS
-            ? "Ce fichier est sur le Mac, et cet onglet tourne sur pc1"
-            : "Ce fichier est sur pc1, et cet onglet tourne sur le Mac",
-        );
-        closePicker();
-        return;
-      }
-      // pc1 runs pwsh and the Mac zsh.
-      const text = quotePathsForPrompt(paths, isMacOS ? "posix" : "pwsh");
-      if (text) send(Array.from(new TextEncoder().encode(text)));
-      closePicker();
-    },
-    [paneId, onToast, send, closePicker],
-  );
-
-  // The Finder dialog may outlive the rail (pane closed or replaced).
+  // The Finder dialog, or a file on its way to the other machine, may outlive
+  // the rail (pane closed or replaced).
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -362,6 +347,41 @@ export function PaneInputRail({
       mountedRef.current = false;
     };
   }, []);
+
+  const insertFiles = useCallback(
+    (paths: string[]) => {
+      closePicker();
+      if (isRemote(paneId)) {
+        // A file of this machine means nothing to the other one's Claude: it
+        // goes over, and its path there is what the prompt gets.
+        void (async () => {
+          const notify = (level: "info" | "error", message: string) =>
+            onToast?.(level, message);
+          const sent = await sendToPaneOwner(
+            paneId,
+            sourcesOfPaths(paths),
+            notify,
+          );
+          // The pane went meanwhile: nothing to type into.
+          if (sent.length === 0 || !isRemote(paneId)) return;
+          try {
+            await typePathsInPane(paneId, sent, notify);
+          } catch (e) {
+            if (mountedRef.current) fail("Envoi impossible", e);
+          }
+          // The send may take minutes: the keyboard comes back only while
+          // the rail is still there (its pane the active one) and the user
+          // did not go elsewhere meanwhile.
+          refocusPaneElement(paneId, () => mountedRef.current);
+        })();
+        return;
+      }
+      // pc1 runs pwsh and the Mac zsh.
+      const text = quotePathsForPrompt(paths, isMacOS ? "posix" : "pwsh");
+      if (text) send(Array.from(new TextEncoder().encode(text)));
+    },
+    [paneId, onToast, send, fail, closePicker],
+  );
 
   // The Mac has no photo roll or downloads folder to list: the button opens
   // Finder's own dialog and inserts what was chosen the way the picker does.

@@ -442,6 +442,12 @@ pub fn run() {
             // A file of the other machine, written here for a pane of this
             // one (its peer link only).
             remote::upload::peer_upload,
+            // A file of this machine read for the page to send it to a pane
+            // of the other one (the desktop window only, in no link list).
+            media::local_file_part,
+            // This machine's clipboard image, read for the page to send it
+            // to a pane of the other one (the desktop window only).
+            media::clipboard_image_png,
             artifact_snip::artifact_snip_grab,
             artifact_snip::artifact_snip_copy,
             artifact_snip::artifact_snip_cancel,
