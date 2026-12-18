@@ -429,6 +429,26 @@ export function startLiveChat(
     );
 }
 
+/**
+ * A chat another device asked for (a phone, the other machine), its pane
+ * opened out of sight: started now, as its pane would on mount, since a
+ * project not on screen never mounts its panes. Started with the pane
+ * patched into a chat, before the snapshot shows it so: the asker's replay
+ * (`phone_replay`, never a start) then finds it running instead of ending
+ * its column « Conversation arrêtée ». Its pane mounting later, or a phone's
+ * `chatOpen`, finds it running (`attachLiveChat` false) and starts nothing.
+ * `accountId`: the pane's own, the main account undefined. False when the
+ * start failed.
+ */
+export function startChatOutOfSight(
+  chatId: string,
+  accountId: string | undefined,
+  start: ChatStart,
+): Promise<boolean> {
+  if (!attachLiveChat(chatId, accountId)) return Promise.resolve(true);
+  return startLiveChat(chatId, accountId, start);
+}
+
 /** A change of the page's own (an error of a command) on the chat's state. */
 export function updateLiveChat(
   chatId: string,

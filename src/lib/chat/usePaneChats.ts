@@ -23,6 +23,7 @@ import { folderOf } from "@/lib/chat/chatLabels";
 import {
   dropLiveChat,
   liveSessionId,
+  startChatOutOfSight,
   subscribeLiveSessions,
 } from "@/lib/chat/chatLive";
 import { answeredError } from "@/lib/hostTabs";
@@ -496,14 +497,30 @@ export function usePaneChats({
   /**
    * Terminal → chat: a Claude Code resting at its prompt quits (`/exit`, the
    * prompt emptied first so no draft is sent), and the chat resumes its
-   * session; a bare shell gets a new chat.
+   * session; a bare shell gets a new chat. `asked`: by a phone or the other
+   * machine, the pane maybe in a project not on screen here, whose panes
+   * never mount: the chat starts now (`startChatOutOfSight`), or the asker's
+   * column ends « Conversation arrêtée ».
    */
   const toChat = useCallback(
-    async (pane: PaneState): Promise<Refusal | null> => {
+    async (pane: PaneState, asked: boolean): Promise<Refusal | null> => {
       const cwd = pane.cwd ?? projectPathOf(pane.id);
       if (!cwd) return { tone: "error", text: "Dossier du volet inconnu" };
+      const open = (chat: PaneChat) => {
+        startChat(pane.id, chat);
+        // Read again after Claude's /exit: a pane closed meanwhile has had
+        // its chat closed already, and a start now would leave a Claude
+        // Code running for no pane.
+        const now = findPane(tabsRef.current ?? [], pane.id);
+        if (asked && now)
+          void startChatOutOfSight(
+            pane.id,
+            startedChatAccount(now.accountId, undefined),
+            chat,
+          );
+      };
       if (!stateFromTitle(pane.title)) {
-        startChat(pane.id, { cwd });
+        open({ cwd });
         return null;
       }
       const busy = terminalBusyReason(
@@ -542,7 +559,7 @@ export function usePaneChats({
           tone: "error",
           text: "Claude n'a pas quitté le terminal : bascule annulée",
         };
-      startChat(pane.id, sessionId ? { cwd, resume: sessionId } : { cwd });
+      open(sessionId ? { cwd, resume: sessionId } : { cwd });
       return null;
     },
     [projectPathOf, paneState, startChat, tabsRef],
@@ -550,10 +567,11 @@ export function usePaneChats({
 
   /**
    * Chat ⇄ terminal. A refusal is said on the PC and given back: the phone
-   * that asked (`chatToggle`) says it too.
+   * that asked (`chatToggle`) says it too. `asked`: by a phone or the other
+   * machine (`toChat`).
    */
   const onToggle = useCallback(
-    async (paneId: string): Promise<string | null> => {
+    async (paneId: string, asked = false): Promise<string | null> => {
       if (switchingRef.current.has(paneId)) return "Bascule déjà en cours";
       // A pane of the other machine: switched there, by its rules (Claude at
       // rest, its prompt on screen), the button waiting for its answer.
@@ -580,7 +598,7 @@ export function usePaneChats({
       try {
         const refused = await (pane.chat
           ? toTerminal(pane, pane.chat)
-          : toChat(pane));
+          : toChat(pane, asked));
         if (refused) onToast(refused.tone, refused.text);
         return refused?.text ?? null;
       } catch (e) {

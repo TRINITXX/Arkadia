@@ -65,6 +65,7 @@ const {
   liveChatState,
   runHeld,
   runOrHold,
+  startChatOutOfSight,
   startLiveChat,
 } = await import("@/lib/chat/chatLive");
 const { dropDraft, getDraft, setDraft } = await import("@/lib/chat/chatDrafts");
@@ -409,6 +410,23 @@ describe("a start the server refuses", () => {
     vi.runOnlyPendingTimers();
     expect(liveChatState(chatId).closed).toEqual({ error: "Error: refusé" });
     refused.clear();
+    dropLiveChat(chatId);
+  });
+});
+
+describe("a chat another device asked for, out of sight", () => {
+  it("starts at once, never again when its pane mounts or a phone opens it", async () => {
+    commands.length = 0;
+    const chatId = "live-out-of-sight";
+    const start = { cwd: "C:/p", asleep: true };
+    expect(await startChatOutOfSight(chatId, "local", start)).toBe(true);
+    expect(commands).toEqual([
+      expect.objectContaining({ type: "start", chatId, ...start }),
+    ]);
+    // Its pane mounting (`useChatSession`), then a phone's `chatOpen`.
+    expect(attachLiveChat(chatId, "local")).toBe(false);
+    expect(await startChatOutOfSight(chatId, "local", start)).toBe(true);
+    expect(commands).toHaveLength(1);
     dropLiveChat(chatId);
   });
 });

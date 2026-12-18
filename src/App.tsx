@@ -82,6 +82,7 @@ import {
   paneRunAccount,
   planAutoSwitch,
   remoteTabAccountMenu,
+  startedChatAccount,
   subscriptionAccount,
   tabAccountMarks,
   tabAccountRefusal,
@@ -266,6 +267,7 @@ import {
   liveSessionId,
   markPhoneWithdrawal,
   runOrHold,
+  startChatOutOfSight,
   startLiveChat,
 } from "@/lib/chat/chatLive";
 import {
@@ -4423,12 +4425,26 @@ export function App() {
         // typing into the terminal, for clients that support chats.
         const pane = tabsRef.current.map((t) => t.panes[paneId]).find(Boolean);
         const cwd = pane?.cwd ?? project.path;
+        const openChat = (chat: PaneChat, account: string | undefined) => {
+          startChat(paneId, chat, account);
+          // Asked by the phone or the other machine: the tab opened behind,
+          // maybe in a project not on screen here, whose panes never mount.
+          // Started now, on the account the pane now holds, or the asker's
+          // column ends « Conversation arrêtée » (`startChatOutOfSight`).
+          // A pane gone meanwhile (its tab closed): no Claude Code for none.
+          if (remote && pane)
+            void startChatOutOfSight(
+              paneId,
+              startedChatAccount(pane.accountId, account),
+              chat,
+            );
+        };
         const agyChat =
           remote && !remote.chat
             ? null
             : antigravityChatForCommand(button.command, cwd);
         if (agyChat) {
-          startChat(paneId, agyChat, ANTIGRAVITY_ACCOUNT_ID);
+          openChat(agyChat, ANTIGRAVITY_ACCOUNT_ID);
           return;
         }
         const localChat =
@@ -4436,7 +4452,7 @@ export function App() {
             ? null
             : localChatForCommand(button.command, cwd);
         if (localChat) {
-          startChat(paneId, localChat, LOCAL_ACCOUNT_ID);
+          openChat(localChat, LOCAL_ACCOUNT_ID);
           return;
         }
         const chat =
@@ -4444,7 +4460,7 @@ export function App() {
         if (chat) {
           // A Claude command (ccd, ccdr, `claude --resume`) runs on Claude,
           // never on Antigravity picked for new tabs.
-          startChat(paneId, chat, claudeChatAccount(chatAccount));
+          openChat(chat, claudeChatAccount(chatAccount));
           return;
         }
         // Typed for a terminal-only client: the alias's open-chat request
@@ -4650,10 +4666,15 @@ export function App() {
           // it for a later switch (the user's choice of 02/11/2026). The old
           // web page reads terminals only: its shell, as before.
           if (action.chat === true) {
-            startChat(
+            const chat: PaneChat = { cwd: project.path, asleep: true };
+            startChat(spawned.paneId, chat, spawned.chatAccount);
+            // Opened behind, its project maybe not on screen here: started
+            // now (asleep, no Claude Code yet), or the other machine's
+            // column ends « Conversation arrêtée » (`startChatOutOfSight`).
+            void startChatOutOfSight(
               spawned.paneId,
-              { cwd: project.path, asleep: true },
-              spawned.chatAccount,
+              startedChatAccount(undefined, spawned.chatAccount),
+              chat,
             );
             traceSession(
               `${project.name}: tab asked by remote client ${client}, new pane ${spawned.paneId} (chat asleep)`,
@@ -4893,7 +4914,7 @@ export function App() {
           // (10 s), its refusal included (`TOGGLE_ANSWER_MS`), anything
           // later said by `onToggle`'s own toast here.
           const answer = await answerInTime(
-            chatHandlers.onToggle(action.paneId),
+            chatHandlers.onToggle(action.paneId, true),
             () => {},
             TOGGLE_ANSWER_MS,
           );
