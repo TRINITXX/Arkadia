@@ -829,7 +829,7 @@ fn resolve_elided_path(line: &str, click: usize, transcript: &str) -> Option<Res
             continue;
         };
         let norm = path.replace('\\', "/").to_lowercase();
-        if norm.ends_with(&format!("/{tail}")) && std::path::Path::new(&path).exists() {
+        if norm.ends_with(&format!("/{tail}")) && local_path_exists(&path) {
             return Some(ResolvedPath {
                 start,
                 end,
@@ -907,6 +907,17 @@ fn resolve_against_cwd(path_part: &str, cwd: Option<&str>) -> String {
     }
 }
 
+/// True when `path` is a file or folder of this machine. Only a path
+/// `media::local_file` accepts is looked at on disk: `Path::exists` on
+/// `\\host\share\…`, `/\host\share\…` or the Mac's `/net/host/…` makes this
+/// machine connect to another one (on Windows, an SMB sign-in that hands
+/// over the user's NTLM hash). The hover asks for every path under the
+/// mouse, and the other machine's panes ask through the peer link. WSL's
+/// `\\wsl$\…` and `\\wsl.localhost\…` are UNC paths too: refused as well.
+fn local_path_exists(path: &str) -> bool {
+    media::local_file(path).is_some_and(|p| p.exists())
+}
+
 /// Chars that can't appear in a path and therefore bound the candidate window.
 fn is_hard_delim(c: char) -> bool {
     matches!(c, '"' | '<' | '>' | '|' | '*' | '?') || c.is_control()
@@ -942,6 +953,9 @@ fn strip_line_col(s: &[char]) -> (usize, Option<u32>, Option<u32>) {
 /// resolve to an existing file) is naturally excluded. Executables are skipped.
 fn resolve_path_at(line: String, cwd: Option<String>, click: usize) -> Option<ResolvedPath> {
     let (chars, pairs) = path_candidates(&line, click)?;
+    // A shell in a network folder: its relative paths are never looked at
+    // (`local_path_exists`), only the absolute ones of this machine.
+    let cwd = cwd.filter(|c| media::local_file(c).is_some());
 
     // Second pass only when nothing matched as written: repair separators a
     // Markdown escape swallowed, so a path that really exists always wins.
@@ -965,7 +979,7 @@ fn resolve_path_at(line: String, cwd: Option<String>, click: usize) -> Option<Re
                 }
             }
             let p = std::path::Path::new(&abs);
-            if p.exists() && !is_executable_ext(p) {
+            if local_path_exists(&abs) && !is_executable_ext(p) {
                 return Some(ResolvedPath {
                     start: s,
                     end: e,
@@ -998,7 +1012,14 @@ fn is_creatable_missing(p: &std::path::Path) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| CREATABLE_EXTS.contains(&e.to_ascii_lowercase().as_str()));
-    p.is_absolute() && name_ok && ext_ok && !p.exists() && p.parent().is_some_and(|d| d.is_dir())
+    // Local first: `exists` and `is_dir` on a network path connect to it.
+    let local = p.to_str().is_some_and(|s| media::local_file(s).is_some());
+    local
+        && p.is_absolute()
+        && name_ok
+        && ext_ok
+        && !p.exists()
+        && p.parent().is_some_and(|d| d.is_dir())
 }
 
 /// Last resort of `resolve_path_in_pane`: the longest absolute path covering
@@ -1104,7 +1125,23 @@ fn path_candidates(line: &str, click: usize) -> Option<PathCandidates> {
 /// and re-inserts a separator before a dot wherever that is the only way to
 /// reach an existing entry. `None` when no such spelling exists on disk.
 fn restore_eaten_dot_separators(abs: &str) -> Option<String> {
-    fn walk(prefix: &str, head: &str, rest: &[&str], sep: char) -> Option<String> {
+    restore_eaten_dot_separators_via(abs, &media::local_file)
+}
+
+/// [`restore_eaten_dot_separators`], each prefix looked at on disk only as
+/// `local` gives it back: the walk must never open `/net/host` (nor a link
+/// to it) on its way, as `local_path_exists` never does.
+fn restore_eaten_dot_separators_via(
+    abs: &str,
+    local: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+) -> Option<String> {
+    fn walk(
+        prefix: &str,
+        head: &str,
+        rest: &[&str],
+        sep: char,
+        local: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+    ) -> Option<String> {
         // Split points: the whole component first, then before each inner dot.
         let splits = std::iter::once(head.len())
             .chain(head.match_indices('.').map(|(i, _)| i).filter(|&i| i > 0));
@@ -1115,11 +1152,15 @@ fn restore_eaten_dot_separators(abs: &str) -> Option<String> {
             } else {
                 format!("{prefix}{sep}{dir}")
             };
-            let p = std::path::Path::new(&next);
+            let Some(p) = local(&next) else { continue };
             let found = if !tail.is_empty() {
-                p.is_dir().then(|| walk(&next, tail, rest, sep)).flatten()
+                p.is_dir()
+                    .then(|| walk(&next, tail, rest, sep, local))
+                    .flatten()
             } else if let Some((first, more)) = rest.split_first() {
-                p.is_dir().then(|| walk(&next, first, more, sep)).flatten()
+                p.is_dir()
+                    .then(|| walk(&next, first, more, sep, local))
+                    .flatten()
             } else {
                 p.exists().then_some(next)
             };
@@ -1148,7 +1189,7 @@ fn restore_eaten_dot_separators(abs: &str) -> Option<String> {
         .filter(|c| !c.is_empty())
         .collect();
     let (first, more) = comps.split_first()?;
-    walk(&abs[..root_len], first, more, sep)
+    walk(&abs[..root_len], first, more, sep, local)
 }
 
 #[tauri::command]
@@ -1422,6 +1463,63 @@ mod tests {
         let line = "edit foo/bar.txt please".to_string();
         let click = click_at(&line, "bar.txt", 1);
         assert!(resolve_path_at(line, Some(cwd), click).is_none());
+    }
+
+    #[test]
+    fn never_looks_at_a_path_media_would_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub").join("shot.png"), "x").unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let sep = std::path::MAIN_SEPARATOR;
+        // A file that exists, spelled so `media::local_file` refuses it (as
+        // it refuses `\\host\share` and `/net/host`). Windows: the folder
+        // above as `\\?\C:\…`. macOS: a link to `/dev`, a remote root.
+        let elsewhere = if cfg!(windows) {
+            format!(r"\\?\{cwd}")
+        } else {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("/dev", dir.path().join("dev")).unwrap();
+            format!("{cwd}/dev")
+        };
+        let theirs = if cfg!(windows) {
+            "sub\\shot.png"
+        } else {
+            "null"
+        };
+        assert!(std::path::Path::new(&elsewhere).join(theirs).exists());
+        for path in [
+            format!("{cwd}{sep}sub{sep}shot.png"),
+            format!("{elsewhere}{sep}{theirs}"),
+        ] {
+            let line = format!("see {path} now");
+            let click = click_at(&line, path.rsplit(sep).next().unwrap(), 1);
+            let found = resolve_path_at(line, None, click);
+            assert_eq!(found.is_some(), !path.starts_with(&elsewhere), "{path}");
+        }
+        // Nor a relative path in a shell whose folder is one.
+        let line = format!("see sub{sep}shot.png now");
+        let click = click_at(&line, "shot.png", 1);
+        assert!(resolve_path_at(line.clone(), Some(cwd.clone()), click).is_some());
+        if cfg!(windows) {
+            assert!(resolve_path_at(line, Some(elsewhere), click).is_none());
+        }
+    }
+
+    #[test]
+    fn the_dot_repair_never_walks_past_a_remote_prefix() {
+        // The repair pass looks at every prefix on disk: one `local` refuses
+        // (`/net`) must stop it there, never `/net/fileserver` opened next.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let local = |p: &str| -> Option<std::path::PathBuf> {
+            asked.borrow_mut().push(p.to_owned());
+            None
+        };
+        assert_eq!(
+            restore_eaten_dot_separators_via("/net/fileserver/share.x/a.png", &local),
+            None
+        );
+        assert_eq!(*asked.borrow(), ["/net"]);
     }
 
     #[test]
