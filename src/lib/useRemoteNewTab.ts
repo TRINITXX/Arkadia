@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  answeredError,
   answeredTabId,
   pendingTab,
   settlePending,
@@ -22,6 +23,12 @@ export function useRemoteNewTab(
 ): {
   /** Rejects with the link's error; resolves once the other machine took it. */
   request: (projectId: string, chat: boolean) => Promise<void>;
+  /**
+   * Any other ask that opens a tab of `projectId` there (a toolbar button, a
+   * reminder's « Lancer »): `send` makes it. Resolves with its answer, whose
+   * tab is awaited unless it is a refusal (`error`); rejects as `send` does.
+   */
+  ask: (projectId: string, send: () => Promise<unknown>) => Promise<unknown>;
 } {
   const [pending, setPending] = useState<PendingTab[]>([]);
   const tabsRef = useRef(remoteTabs);
@@ -59,18 +66,33 @@ export function useRemoteNewTab(
     return () => clearTimeout(timer);
   }, [pending, remoteTabs]);
 
-  const request = useCallback(async (projectId: string, chat: boolean) => {
-    const mine = pendingTab(projectId, tabsRef.current, Date.now());
-    setPending((cur) => [...cur, mine]);
-    try {
-      const tabId = answeredTabId(await peerNewTab(projectId, chat));
-      if (tabId)
+  const ask = useCallback(
+    async (projectId: string, send: () => Promise<unknown>) => {
+      const mine = pendingTab(projectId, tabsRef.current, Date.now());
+      setPending((cur) => [...cur, mine]);
+      const drop = () => setPending((cur) => cur.filter((p) => p !== mine));
+      let answer: unknown;
+      try {
+        answer = await send();
+      } catch (err) {
+        drop();
+        throw err;
+      }
+      const tabId = answeredTabId(answer);
+      if (answeredError(answer)) drop();
+      else if (tabId)
         setPending((cur) => cur.map((p) => (p === mine ? { ...p, tabId } : p)));
-    } catch (err) {
-      setPending((cur) => cur.filter((p) => p !== mine));
-      throw err;
-    }
-  }, []);
+      return answer;
+    },
+    [],
+  );
 
-  return { request };
+  const request = useCallback(
+    async (projectId: string, chat: boolean) => {
+      await ask(projectId, () => peerNewTab(projectId, chat));
+    },
+    [ask],
+  );
+
+  return { request, ask };
 }

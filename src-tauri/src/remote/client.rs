@@ -371,14 +371,23 @@ pub fn check_invoke(
         return Ok(checked);
     }
     // An image or video of a pc1 chat, or whether a path it shows is here,
-    // for the Mac's view: the Mac's app alone, never the thin client page
-    // (`peer_link::MEDIA_READ`, `PATH_EXISTS`), on a pane of pc1's.
-    if cmd == super::peer_link::MEDIA_READ || cmd == super::peer_link::PATH_EXISTS {
+    // for the Mac's view, or a Mac file sent for a pc1 pane: the Mac's app
+    // alone, never the thin client page (`peer_link::MEDIA_READ`,
+    // `PATH_EXISTS`, `UPLOAD`), on a pane of pc1's.
+    if [
+        super::peer_link::MEDIA_READ,
+        super::peer_link::PATH_EXISTS,
+        super::peer_link::UPLOAD,
+    ]
+    .contains(&cmd)
+    {
         if seat != Seat::Peer {
             return Err(format!("{cmd} is open to the Mac's app only"));
         }
         let checked = if cmd == super::peer_link::MEDIA_READ {
             super::peer_link::check_media_read(args)?
+        } else if cmd == super::peer_link::UPLOAD {
+            super::peer_link::check_upload(args)?
         } else {
             super::peer_link::check_path_exists(args)?
         };
@@ -1392,6 +1401,29 @@ mod tests {
             );
         }
         assert!(check_invoke("peer_path_exists", &ask, None, 1, Seat::Peer).is_err());
+    }
+
+    #[test]
+    fn a_mac_file_is_sent_by_the_mac_s_app_alone_for_pc1_s_panes() {
+        let start = json!({"paneId": "chat-1", "name": "a.png", "offset": 0, "data": "YWJj", "last": false});
+        assert_eq!(
+            check_invoke("peer_upload", &start, Some(SNAPSHOT), 1, Seat::Peer),
+            Ok(start.clone())
+        );
+        let id = "8f0c7a52-0000-4000-8000-0000000000ff";
+        let next =
+            json!({"paneId": "chat-1", "uploadId": id, "offset": 3, "data": "ZA==", "last": true});
+        assert_eq!(
+            check_invoke("peer_upload", &next, Some(SNAPSHOT), 1, Seat::Peer),
+            Ok(next.clone())
+        );
+        assert!(check_invoke("peer_upload", &start, Some(SNAPSHOT), 1, Seat::Client).is_err());
+        assert!(check_invoke("peer_upload", &start, None, 1, Seat::Peer).is_err());
+        let not_pc1 =
+            json!({"paneId": "mac-chat", "name": "a.png", "offset": 0, "data": "", "last": true});
+        let extra = json!({"paneId": "chat-1", "name": "a.png", "offset": 0, "data": "", "last": true, "path": "C:\\x"});
+        assert!(check_invoke("peer_upload", &not_pc1, Some(SNAPSHOT), 1, Seat::Peer).is_err());
+        assert!(check_invoke("peer_upload", &extra, Some(SNAPSHOT), 1, Seat::Peer).is_err());
     }
 
     #[test]

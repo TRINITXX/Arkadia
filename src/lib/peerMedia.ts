@@ -109,7 +109,7 @@ const revoked = new Set<string>();
 const existence = new Map<string, Promise<boolean>>();
 
 /** Runs tasks `max` at a time, the rest waiting in order. */
-function gate(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+export function gate(max: number): <T>(task: () => Promise<T>) => Promise<T> {
   let running = 0;
   const waiting: (() => void)[] = [];
   return async <T>(task: () => Promise<T>): Promise<T> => {

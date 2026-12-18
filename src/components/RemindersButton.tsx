@@ -8,7 +8,11 @@ import {
 import { useReminders } from "@/lib/reminderStore";
 import { useMenuDismiss } from "@/lib/useMenuDismiss";
 import type { OpenTargets } from "@/lib/useOpenHistoryEntry";
-import type { LaunchChat, LaunchOnBrain } from "@/lib/useReminderLauncher";
+import type {
+  LaunchAway,
+  LaunchChat,
+  LaunchOnBrain,
+} from "@/lib/useReminderLauncher";
 import type { Project } from "@/types";
 
 interface RemindersButtonProps extends OpenTargets {
@@ -19,6 +23,9 @@ interface RemindersButtonProps extends OpenTargets {
   /** The client page: « Lancer » asks the desktop window, which may claim a
    *  reminder (this page may not); `onLaunch` is then unused. */
   launchOnBrain?: LaunchOnBrain;
+  /** The desktop: a reminder whose project the pc1 / Mac switch sends to
+   *  the other machine is launched there (`useReminderLauncher`). */
+  launchAway?: LaunchAway;
 }
 
 /**
@@ -31,6 +38,7 @@ export function RemindersButton({
   projects,
   onLaunch,
   launchOnBrain,
+  launchAway,
   openPane,
   findLivePane,
   openSession,
@@ -92,6 +100,7 @@ export function RemindersButton({
             projects={projects}
             onLaunch={onLaunch}
             launchOnBrain={launchOnBrain}
+            launchAway={launchAway}
             openPane={openPane}
             findLivePane={findLivePane}
             openSession={openSession}

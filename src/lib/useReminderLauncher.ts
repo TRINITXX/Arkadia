@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { closesAfterLaunch } from "@/lib/reminderMenu";
+import { closesAfterLaunch, splitByAway } from "@/lib/reminderMenu";
 import { reminderProject, type Reminder } from "@/lib/reminders";
 import {
   launchElsewhere,
@@ -20,6 +20,11 @@ export type LaunchChat = (
  *  which may not claim one); false when it did not. */
 export type LaunchOnBrain = (ids: string[]) => Promise<boolean>;
 
+/** Where the pc1 / Mac switch sends the chat of a reminder of `project`: the
+ *  launcher that asks the other machine (or says why it cannot), null to
+ *  open it here (`onLaunch`). */
+export type LaunchAway = (project: Project) => LaunchOnBrain | null;
+
 /** Whether one of `reminders` is due now: read before its launch. */
 function anyDue(reminders: readonly Reminder[]): boolean {
   const { due } = reminderView();
@@ -33,12 +38,15 @@ function anyDue(reminders: readonly Reminder[]): boolean {
  * is set once it is gone. `onCleared` closes the menu once a launch leaves
  * « À lancer » empty (`closesAfterLaunch`). With `launchOnBrain` (the client
  * page), the desktop window launches them (`launchElsewhere`), not this one.
+ * With `launchAway` (the desktop), a reminder whose project the switch sends
+ * to the other machine is launched there, the same way.
  */
 export function useReminderLauncher(
   projects: readonly Project[],
   onLaunch: LaunchChat,
   onCleared: () => void,
   launchOnBrain?: LaunchOnBrain,
+  launchAway?: LaunchAway,
 ) {
   const [running, setRunning] = useState(false);
   const mounted = useRef(true);
@@ -62,6 +70,15 @@ export function useReminderLauncher(
     [target, onLaunch],
   );
 
+  /** The other machine's launcher for `reminder`, null to open it here. */
+  const awayOf = useCallback(
+    (reminder: Reminder): LaunchOnBrain | null => {
+      const where = target(reminder);
+      return where && launchAway ? launchAway(where.project) : null;
+    },
+    [target, launchAway],
+  );
+
   /** After a launch, unless the menu is already gone. */
   const closeIfCleared = useCallback(
     (launchedDue: boolean) => {
@@ -76,12 +93,13 @@ export function useReminderLauncher(
       const open = opener(reminder);
       if (!open) return;
       const wasDue = anyDue([reminder]);
-      const opened = launchOnBrain
-        ? await launchElsewhere([reminder], launchOnBrain)
+      const away = launchOnBrain ?? awayOf(reminder);
+      const opened = away
+        ? await launchElsewhere([reminder], away)
         : await launchReminder(reminder, open);
       closeIfCleared(wasDue && opened);
     },
-    [opener, closeIfCleared, launchOnBrain],
+    [opener, awayOf, closeIfCleared, launchOnBrain],
   );
 
   const launchMany = useCallback(
@@ -92,18 +110,28 @@ export function useReminderLauncher(
       setRunning(true);
       const left = reminders.filter((r) => !launching.has(r.id));
       try {
-        opened = launchOnBrain
-          ? await launchElsewhere(
-              left.filter((r) => opener(r) !== null),
-              launchOnBrain,
-            )
-          : await launchReminders(left, opener);
+        if (launchOnBrain) {
+          opened = await launchElsewhere(
+            left.filter((r) => opener(r) !== null),
+            launchOnBrain,
+          );
+        } else {
+          // Those of the other machine one by one after this machine's run,
+          // each asked there as its own « Lancer ».
+          const { here, away } = splitByAway(left, awayOf);
+          opened = here.length === 0 || (await launchReminders(here, opener));
+          for (const [reminder, run] of away) {
+            // Put off meanwhile (« Demain »): left alone, as the run here does.
+            if (!reminderView().due.some((d) => d.id === reminder.id)) continue;
+            opened = (await launchElsewhere([reminder], run)) && opened;
+          }
+        }
       } finally {
         if (mounted.current) setRunning(false);
       }
       closeIfCleared(wasDue && opened);
     },
-    [opener, closeIfCleared, launchOnBrain],
+    [opener, awayOf, closeIfCleared, launchOnBrain],
   );
 
   return { target, launchOne, launchMany, running };

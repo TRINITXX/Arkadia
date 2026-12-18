@@ -52,6 +52,9 @@ export type RemoteAction =
       /** The client shows chats (the iPhone app): Claude opens as one, as
        *  on the desktop. The old web page reads terminals only. */
       chat?: boolean;
+      /** The other machine's toolbar, its switch pointing here: always a new
+       *  tab (`paneId` null), stamped by the receiving Rust. */
+      origin?: ActionOrigin;
     }
   | { kind: "promptButton"; paneId: string; buttonId: string }
   /** `chat`: as `runButton`'s. */
@@ -145,7 +148,13 @@ export type RemoteAction =
   /** « Lancer » (one id, due or to come) or « Tout lancer » (several, due
    *  ones only, in order): the chats open on the PC behind the tab Alexis
    *  left there, the phone stays on its list. */
-  | { kind: "reminderLaunch"; ids: string[] }
+  | {
+      kind: "reminderLaunch";
+      ids: string[];
+      /** The other machine's « Rappels », its switch pointing here
+       *  (stamped by the receiving Rust). */
+      origin?: ActionOrigin;
+    }
   /** « Demain », « Dans une semaine » or a picked date: due at `at` (ISO
    *  UTC, worked out on the phone with `tomorrowAtNine` / `inOneWeek`). */
   | { kind: "reminderAt"; id: string; at: string }

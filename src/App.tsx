@@ -18,6 +18,7 @@ import { localHost, otherHost } from "@/lib/remoteTabs";
 import {
   answeredError,
   awayMessage,
+  buttonPlace,
   effectiveNewTabHost,
   isRemoteHost,
   isTabAway,
@@ -40,9 +41,12 @@ import {
   isSplitPath,
   leadsToSplit,
   peerRequest,
+  reminderLaunchAction,
+  runButtonAction,
   tabAccountAction,
   TOGGLE_ANSWER_MS,
 } from "@/lib/peerActions";
+import type { LaunchOnBrain } from "@/lib/useReminderLauncher";
 import { useRemoteHost } from "@/lib/useRemoteHost";
 import { useRemoteNewTab } from "@/lib/useRemoteNewTab";
 import { useRemotePaneLayout } from "@/lib/useRemotePaneLayout";
@@ -3673,7 +3677,7 @@ export function App() {
 
   // ─── New tab: here or on the other machine ────────────────────
 
-  const { request: requestRemoteTab } = useRemoteNewTab(
+  const { request: requestRemoteTab, ask: askRemoteTab } = useRemoteNewTab(
     remote.tabs,
     useCallback((projectId: string, tabId: string) => {
       setActiveTabIdByProject((prev) => ({ ...prev, [projectId]: tabId }));
@@ -3736,6 +3740,46 @@ export function App() {
       spawnTabFor,
       pushToast,
     ],
+  );
+
+  // A reminder's « Lancer » follows the switch as `openNewTab` does: a
+  // project it sends to the other machine has its reminder launched there,
+  // by id (that machine claims it and reads the prompt from the reminders
+  // folder both share), its tab shown here once it arrives.
+  const launchReminderAway = useCallback(
+    (project: Project): LaunchOnBrain | null => {
+      const place = newTabPlace(project, {
+        chosen: newTabHost,
+        connected: remote.connected,
+        remoteProjectIds,
+        local: LOCAL_HOST,
+      });
+      if (place === "local") return null;
+      const failure = "Rappel non lancé";
+      return async (ids) => {
+        if (place === "unavailable") {
+          pushToast("error", awayMessage(failure, otherHost(LOCAL_HOST)));
+          return false;
+        }
+        try {
+          const answer = await askRemoteTab(project.id, () =>
+            peerRequest(reminderLaunchAction(ids), failure),
+          );
+          const why = answeredError(answer);
+          if (why) {
+            pushToast("error", `${failure} : ${why}`);
+            return false;
+          }
+          setSessionPreview(null);
+          setActiveProjectId(project.id);
+          return true;
+        } catch (e) {
+          pushToast("error", e instanceof Error ? e.message : String(e));
+          return false;
+        }
+      };
+    },
+    [newTabHost, remote.connected, remoteProjectIds, askRemoteTab, pushToast],
   );
 
   // ─── Auto-spawn first tab when activating an empty project ────
@@ -4288,6 +4332,8 @@ export function App() {
   // until the command echoes (or until TOOLBAR_RUN_DELAY_MS elapses on a fresh
   // spawn), so a quick second click must not pile a command onto them.
   const toolbarClaimedPanesRef = useRef<Set<string>>(new Set());
+  // The link's state, for `runToolbarAction` whose `remote` hides the hook's.
+  const remoteConnected = remote.connected;
 
   const runToolbarAction = useCallback(
     async (
@@ -4296,7 +4342,9 @@ export function App() {
        *  `chat`: it shows chats (the iPhone app, not the old web page). */
       remote?: { project: Project; paneId: string | null; chat?: boolean },
     ): Promise<string | null> => {
-      const project = remote?.project ?? activeProject;
+      // The desktop's click: the project on screen, the other machine's
+      // included (its tab opens there).
+      const project = remote?.project ?? shownProject;
       if (!project) return null;
       const sendCommand = async (
         paneId: string,
@@ -4349,15 +4397,55 @@ export function App() {
       // An active pane sitting on a bare prompt runs the command in place
       // rather than leaving an empty tab behind.
       const reusable = remote ? remote.paneId : activePaneIdOfActiveTab;
-      if (
-        reusable &&
+      const free =
+        !!reusable &&
         !toolbarClaimedPanesRef.current.has(reusable) &&
         // A chat pane's shell sits idle under its chat: not a free shell.
         !tabsRef.current.some((t) => t.panes[reusable]?.chat) &&
         // A pane of the other machine does not take this one's shell command.
         !isRemote(reusable) &&
-        isBlankShell(getFrame(reusable))
-      ) {
+        isBlankShell(getFrame(reusable));
+      // A new tab from this desktop follows the pc1 / Mac switch as the
+      // « + » does (`buttonPlace`); one asked by the phone or the other
+      // machine opens here.
+      const place = remote
+        ? free
+          ? "reuse"
+          : "local"
+        : buttonPlace(
+            project,
+            {
+              chosen: newTabHost,
+              connected: remoteConnected,
+              remoteProjectIds,
+              local: LOCAL_HOST,
+            },
+            free,
+          );
+      if (place === "unavailable") {
+        pushToast(
+          "error",
+          awayMessage("Bouton non lancé", otherHost(LOCAL_HOST)),
+        );
+        return null;
+      }
+      if (place === "remote") {
+        // The other machine runs its own button of that id.
+        try {
+          const answer = await askRemoteTab(project.id, () =>
+            peerRequest(
+              runButtonAction(project.id, button.id),
+              "Bouton non lancé",
+            ),
+          );
+          const why = answeredError(answer);
+          if (why) pushToast("error", `Bouton non lancé : ${why}`);
+        } catch (e) {
+          pushToast("error", e instanceof Error ? e.message : String(e));
+        }
+        return null;
+      }
+      if (place === "reuse" && reusable) {
         toolbarClaimedPanesRef.current.add(reusable);
         markProjectInput(project.id);
         await sendCommand(reusable);
@@ -4382,11 +4470,16 @@ export function App() {
       return spawned.tabId;
     },
     [
-      activeProject,
+      shownProject,
       activePaneIdOfActiveTab,
+      newTabHost,
+      remoteConnected,
+      remoteProjectIds,
+      askRemoteTab,
       spawnTabFor,
       markProjectInput,
       startChat,
+      pushToast,
     ],
   );
 
@@ -4509,12 +4602,22 @@ export function App() {
           const project = projects.find((p) => p.id === action.projectId);
           const button = actionButton(toolbarButtons, action.buttonId);
           if (!project || !button) return { error: "bouton introuvable" };
-          const tabId = await runToolbarAction(button, {
+          const run = runToolbarAction(button, {
             project,
             paneId: action.paneId,
             chat: action.chat === true,
           });
-          return tabId ? { tabId } : {};
+          // The other machine's toolbar: answered before the link's wait
+          // (10 s), the tab then found by its snapshot.
+          const answered =
+            action.origin === "peer"
+              ? await answerInTime(run, () => {})
+              : { value: await run };
+          // Late: the tab is found by the snapshot once it opens.
+          if (!answered) return {};
+          return answered.value
+            ? { tabId: answered.value }
+            : { error: "onglet non créé" };
         }
         case "promptButton": {
           const button = actionButton(promptButtons, action.buttonId);
@@ -4566,8 +4669,8 @@ export function App() {
         case "reminderDrop":
         case "reminderRequeue":
         case "reminderOpen":
-        case "reminderPrompt":
-          return runReminderAction(action, {
+        case "reminderPrompt": {
+          const reminders = runReminderAction(action, {
             projects,
             launch: (project, prompt) =>
               openReminderChat(project, prompt, false, "phone"),
@@ -4575,6 +4678,13 @@ export function App() {
             findLivePane,
             resumeAsChat: (session) => resumeForPhone(session, true),
           });
+          // The other machine's « Lancer » (its switch pointing here): its
+          // answer before the link's wait (10 s), the chat then followed by
+          // the snapshot and the reminders folder they share.
+          if (action.kind === "reminderLaunch" && action.origin === "peer")
+            return (await answerInTime(reminders, () => {}))?.value ?? {};
+          return reminders;
+        }
         case "setAccount":
           await accounts.setCurrent(action.accountId);
           return {};
@@ -4928,8 +5038,9 @@ export function App() {
           update={updateReady}
           remindersPanel={
             <RemindersButton
-              projects={projects}
+              projects={allProjects}
               onLaunch={openReminderChat}
+              launchAway={launchReminderAway}
               openPane={openPane}
               findLivePane={findLivePane}
               openSession={openSessionPreview}
@@ -4999,7 +5110,7 @@ export function App() {
                 !!activePaneIdOfActiveTab &&
                 tabArtifacts?.activeKey === chromeKey(activePaneIdOfActiveTab)
               }
-              disabled={!activeProject}
+              disabled={!shownProject}
               sidepanelOpen={sidepanelOpen}
               onToggleSidepanel={() => setSidepanelOpen((v) => !v)}
               sidepanelBadge={<RemindersDot />}

@@ -15,6 +15,7 @@ import {
   pickedAt,
   repeatPills,
   searchReminders,
+  splitByAway,
   toDatetimeLocal,
   upcomingByDay,
   visibleHistory,
@@ -485,5 +486,23 @@ describe("closesAfterLaunch", () => {
 
   it("stays after a failed launch or one before its date", () => {
     expect(closesAfterLaunch(false, { due: [], launching: none })).toBe(false);
+  });
+});
+
+describe("splitByAway", () => {
+  it("keeps this machine's in order and pairs the others with their launcher", () => {
+    const there = () => Promise.resolve(true);
+    const { here, away } = splitByAway(["a", "b", "c", "d"], (r) =>
+      r === "b" || r === "d" ? there : null,
+    );
+    expect(here).toEqual(["a", "c"]);
+    expect(away).toEqual([
+      ["b", there],
+      ["d", there],
+    ]);
+  });
+
+  it("launches everything here without the other machine", () => {
+    expect(splitByAway(["a"], () => null)).toEqual({ here: ["a"], away: [] });
   });
 });

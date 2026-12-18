@@ -316,6 +316,27 @@ export async function openHistoryEntry(
   return "opened";
 }
 
+// ─── « Tout lancer » on both machines ─────────────────────────────────
+
+/**
+ * A run's reminders by where their chat opens: `here`, in the list's order,
+ * and each one `awayOf` gives a launcher for (the other machine, or the
+ * refusal when it cannot be reached), with that launcher.
+ */
+export function splitByAway<R, L>(
+  reminders: readonly R[],
+  awayOf: (reminder: R) => L | null,
+): { here: R[]; away: [R, L][] } {
+  const here: R[] = [];
+  const away: [R, L][] = [];
+  for (const reminder of reminders) {
+    const run = awayOf(reminder);
+    if (run === null) here.push(reminder);
+    else away.push([reminder, run]);
+  }
+  return { here, away };
+}
+
 // ─── « Lancer »'s tooltip ───────────────────────────────────────────
 
 /** What « Lancer » says on hover: where it opens, or why it cannot. */

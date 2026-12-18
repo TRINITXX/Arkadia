@@ -1,0 +1,218 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { peerInvoke } from "@/lib/paneTransport";
+import {
+  PEER_UPLOAD_MAX,
+  PEER_UPLOAD_PART,
+  sendFileToPeer,
+} from "@/lib/peerUpload";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(() => Promise.resolve()),
+}));
+vi.mock("@/lib/paneTransport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/paneTransport")>()),
+  peerInvoke: vi.fn(() => Promise.reject(new Error("no link"))),
+}));
+
+const peer = vi.mocked(peerInvoke);
+
+/** Lets the promises that are ready run. */
+const flush = () => new Promise<void>((r) => globalThis.setTimeout(r, 0));
+
+/** The args of every call made, in order. */
+const calls = () => peer.mock.calls.map(([, args]) => args);
+
+/** Answers each part as the other machine does: an id, then the path. */
+function receive(path = "C:\\Users\\a\\answer-images\\mac\\x.png") {
+  const got: string[] = [];
+  peer.mockImplementation((_cmd, args) => {
+    got.push(Buffer.from(String(args.data), "base64").toString("latin1"));
+    return Promise.resolve(args.last ? { path } : { uploadId: "u-1" });
+  });
+  return got;
+}
+
+/** A blob that says its size is `size`, without holding it. */
+function sized(size: number): Blob {
+  const blob = new Blob(["x"]);
+  Object.defineProperty(blob, "size", { value: size });
+  return blob;
+}
+
+beforeEach(() => {
+  peer.mockReset();
+  // The tests run in node: the page's `window` is what the module reads.
+  vi.stubGlobal("window", { btoa: globalThis.btoa });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("sendFileToPeer", () => {
+  it("sends a small file in one part and answers its path there", async () => {
+    const got = receive();
+    expect(await sendFileToPeer("p1", new Blob(["abc"]), "x.png")).toEqual({
+      path: "C:\\Users\\a\\answer-images\\mac\\x.png",
+    });
+    expect(peer).toHaveBeenCalledWith("peer_upload", {
+      paneId: "p1",
+      name: "x.png",
+      offset: 0,
+      data: Buffer.from("abc").toString("base64"),
+      last: true,
+    });
+    expect(got).toEqual(["abc"]);
+  });
+
+  it("cuts a file into parts of 1 MiB, the next ones naming the id", async () => {
+    const text =
+      "a".repeat(PEER_UPLOAD_PART) + "b".repeat(PEER_UPLOAD_PART) + "cd";
+    const got = receive();
+    const sent = await sendFileToPeer("p1", new Blob([text]), "big.mp4");
+    expect(sent).toMatchObject({ path: expect.any(String) });
+    expect(
+      calls().map(({ offset, last, name, uploadId }) => ({
+        offset,
+        last,
+        name,
+        uploadId,
+      })),
+    ).toEqual([
+      { offset: 0, last: false, name: "big.mp4", uploadId: undefined },
+      {
+        offset: PEER_UPLOAD_PART,
+        last: false,
+        name: undefined,
+        uploadId: "u-1",
+      },
+      {
+        offset: 2 * PEER_UPLOAD_PART,
+        last: true,
+        name: undefined,
+        uploadId: "u-1",
+      },
+    ]);
+    expect(got.join("")).toBe(text);
+  });
+
+  it("sends an empty file as one last part", async () => {
+    receive();
+    expect(await sendFileToPeer("p1", new Blob([]), "e.txt")).toMatchObject({
+      path: expect.any(String),
+    });
+    expect(calls()).toEqual([
+      { paneId: "p1", name: "e.txt", offset: 0, data: "", last: true },
+    ]);
+  });
+
+  it("gives the other machine a name, never a folder", async () => {
+    receive();
+    await sendFileToPeer(
+      "p1",
+      new Blob(["a"]),
+      "C:\\Users\\a\\Desktop\\shot.png",
+    );
+    await sendFileToPeer("p1", new Blob(["a"]), "/Users/a/Desktop/clip.mov");
+    expect(calls().map((args) => args.name)).toEqual(["shot.png", "clip.mov"]);
+    expect(await sendFileToPeer("p1", new Blob(["a"]), "/Users/a/")).toEqual({
+      refused: "refused",
+    });
+    expect(peer).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a file past the cap without sending a byte", async () => {
+    expect(
+      await sendFileToPeer("p1", sized(PEER_UPLOAD_MAX + 1), "huge.mp4"),
+    ).toEqual({ refused: "tooBig" });
+    expect(peer).not.toHaveBeenCalled();
+  });
+
+  it("tells a link that failed from a machine that said no", async () => {
+    const cases: [string, string][] = [
+      ["the Mac is not connected", "unreachable"],
+      ["pc1 is not connected", "unreachable"],
+      ["the Mac left", "unreachable"],
+      ["pc1 did not answer in time", "unreachable"],
+      ["the link to the Mac is busy", "unreachable"],
+      ["too many calls waiting on the peer link", "unreachable"],
+      ["file too large", "tooBig"],
+      ["peer_upload: not a pane of the Mac", "refused"],
+      ["no such upload", "refused"],
+      ["file not written", "refused"],
+    ];
+    for (const [error, refused] of cases) {
+      peer.mockRejectedValueOnce(error);
+      expect(
+        await sendFileToPeer("p1", new Blob(["a"]), "a.png"),
+        error,
+      ).toEqual({
+        refused,
+      });
+    }
+  });
+
+  it("stops at the first refused part", async () => {
+    peer
+      .mockResolvedValueOnce({ uploadId: "u-1" })
+      .mockRejectedValueOnce("pc1 left");
+    const text = "a".repeat(PEER_UPLOAD_PART * 3);
+    expect(await sendFileToPeer("p1", new Blob([text]), "a.mp4")).toEqual({
+      refused: "unreachable",
+    });
+    expect(peer).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses an answer without its id or path", async () => {
+    peer.mockResolvedValueOnce(null);
+    expect(await sendFileToPeer("p1", new Blob(["a"]), "a.png")).toEqual({
+      refused: "refused",
+    });
+    peer.mockResolvedValueOnce({ path: 3 });
+    const two = "a".repeat(PEER_UPLOAD_PART + 1);
+    expect(await sendFileToPeer("p1", new Blob([two]), "a.png")).toEqual({
+      refused: "refused",
+    });
+    expect(peer).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends one file at a time, the others wait their turn", async () => {
+    const answers: (() => void)[] = [];
+    peer.mockImplementation(
+      (_cmd, args) =>
+        new Promise((resolve) =>
+          answers.push(() => resolve({ path: `/x/${String(args.name)}` })),
+        ),
+    );
+    const sends = ["a", "b", "c"].map((n) =>
+      sendFileToPeer("p1", new Blob([n]), `${n}.png`),
+    );
+    await flush();
+    expect(peer).toHaveBeenCalledTimes(1);
+
+    answers[0]();
+    expect(await sends[0]).toEqual({ path: "/x/a.png" });
+    await flush();
+    expect(peer).toHaveBeenCalledTimes(2);
+
+    answers[1]();
+    await sends[1];
+    await flush();
+    answers[2]();
+    expect(await Promise.all(sends)).toEqual([
+      { path: "/x/a.png" },
+      { path: "/x/b.png" },
+      { path: "/x/c.png" },
+    ]);
+  });
+
+  it("frees its place when a send fails", async () => {
+    peer.mockRejectedValue("the Mac is not connected");
+    for (let i = 0; i < 3; i++) {
+      expect(await sendFileToPeer("p1", new Blob(["a"]), "a.png")).toEqual({
+        refused: "unreachable",
+      });
+    }
+    expect(peer).toHaveBeenCalledTimes(3);
+  });
+});

@@ -86,7 +86,10 @@ export type PeerCommand =
   | "peer_media_read"
   /** Whether a path a chat shows is a file or a folder on the machine that
    *  holds the pane (`{ paneId, path }`, answers a boolean). */
-  | "peer_path_exists";
+  | "peer_path_exists"
+  /** One part of a file of this machine, written on the machine that holds
+   *  the pane, whose path there comes back (`src/lib/peerUpload.ts`). */
+  | "peer_upload";
 
 /** What pc1 sends a peer link, besides the client device's messages. */
 export type PeerServerMsg =

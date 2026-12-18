@@ -109,6 +109,9 @@ pub const COMMANDS: &[&str] = &[
     // Whether a path a pane's chat shows is a file or a folder there
     // (`check_path_exists`, both ways too).
     PATH_EXISTS,
+    // A file of the other machine, written where the pane runs for its
+    // path to go in the pane (`check_upload`, both ways too).
+    UPLOAD,
 ];
 
 /// One part of an image or a video of the machine that holds a pane
@@ -165,6 +168,68 @@ pub fn check_path_exists(args: &Value) -> Result<Value, String> {
     Ok(serde_json::json!({ "paneId": pane, "path": path }))
 }
 
+/// One part of a file the other machine sends to the machine that holds a
+/// pane (`upload::peer_upload`, lot 3b), whose path there goes into the
+/// pane: the other machine's Arkadia alone, as `MEDIA_READ`.
+pub const UPLOAD: &str = "peer_upload";
+
+/// The fields an `UPLOAD` call may have.
+const UPLOAD_FIELDS: &[&str] = &["paneId", "uploadId", "name", "offset", "data", "last"];
+
+/// The args of an `UPLOAD` call, rebuilt from its listed fields only: the
+/// pane the file is for, where the part goes (`offset`), its bytes in base64
+/// (`upload::PEER_PART_B64` at most), whether it is the last; and either the
+/// file's name (the first part, at offset 0: a name, never a folder,
+/// `upload::peer_file_name`) or the `uploadId` the first part's answer gave
+/// (a UUID). Never a path: the machine that writes picks it.
+pub fn check_upload(args: &Value) -> Result<Value, String> {
+    let fields = args.as_object().ok_or("arguments are not an object")?;
+    if let Some(extra) = fields.keys().find(|k| !UPLOAD_FIELDS.contains(&k.as_str())) {
+        return Err(format!("{UPLOAD}: unexpected field {extra}"));
+    }
+    let pane = args["paneId"]
+        .as_str()
+        .filter(|p| !p.is_empty() && p.len() <= ACTION_ID_MAX)
+        .ok_or_else(|| format!("{UPLOAD} without a pane"))?;
+    let offset = args["offset"]
+        .as_u64()
+        .ok_or_else(|| format!("{UPLOAD} without an offset"))?;
+    let data = args["data"]
+        .as_str()
+        .filter(|d| d.len() <= super::upload::PEER_PART_B64)
+        .ok_or_else(|| format!("{UPLOAD} without a valid part"))?;
+    let last = args["last"]
+        .as_bool()
+        .ok_or_else(|| format!("{UPLOAD} without last"))?;
+    let mut checked = serde_json::json!({
+        "paneId": pane,
+        "offset": offset,
+        "data": data,
+        "last": last,
+    });
+    match (fields.get("name"), fields.get("uploadId")) {
+        (Some(name), None) => {
+            let name = name
+                .as_str()
+                .filter(|n| super::upload::peer_file_name(n).is_some())
+                .ok_or_else(|| format!("{UPLOAD}: not a file name"))?;
+            if offset != 0 {
+                return Err(format!("{UPLOAD}: a new file starts at 0"));
+            }
+            checked["name"] = Value::from(name);
+        }
+        (None, Some(id)) => {
+            let id = id
+                .as_str()
+                .filter(|id| client::is_uuid(id))
+                .ok_or_else(|| format!("{UPLOAD}: not an upload id"))?;
+            checked["uploadId"] = Value::from(id);
+        }
+        _ => return Err(format!("{UPLOAD} names a new file or an upload id")),
+    }
+    Ok(checked)
+}
+
 /// Events pc1 hears from the Mac. `terminal-render` only for the Mac panes
 /// pc1 shows (`set_shown_panes`); the rest is small.
 pub const EVENTS: &[&str] = &[
@@ -180,10 +245,15 @@ pub const EVENTS: &[&str] = &[
 /// leaves and again where it runs). Beyond the tabs, what makes a tab of
 /// the other machine act as a local one: the chat switch and its input
 /// lock, the tab's account, its split panes, and the chat's /resume,
-/// /rewind and /mcp, as the phone's (`src/lib/remoteActions.ts`).
+/// /rewind and /mcp, as the phone's (`src/lib/remoteActions.ts`). And the
+/// other openers of a new tab that follow the pc1 / Mac switch: a toolbar
+/// button and a reminder's « Lancer », each named by its id, run by the
+/// machine that opens the tab from its own buttons and reminders.
 pub const ACTIONS: &[&str] = &[
     "closeTab",
     "newTab",
+    "runButton",
+    "reminderLaunch",
     "chatToggle",
     "chatKeepAccount",
     "tabAccount",
@@ -224,6 +294,8 @@ const RATIO_MIN: f64 = 0.05;
 const RATIO_MAX: f64 = 0.95;
 /// A session's or a message's id at most (`chatResume`, `chatRewind`).
 const ACTION_ID_MAX: usize = 128;
+/// Reminders of one « Tout lancer » at most (`reminderLaunch`).
+const REMINDER_IDS_MAX: usize = 64;
 /// An MCP server's name at most (`chatMcp`).
 const MCP_SERVER_MAX: usize = 256;
 
@@ -619,7 +691,8 @@ fn call_pane<'a>(cmd: &str, args: &'a Value) -> Option<&'a str> {
         | "messages_only_set"
         | "read_last_code_block"
         | MEDIA_READ
-        | PATH_EXISTS => args["paneId"].as_str(),
+        | PATH_EXISTS
+        | UPLOAD => args["paneId"].as_str(),
         _ => args["sessionId"].as_str(),
     }
 }
@@ -657,6 +730,9 @@ pub fn check_invoke(
     }
     if cmd == PATH_EXISTS {
         return Ok((check_path_exists(&args)?, None));
+    }
+    if cmd == UPLOAD {
+        return Ok((check_upload(&args)?, None));
     }
     if cmd != "chat_command" {
         return Ok((args, None));
@@ -731,9 +807,31 @@ fn snapshot_accounts(snapshot: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// The ids of a snapshot's toolbar buttons that run a command (`toolbar`,
+/// `remoteButtons`), folders' children included, never a folder.
+fn snapshot_buttons(snapshot: &Value) -> HashSet<String> {
+    fn walk(list: &Value, out: &mut HashSet<String>) {
+        for button in list.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            match button["kind"].as_str() {
+                Some("action") => {
+                    if let Some(id) = button["id"].as_str() {
+                        out.insert(id.to_owned());
+                    }
+                }
+                Some("folder") => walk(&button["children"], out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    walk(&snapshot["toolbar"], &mut out);
+    out
+}
+
 /// What an action may name on the machine that runs it (`check_action`):
 /// its tabs and panes in the registry (less any id the other machine has
-/// too), the tab of each pane, its projects and its accounts.
+/// too), the tab of each pane, its projects, its accounts and its toolbar
+/// buttons.
 #[derive(Default, Debug)]
 pub struct ActionIds {
     pub tabs: HashSet<String>,
@@ -741,6 +839,8 @@ pub struct ActionIds {
     pub panes: HashMap<String, String>,
     pub projects: HashSet<String>,
     pub accounts: HashSet<String>,
+    /// Toolbar buttons that run a command (`runButton`).
+    pub buttons: HashSet<String>,
 }
 
 impl ActionIds {
@@ -763,6 +863,7 @@ impl ActionIds {
             panes: in_tabs,
             projects: snapshot_projects(snapshot),
             accounts: snapshot_accounts(snapshot),
+            buttons: snapshot_buttons(snapshot),
         }
     }
 
@@ -808,16 +909,44 @@ pub fn check_action(action: &Value, ids: &ActionIds) -> Result<Value, String> {
             checked["tabId"] = action_tab(kind, action, ids)?.into();
         }
         "newTab" => {
-            let project = match action["projectId"].as_str() {
-                Some(p) if ids.projects.contains(p) => p,
-                _ => return Err(format!("{kind}: not a project of the other machine")),
-            };
-            checked["projectId"] = project.into();
-            match action.get("chat") {
-                None | Some(Value::Null) => {}
-                Some(Value::Bool(chat)) => checked["chat"] = Value::Bool(*chat),
-                Some(_) => return Err(format!("{kind}: chat is not a boolean")),
+            checked["projectId"] = action_project(kind, action, ids)?.into();
+            action_chat(kind, action, &mut checked)?;
+        }
+        "runButton" => {
+            // A new tab only, its command the button of that id on the
+            // machine that runs it (the buttons are common): never a command
+            // from the link, never a pane of the other machine to type in.
+            checked["projectId"] = action_project(kind, action, ids)?.into();
+            if !matches!(action.get("paneId"), None | Some(Value::Null)) {
+                return Err(format!("{kind}: a new tab only"));
             }
+            checked["paneId"] = Value::Null;
+            checked["buttonId"] = action["buttonId"]
+                .as_str()
+                .filter(|b| ids.buttons.contains(*b))
+                .ok_or_else(|| format!("{kind}: not a button of the other machine"))?
+                .into();
+            action_chat(kind, action, &mut checked)?;
+            checked["origin"] = PEER_ORIGIN.into();
+        }
+        "reminderLaunch" => {
+            // Ids only: the machine that launches reads each prompt from its
+            // own reminders folder (common, by Syncthing), and claims it.
+            let list = action["ids"]
+                .as_array()
+                .filter(|l| (1..=REMINDER_IDS_MAX).contains(&l.len()))
+                .ok_or_else(|| format!("{kind}: bad ids"))?;
+            let reminders = list
+                .iter()
+                .map(|id| {
+                    id.as_str()
+                        .filter(|id| crate::reminders::valid_id(id))
+                        .map(Value::from)
+                })
+                .collect::<Option<Vec<Value>>>()
+                .ok_or_else(|| format!("{kind}: bad ids"))?;
+            checked["ids"] = Value::Array(reminders);
+            checked["origin"] = PEER_ORIGIN.into();
         }
         "chatToggle" => {
             checked["paneId"] = action_pane(kind, action, "paneId", ids)?.into();
@@ -912,6 +1041,26 @@ pub fn check_action(action: &Value, ids: &ActionIds) -> Result<Value, String> {
         _ => return Err(format!("action {kind}: not open on the other machine")),
     }
     Ok(checked)
+}
+
+/// `projectId` of `action`, a project of the other machine.
+fn action_project<'a>(kind: &str, action: &'a Value, ids: &ActionIds) -> Result<&'a str, String> {
+    action["projectId"]
+        .as_str()
+        .filter(|p| ids.projects.contains(*p))
+        .ok_or_else(|| format!("{kind}: not a project of the other machine"))
+}
+
+/// `chat` of `action` into `checked`, a strict boolean when present.
+fn action_chat(kind: &str, action: &Value, checked: &mut Value) -> Result<(), String> {
+    match action.get("chat") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::Bool(chat)) => {
+            checked["chat"] = Value::Bool(*chat);
+            Ok(())
+        }
+        Some(_) => Err(format!("{kind}: chat is not a boolean")),
+    }
 }
 
 /// `tabId` of `action`, a tab of the other machine.
@@ -2023,6 +2172,53 @@ mod tests {
         assert_eq!(ids.len(), 8, "one id per call");
     }
 
+    /// A file sent to the other machine: a pane of its own, the listed
+    /// fields alone, a name or an upload id, never a path.
+    #[test]
+    fn a_file_part_goes_with_its_listed_fields_to_a_pane_of_the_mac() {
+        let (link, mut rx) = connected(1);
+        let now = Instant::now();
+        let id = "8f0c7a52-0000-4000-8000-0000000000ff";
+        let start = json!({"paneId": MAC_CHAT, "name": "a.png", "offset": 0, "data": "YWJj", "last": false});
+        let next =
+            json!({"paneId": MAC_PANE, "uploadId": id, "offset": 3, "data": "ZA==", "last": true});
+        for args in [&start, &next] {
+            assert!(
+                link.call(invoke(UPLOAD, args.clone()), now).is_ok(),
+                "{args}"
+            );
+        }
+        let sent = texts(&mut rx);
+        assert_eq!(sent[0]["args"], start);
+        assert_eq!(sent[1]["args"], next);
+        let part = "A".repeat(crate::remote::upload::PEER_PART_B64 + 4);
+        for args in [
+            // pc1's pane, and none.
+            json!({"paneId": PC1_PANE, "name": "a.png", "offset": 0, "data": "", "last": true}),
+            json!({"name": "a.png", "offset": 0, "data": "", "last": true}),
+            // A field more, a path above all.
+            json!({"paneId": MAC_CHAT, "name": "a.png", "offset": 0, "data": "", "last": true, "path": "/tmp/a"}),
+            // A name that names a folder.
+            json!({"paneId": MAC_CHAT, "name": "../a.png", "offset": 0, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "name": "x/a.png", "offset": 0, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "name": "x\\a.png", "offset": 0, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "name": "..", "offset": 0, "data": "", "last": true}),
+            // A new file past 0, both a name and an id, neither, a bad id.
+            json!({"paneId": MAC_CHAT, "name": "a.png", "offset": 3, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "name": "a.png", "uploadId": id, "offset": 0, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "offset": 0, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "uploadId": "../a.png", "offset": 3, "data": "", "last": true}),
+            // A part past 1 MiB, a bad offset, no `last`.
+            json!({"paneId": MAC_CHAT, "uploadId": id, "offset": 3, "data": part, "last": true}),
+            json!({"paneId": MAC_CHAT, "uploadId": id, "offset": -1, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "uploadId": id, "offset": 3, "data": ""}),
+        ] {
+            let shown = args.to_string().chars().take(160).collect::<String>();
+            assert!(link.call(invoke(UPLOAD, args), now).is_err(), "{shown}");
+        }
+        assert!(texts(&mut rx).is_empty());
+    }
+
     #[test]
     fn a_chat_command_for_the_mac_is_the_chat_pane_s_own() {
         let (link, mut rx) = connected(1);
@@ -2266,6 +2462,9 @@ mod tests {
             json!({"kind": "setRatio", "tabId": "tab-mac-1", "path": [], "ratio": 0.5}),
             json!({"kind": "chatToggle", "paneId": MAC_CHAT}),
             json!({"kind": "chatSessions", "chatId": MAC_CHAT}),
+            json!({"kind": "runButton", "projectId": "proj-1", "paneId": null,
+                "buttonId": "b-ccd"}),
+            json!({"kind": "reminderLaunch", "ids": ["r-1"]}),
         ] {
             assert!(
                 link.send_for_phone(
@@ -2278,6 +2477,67 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    /// A toolbar button and a reminder's « Lancer » go by their id alone: a
+    /// button of the machine that runs it (folders' included, never a
+    /// folder), reminder ids that name a file, never a command, a prompt or
+    /// a pane, marked as the peer's whatever the page wrote.
+    #[test]
+    fn a_button_or_a_reminder_goes_by_its_id_alone() {
+        let mut own = mac_snapshot();
+        own["toolbar"] = json!([
+            {"id": "b-ccd", "kind": "action", "label": "ccd", "icon": "x"},
+            {"id": "f-1", "kind": "folder", "label": "f", "icon": "x", "children": [
+                {"id": "b-eas", "kind": "action", "label": "eas", "icon": "x"},
+            ]},
+        ]);
+        let ids = ActionIds::own(&own);
+        for (action, goes) in [
+            (
+                json!({"kind": "runButton", "projectId": "proj-1", "paneId": null,
+                    "buttonId": "b-ccd", "chat": true, "command": "rm -rf /",
+                    "origin": "phone"}),
+                json!({"kind": "runButton", "projectId": "proj-1", "paneId": null,
+                    "buttonId": "b-ccd", "chat": true, "origin": "peer"}),
+            ),
+            (
+                json!({"kind": "runButton", "projectId": "proj-2", "buttonId": "b-eas"}),
+                json!({"kind": "runButton", "projectId": "proj-2", "paneId": null,
+                    "buttonId": "b-eas", "origin": "peer"}),
+            ),
+            (
+                json!({"kind": "reminderLaunch", "ids": ["r-1", "2026_12_18-a"],
+                    "prompt": "rm -rf /"}),
+                json!({"kind": "reminderLaunch", "ids": ["r-1", "2026_12_18-a"],
+                    "origin": "peer"}),
+            ),
+        ] {
+            assert_eq!(check_action(&action, &ids), Ok(goes), "{action}");
+        }
+        for action in [
+            // An unknown button, a folder, an unknown project.
+            json!({"kind": "runButton", "projectId": "proj-1", "buttonId": "nope"}),
+            json!({"kind": "runButton", "projectId": "proj-1", "buttonId": "f-1"}),
+            json!({"kind": "runButton", "projectId": "proj-9", "buttonId": "b-ccd"}),
+            // A command instead of a button, a pane to type in.
+            json!({"kind": "runButton", "projectId": "proj-1", "command": "ccd"}),
+            json!({"kind": "runButton", "projectId": "proj-1", "buttonId": "b-ccd",
+                "paneId": MAC_PANE}),
+            json!({"kind": "runButton", "projectId": "proj-1", "buttonId": "b-ccd",
+                "chat": "yes"}),
+            json!({"kind": "reminderLaunch", "ids": []}),
+            json!({"kind": "reminderLaunch", "ids": ["../x"]}),
+            json!({"kind": "reminderLaunch", "ids": "r-1"}),
+            json!({"kind": "reminderLaunch", "ids": [1]}),
+            json!({"kind": "reminderLaunch", "ids": vec!["r"; REMINDER_IDS_MAX + 1]}),
+        ] {
+            assert!(check_action(&action, &ids).is_err(), "{action}");
+        }
+        // No toolbar in the snapshot: no button to run.
+        let bare = ActionIds::own(&mac_snapshot());
+        let button = json!({"kind": "runButton", "projectId": "proj-1", "buttonId": "b-ccd"});
+        assert!(check_action(&button, &bare).is_err());
     }
 
     /// The peer link's own chat commands go from pc1's page, rebuilt; never
@@ -2773,6 +3033,10 @@ mod tests {
             invoke(
                 PATH_EXISTS,
                 json!({"paneId": MAC_CHAT, "path": "/Users/me/a.ts"}),
+            ),
+            invoke(
+                UPLOAD,
+                json!({"paneId": MAC_CHAT, "name": "a.png", "offset": 0, "data": "", "last": true}),
             ),
             // pc1's pane, a tab of pc1, a new tab.
             invoke("send_input", json!({"sessionId": PC1_PANE, "bytes": [104]})),

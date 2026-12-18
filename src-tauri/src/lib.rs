@@ -439,6 +439,9 @@ pub fn run() {
             // peer link only).
             media::peer_media_read,
             media::peer_path_exists,
+            // A file of the other machine, written here for a pane of this
+            // one (its peer link only).
+            remote::upload::peer_upload,
             artifact_snip::artifact_snip_grab,
             artifact_snip::artifact_snip_copy,
             artifact_snip::artifact_snip_cancel,

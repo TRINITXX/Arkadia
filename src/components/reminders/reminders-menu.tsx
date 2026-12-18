@@ -14,6 +14,7 @@ import {
 } from "@/lib/useOpenHistoryEntry";
 import {
   useReminderLauncher,
+  type LaunchAway,
   type LaunchChat,
   type LaunchOnBrain,
 } from "@/lib/useReminderLauncher";
@@ -33,6 +34,8 @@ interface RemindersMenuProps extends OpenTargets {
   onLaunch: LaunchChat;
   /** The client page: the desktop window launches (`useReminderLauncher`). */
   launchOnBrain?: LaunchOnBrain;
+  /** The desktop: reminders the pc1 / Mac switch sends to the other machine. */
+  launchAway?: LaunchAway;
   onClose: () => void;
 }
 
@@ -50,6 +53,7 @@ export function RemindersMenu({
   projects,
   onLaunch,
   launchOnBrain,
+  launchAway,
   onClose,
   ...targets
 }: RemindersMenuProps) {
@@ -61,6 +65,7 @@ export function RemindersMenu({
     onLaunch,
     onClose,
     launchOnBrain,
+    launchAway,
   );
   const openEntry = useOpenHistoryEntry(targets, onClose);
 

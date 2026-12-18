@@ -33,6 +33,8 @@ const {
   peerAct,
   peerNewTab,
   peerRequest,
+  reminderLaunchAction,
+  runButtonAction,
   setRatioAction,
   signInOpenedOn,
   splitPaneAction,
@@ -162,6 +164,21 @@ describe("action builders", () => {
       tabId: "t1",
       accountId: null,
     });
+  });
+
+  it("names a button or a reminder by its id alone, a new tab each", () => {
+    expect(runButtonAction("p1", "b1")).toEqual({
+      kind: "runButton",
+      projectId: "p1",
+      paneId: null,
+      buttonId: "b1",
+      chat: true,
+    });
+    const ids = ["r1", "r2"];
+    const launch = reminderLaunchAction(ids);
+    expect(launch).toEqual({ kind: "reminderLaunch", ids: ["r1", "r2"] });
+    ids.push("r3");
+    expect(launch).toEqual({ kind: "reminderLaunch", ids: ["r1", "r2"] });
   });
 
   it("marks the slash actions as the other machine's", () => {

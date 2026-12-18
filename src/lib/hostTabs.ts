@@ -60,6 +60,23 @@ export function newTabPlace(
   return ctx.remoteProjectIds.has(project.id) ? "remote" : "local";
 }
 
+/** Where a toolbar button runs: `reuse`, this machine's active pane sitting
+ *  on a bare prompt; else a new tab, where `newTabPlace` puts it. */
+export type ButtonPlace = "reuse" | NewTabPlace;
+
+/**
+ * A toolbar button's click. `reusable`: the active pane is this machine's
+ * and free (a bare prompt, no chat, not claimed): the command runs in it.
+ * Else the new tab follows the switch as the « + » does.
+ */
+export function buttonPlace(
+  project: Pick<Project, "id" | "host">,
+  ctx: NewTabContext,
+  reusable: boolean,
+): ButtonPlace {
+  return reusable ? "reuse" : newTabPlace(project, ctx);
+}
+
 /** Every project id the other machine's last snapshot lists. */
 export function peerProjectIds(snapshot: RemoteSnapshot | null): Set<string> {
   return new Set(snapshot ? allProjects(snapshot).map((p) => p.id) : []);

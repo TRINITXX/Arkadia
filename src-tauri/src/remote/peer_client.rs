@@ -1128,6 +1128,28 @@ mod tests {
                 "{args}"
             );
         }
+        // A file pc1 sends for a Mac pane: the same, its fields alone.
+        let part =
+            json!({"paneId": MAC_CHAT, "name": "a.png", "offset": 0, "data": "YQ==", "last": true});
+        assert_eq!(
+            check_invoke(true, &hub, "peer_upload", part.clone()),
+            Ok(part.clone())
+        );
+        assert_eq!(
+            check_invoke(false, &hub, "peer_upload", part),
+            Err(LOCKED.into())
+        );
+        for args in [
+            json!({"paneId": PC1_PANE, "name": "a.png", "offset": 0, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "name": "../a.png", "offset": 0, "data": "", "last": true}),
+            json!({"paneId": MAC_CHAT, "name": "a.png", "offset": 0, "data": "", "last": true, "phone": 1}),
+            json!({"paneId": MAC_CHAT, "uploadId": "x", "offset": 1, "data": "", "last": true}),
+        ] {
+            assert!(
+                check_invoke(true, &hub, "peer_upload", args.clone()).is_err(),
+                "{args}"
+            );
+        }
         let close = json!({"kind": "closeTab", "tabId": "mac-tab-1"});
         assert!(check_action(true, &hub, &close).is_ok());
         assert_eq!(check_action(false, &hub, &close), Err(LOCKED.into()));

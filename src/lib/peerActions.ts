@@ -117,6 +117,28 @@ export function peerNewTab(projectId: string, chat: boolean): Promise<unknown> {
 }
 
 /**
+ * A toolbar button in a new tab of `projectId` on the other machine, by the
+ * button's id: it runs its own button of that id (the buttons are common to
+ * both machines), never a command sent over the link. The tab opens its
+ * Claude as a chat, as this machine's toolbar does.
+ */
+export function runButtonAction(
+  projectId: string,
+  buttonId: string,
+): RemoteAction {
+  return { kind: "runButton", projectId, paneId: null, buttonId, chat: true };
+}
+
+/**
+ * « Lancer » of reminders on the other machine, by their ids: it claims each
+ * one and opens its chat with the prompt of its own reminders folder (common
+ * to both machines, by Syncthing).
+ */
+export function reminderLaunchAction(ids: readonly string[]): RemoteAction {
+  return { kind: "reminderLaunch", ids: [...ids] };
+}
+
+/**
  * Closes tabs of the other machine, each through the link. Resolves with how
  * many it did not take (the link down, no answer): a closed one leaves the
  * page by the other machine's next snapshot, not by this call.

@@ -3,6 +3,7 @@ import {
   answeredError,
   answeredTabId,
   awayMessage,
+  buttonPlace,
   closeRoute,
   dragRatio,
   dropRatio,
@@ -83,6 +84,27 @@ describe("effectiveNewTabHost", () => {
   it("falls back to this machine when the link is down", () => {
     expect(effectiveNewTabHost("mac", false, "pc1")).toBe("pc1");
     expect(effectiveNewTabHost("pc1", false, "mac")).toBe("mac");
+  });
+});
+
+describe("buttonPlace", () => {
+  it("runs a button in this machine's free pane, whatever the switch says", () => {
+    expect(buttonPlace(project("both", 0), ctx({ chosen: "mac" }), true)).toBe(
+      "reuse",
+    );
+  });
+
+  it("opens its new tab where the « + » would", () => {
+    expect(buttonPlace(project("both", 0), ctx({ chosen: "mac" }), false)).toBe(
+      "remote",
+    );
+    expect(buttonPlace(project("mine", 0), ctx({ chosen: "mac" }), false)).toBe(
+      "local",
+    );
+    expect(buttonPlace(project("both", 0), ctx(), false)).toBe("local");
+    expect(
+      buttonPlace(project("far", 0, "mac"), ctx({ connected: false }), false),
+    ).toBe("unavailable");
   });
 });
 

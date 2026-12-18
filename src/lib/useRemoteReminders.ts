@@ -25,6 +25,8 @@ import {
   type Reminder,
 } from "@/lib/reminders";
 import type { RemoteAction, RemoteActionResult } from "@/lib/remoteActions";
+import { hostName } from "@/lib/hostUi";
+import { localHost } from "@/lib/remoteTabs";
 import {
   phoneReminders,
   remindersSignal,
@@ -153,6 +155,8 @@ export async function runReminderAction(
       };
     }
     case "reminderLaunch": {
+      // The machine that answers: the phone or the other machine reads it.
+      const here = hostName(localHost());
       // Where a reminder opens, as the menu's launcher finds it.
       const opener = (r: Reminder) => {
         const where = reminderProject(deps.projects, r.conversation);
@@ -165,7 +169,7 @@ export async function runReminderAction(
         if (!open) return { error: launchTip(r.conversation, null) };
         const opened = await awaitLaunch(launchReminder(r, open));
         return opened === false
-          ? { error: "Conversation non ouverte sur le PC" }
+          ? { error: `Conversation non ouverte sur ${here}` }
           : {};
       }
       const { due } = reminderView();
@@ -177,11 +181,11 @@ export async function runReminderAction(
       // One run at a time (`launchReminders`): its refusal is no failure.
       if (launchRunInProgress())
         return {
-          error: "Des rappels sont déjà en cours de lancement sur le PC",
+          error: `Des rappels sont déjà en cours de lancement sur ${here}`,
         };
       const opened = await awaitLaunch(launchReminders(dues, opener));
       return opened === false
-        ? { error: "Des rappels n'ont pas été lancés, voir le PC" }
+        ? { error: `Des rappels n'ont pas été lancés, voir ${here}` }
         : {};
     }
     case "reminderAt": {

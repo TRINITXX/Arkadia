@@ -185,8 +185,8 @@ fn reminders_dir() -> PathBuf {
 }
 
 /// A reminder's id names a file of the folder: letters, digits, dashes, nothing that
-/// could reach another folder.
-fn valid_id(id: &str) -> bool {
+/// could reach another folder. Also the peer link's check of `reminderLaunch`.
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id

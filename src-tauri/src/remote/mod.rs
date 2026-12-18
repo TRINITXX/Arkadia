@@ -21,7 +21,7 @@ pub(crate) mod phone;
 pub(crate) mod presence;
 mod server;
 pub(crate) mod touch;
-mod upload;
+pub(crate) mod upload;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
