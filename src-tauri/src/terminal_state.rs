@@ -25,6 +25,8 @@ use unicode_width::UnicodeWidthChar;
 /// "Scrollback"). Each line holds one `TerminalCell` (own `String` + attrs) per
 /// column, so the cap directly bounds per-pane memory.
 pub const DEFAULT_SCROLLBACK_CAP: usize = 20_000;
+/// Most hits one search answers (`TerminalState::search`).
+pub const MAX_SEARCH_HITS: usize = 5_000;
 pub const SCROLLBACK_CAP_MIN: usize = 1_000;
 pub const SCROLLBACK_CAP_MAX: usize = 100_000;
 
@@ -294,6 +296,9 @@ impl TerminalState {
     /// Case-insensitive substring search across scrollback (oldest first)
     /// then the active screen. `total_row` 0 = oldest scrollback line;
     /// `total_row = scrollback.len()` is row 0 of the visible screen.
+    /// At most `MAX_SEARCH_HITS`, the oldest first: a one-letter query on a
+    /// long scrollback would otherwise answer megabytes, sent whole over the
+    /// peer link for a pane of the other machine.
     pub fn search(&self, query: &str) -> Vec<SearchHit> {
         if query.is_empty() {
             return Vec::new();
@@ -303,17 +308,17 @@ impl TerminalState {
             return Vec::new();
         }
         let mut hits = Vec::new();
-        let mut total_row: u32 = 0;
-        if !self.on_alt {
-            for line in &self.scrollback {
-                push_search_hits(line, &needle, total_row, &mut hits);
-                total_row += 1;
+        let scrollback = (!self.on_alt).then_some(&self.scrollback);
+        let lines = scrollback
+            .into_iter()
+            .flatten()
+            .chain(self.active_screen().iter());
+        for (total_row, line) in lines.enumerate() {
+            push_search_hits(line, &needle, total_row as u32, &mut hits);
+            if hits.len() >= MAX_SEARCH_HITS {
+                hits.truncate(MAX_SEARCH_HITS);
+                break;
             }
-        }
-        let screen = self.active_screen();
-        for line in screen {
-            push_search_hits(line, &needle, total_row, &mut hits);
-            total_row += 1;
         }
         hits
     }
@@ -2394,6 +2399,15 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].start_col, 2);
         assert_eq!(hits[0].end_col, 4); // covers both cells of 好
+    }
+
+    #[test]
+    fn a_search_answers_at_most_max_search_hits_the_oldest_first() {
+        let mut t = TerminalState::new(70, 100);
+        t.advance_bytes("a".repeat(6_500).as_bytes());
+        let hits = t.search("a");
+        assert_eq!(hits.len(), MAX_SEARCH_HITS);
+        assert_eq!((hits[0].start_col, hits[0].total_row), (0, 0));
     }
 
     #[test]

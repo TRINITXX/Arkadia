@@ -74,6 +74,9 @@ export type PeerCommand =
   | "request_render"
   | "set_shown_panes"
   | "chat_command"
+  /** Copy a selection and search a terminal, by `sessionId`. */
+  | "get_text_range"
+  | "search_terminal"
   /** The terminal's input rail, a pane named by `paneId`. */
   | "messages_only_get"
   | "messages_only_set"

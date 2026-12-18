@@ -1133,7 +1133,7 @@ export function TerminalWebGPU({
       e.preventDefault();
       const sel = selectionRef.current;
       try {
-        const text = await invoke<string>("get_text_range", {
+        const text = await paneInvoke<string>(pane.id, "get_text_range", {
           sessionId: pane.id,
           startCol: sel.startCol,
           startRow: sel.startRow,
@@ -1144,8 +1144,12 @@ export function TerminalWebGPU({
           await writeClipboard(text);
         }
       } catch (err) {
-        console.error("[arkadia] clipboard write failed:", err);
+        // A remote pane's machine away or slow is expected: unreported.
+        if (!isRemote(pane.id)) console.error("[arkadia] copy failed:", err);
       }
+      // The other machine may answer late: a new selection, or a renderer
+      // freed meanwhile (pane closed, GPU rebuilt), is left as it is.
+      if (rendererRef.current !== r || selectionRef.current !== sel) return;
       r.clear_selection();
       selectionRef.current = null;
       redraw();
@@ -1463,7 +1467,7 @@ export function TerminalWebGPU({
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void invoke<SearchHit[]>("search_terminal", {
+      void paneInvoke<SearchHit[]>(pane.id, "search_terminal", {
         sessionId: pane.id,
         query: searchQuery,
       })
@@ -1482,7 +1486,16 @@ export function TerminalWebGPU({
           }
         })
         .catch((e) => {
-          console.error("[arkadia] search failed:", e);
+          // No answer (the other machine away or slow): no hits, rather
+          // than the previous query's shown for this one.
+          if (!cancelled) {
+            allHitsRef.current = [];
+            currentHitIdxRef.current = -1;
+            setSearchHitCount(0);
+            setSearchCurrent1(0);
+            redraw();
+          }
+          if (!isRemote(pane.id)) console.error("[arkadia] search failed:", e);
         });
     }, 100);
     return () => {

@@ -95,6 +95,9 @@ pub const COMMANDS: &[&str] = &[
     "request_render",
     "set_shown_panes",
     "chat_command",
+    // Copy a selection and search a terminal: read-only, by `sessionId`.
+    "get_text_range",
+    "search_terminal",
     // The terminal's input rail: « messages only » and the last code block,
     // named by `paneId` (`call_pane`).
     "messages_only_get",
@@ -1973,6 +1976,14 @@ mod tests {
             ("messages_only_get", json!({"paneId": MAC_PANE})),
             ("messages_only_set", json!({"paneId": MAC_PANE, "on": true})),
             ("read_last_code_block", json!({"paneId": MAC_PANE})),
+            (
+                "get_text_range",
+                json!({"sessionId": MAC_PANE, "startCol": 0, "startRow": 0, "endCol": 4, "endRow": 0}),
+            ),
+            (
+                "search_terminal",
+                json!({"sessionId": MAC_PANE, "query": "error"}),
+            ),
         ] {
             assert!(link.call(invoke(cmd, args), now).is_ok(), "{cmd}");
         }
@@ -1989,6 +2000,10 @@ mod tests {
             // The rail's commands name their pane as `paneId`, on the Mac's.
             ("read_last_code_block", json!({"paneId": PC1_PANE})),
             ("messages_only_get", json!({"sessionId": MAC_PANE})),
+            (
+                "search_terminal",
+                json!({"sessionId": PC1_PANE, "query": "x"}),
+            ),
         ] {
             assert!(
                 link.call(invoke(cmd, args.clone()), now).is_err(),
@@ -1996,14 +2011,16 @@ mod tests {
             );
         }
         let sent = texts(&mut rx);
-        assert_eq!(sent.len(), 6);
+        assert_eq!(sent.len(), 8);
         assert_eq!(sent[0]["t"], "peerInvoke");
         assert_eq!(sent[0]["cmd"], "send_input");
         assert_eq!(sent[0]["args"]["sessionId"], MAC_PANE);
         assert_eq!(sent[5]["cmd"], "read_last_code_block");
         assert_eq!(sent[5]["args"]["paneId"], MAC_PANE);
+        assert_eq!(sent[7]["cmd"], "search_terminal");
+        assert_eq!(sent[7]["args"]["sessionId"], MAC_PANE);
         let ids: HashSet<u64> = sent.iter().map(|m| m["id"].as_u64().unwrap()).collect();
-        assert_eq!(ids.len(), 6, "one id per call");
+        assert_eq!(ids.len(), 8, "one id per call");
     }
 
     #[test]
