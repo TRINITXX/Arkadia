@@ -9,6 +9,7 @@ import {
   chatTitle,
   chatTurnHolds,
   localChatForCommand,
+  opensChat,
   paneChatTitle,
   restoredChat,
   restoredLaunch,
@@ -322,6 +323,14 @@ describe("chatForCommand", () => {
       ),
     ).toEqual({ cwd: "C:/p", resume: "0f3a2b1c-1111-2222-3333-444455556666" });
     expect(localChatForCommand("ccd", "C:/p")).toBeNull();
+  });
+
+  // A new tab of a chat command starts its chat at once, shell asleep.
+  it("tells a chat command from a shell command", () => {
+    for (const command of ["ccd", "ccdr", "agy", "qwen", "cclr"])
+      expect(opensChat(command)).toBe(true);
+    for (const command of ["npm run dev", "agy usage", "ccu"])
+      expect(opensChat(command)).toBe(false);
   });
 });
 

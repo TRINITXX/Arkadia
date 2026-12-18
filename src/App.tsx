@@ -294,6 +294,7 @@ import {
   chatForCommand,
   chatLabelOf,
   localChatForCommand,
+  opensChat,
   paneChatTitle,
   restoredLaunch,
   usePaneChats,
@@ -4399,7 +4400,8 @@ export function App() {
 
   // Panes a toolbar action already targeted. Their screen still looks blank
   // until the command echoes (or until TOOLBAR_RUN_DELAY_MS elapses on a fresh
-  // spawn), so a quick second click must not pile a command onto them.
+  // spawn; a chat clicked here skips it), so a quick second click must not
+  // pile a command onto them.
   const toolbarClaimedPanesRef = useRef<Set<string>>(new Set());
   // The link's state, for `runToolbarAction` whose `remote` hides the hook's.
   const remoteConnected = remote.connected;
@@ -4545,6 +4547,14 @@ export function App() {
       if (!spawned) return null;
       toolbarClaimedPanesRef.current.add(spawned.paneId);
       markProjectInput(project.id);
+      // A chat starts in the same render as its tab: shown as a terminal
+      // while it waited, the tab would start its pwsh for nothing
+      // (`apply_shown`). Asked from afar, the tab opens behind and the wait
+      // lets `tabsRef` hold the pane `startChatOutOfSight` needs.
+      if (!remote && opensChat(button.command)) {
+        void sendCommand(spawned.paneId, spawned.chatAccount);
+        return spawned.tabId;
+      }
       // Wait for pwsh + PSReadLine to be ready, then send the command.
       setTimeout(
         () => void sendCommand(spawned.paneId, spawned.chatAccount),

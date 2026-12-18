@@ -117,6 +117,18 @@ export function localChatForCommand(
 }
 
 /**
+ * A toolbar command a chat client opens as a chat (Claude, Antigravity or the
+ * local model) rather than typing it into the pane's shell.
+ */
+export function opensChat(command: string): boolean {
+  return (
+    !!chatForCommand(command, "") ||
+    !!antigravityChatForCommand(command, "") ||
+    !!localChatForCommand(command, "")
+  );
+}
+
+/**
  * The chat a pane restored from the last session reopens: on its own
  * session, or the folder's latest, never on a pane map's. The hook writes
  * none for a chat (`ARKADIA_CHAT`), and one left by the terminal before the
