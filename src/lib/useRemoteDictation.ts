@@ -33,6 +33,22 @@ export function dictatesHere(paneId: string): boolean {
   return isRemote(paneId);
 }
 
+/**
+ * Whether a key goes to a field inside the pane (the search box a terminal
+ * opens on Ctrl+F, any input, text area or editable element): a space held
+ * there is the field's, never a dictation.
+ */
+export function typesInField(target: EventTarget | null): boolean {
+  const el = target as { tagName?: unknown; isContentEditable?: unknown };
+  if (!el) return false;
+  if (el.isContentEditable === true) return true;
+  return (
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT"
+  );
+}
+
 export interface RemoteDictation {
   /** The pane is the other machine's: the dictation is this hook's. */
   enabled: boolean;
@@ -112,7 +128,7 @@ export function useRemoteDictation(
   }, [enabled, release]);
 
   const onKeyDownCapture = (e: ReactKeyboardEvent) => {
-    if (!dictatesHere(paneId)) return;
+    if (!dictatesHere(paneId) || typesInField(e.target)) return;
     // A dictation is under way that this hold did not start (the rail's, or
     // the last hold's transcription): its repeats never reach the other
     // machine, whose Claude Code would start listening to its own
