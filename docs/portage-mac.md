@@ -242,7 +242,9 @@ Inventaire du 17/12 (3 audits en lecture seule) rangé en lots :
 - Fait le 17/12 : badge entier dans l'instantané (🏁, anneau rouge, infobulle) ; lot 1, onglets de l'autre machine (pastille du compte, cloche, chemin du projet, ordre « Actifs », réapparition d'un onglet masqué, barre de boutons d'un terminal Claude, boutons du rail).
 - Fait le 18/12 : lot 6 (le Mac lui-même), lot 4a (boutons de la barre et veille des chats communs), lot 4b (projets et espaces communs), lot 5 (notifications et dictée), lot 7 (onglet X / Reddit du Mac), lot 2 sauf deux points, lot 3a (images et vidéos d'un chat de l'autre machine, chemins de l'autre machine).
 - Fait le 18/12 aussi : copier et chercher dans un terminal de l'autre machine (lot 2, dernier point), lots 3b-1, 3b-2 et 3b-3 (fichiers de cette machine envoyés à l'autre, tout fichier ordinaire).
-- À faire : l'essai des lots 2, 3a et 3b sur les deux machines.
+- Essayés le 18/12 (Cua Driver sur les deux Arkadia installés), du Mac vers pc1 : image d'un chat (vignette, agrandissement), Option+V d'une capture, bouton de la barre et « + », scinder et fermer un volet, frappe et Ctrl+C. De pc1 vers le Mac : frappe, Ctrl+F (recherche du terminal), Alt+V d'une capture, « + » et « ccd » (chat démarré seul), scinder et fermer un volet.
+- Défauts trouvés et corrigés le 18/12 : un chat demandé par l'autre machine restait sur « Conversation arrêtée » ; un onglet de simples shells rouvert seul au lancement (`paneReattach.ts`, pc1 et Mac) ; le shell d'un volet ou onglet fermé continuait de tourner sur le Mac (`end_child`, `terminal.rs`).
+- Reste à essayer par Alexis : Cmd+C et Cmd+F dans un terminal du Mac, copie d'une sélection (glisser) dans un terminal de l'autre machine, PDF glissé, image d'un chat du Mac vue de pc1, « ccd » lancé du Mac vers pc1 après le correctif.
 
 Choix d'Alexis (17/12) :
 - Gros morceaux : seul l'onglet X / Reddit est porté. Restent sur pc1 seul : son de Chrome coupé pendant la dictée, image Twitch qui suit Arkadia, Chrome du Mac filmé sur pc1.
