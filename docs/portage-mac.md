@@ -243,12 +243,13 @@ Inventaire du 17/12 (3 audits en lecture seule) rangé en lots :
 - Fait le 18/12 : lot 6 (le Mac lui-même), lot 4a (boutons de la barre et veille des chats communs), lot 4b (projets et espaces communs), lot 5 (notifications et dictée), lot 7 (onglet X / Reddit du Mac), lot 2 sauf deux points, lot 3a (images et vidéos d'un chat de l'autre machine, chemins de l'autre machine).
 - Fait le 18/12 aussi : copier et chercher dans un terminal de l'autre machine (lot 2, dernier point), lots 3b-1, 3b-2 et 3b-3 (fichiers de cette machine envoyés à l'autre, tout fichier ordinaire).
 - Essayés le 18/12 (Cua Driver sur les deux Arkadia installés), du Mac vers pc1 : image d'un chat (vignette, agrandissement), Option+V d'une capture, bouton de la barre et « + », scinder et fermer un volet, frappe et Ctrl+C. De pc1 vers le Mac : frappe, Ctrl+F (recherche du terminal), Alt+V d'une capture, « + » et « ccd » (chat démarré seul), scinder et fermer un volet.
-- Défauts trouvés et corrigés le 18/12 : un chat demandé par l'autre machine restait sur « Conversation arrêtée » ; un onglet de simples shells rouvert seul au lancement (`paneReattach.ts`, pc1 et Mac) ; le shell d'un volet ou onglet fermé continuait de tourner sur le Mac (`end_child`, `terminal.rs`).
-- Reste à essayer par Alexis : Cmd+C et Cmd+F dans un terminal du Mac, copie d'une sélection (glisser) dans un terminal de l'autre machine, PDF glissé, image d'un chat du Mac vue de pc1, « ccd » lancé du Mac vers pc1 après le correctif.
+- Défauts trouvés et corrigés le 18/12 : un chat demandé par l'autre machine restait sur « Conversation arrêtée » ; un onglet de simples shells rouvert seul au lancement (`paneReattach.ts`, pc1 et Mac) ; le shell d'un volet ou onglet fermé continuait de tourner sur le Mac (`end_child`, `terminal.rs`) ; un fichier glissé sur un terminal du Mac tombait à côté (`dropPoint`, `platform.ts` : wry donne déjà des points sur le Mac) ; Cmd+F muet sur le Mac, qui avait l'ancien rendu HTML (« Renderer GPU » coché).
+- Essayés par Alexis le 18/12, tout marche : Cmd+F dans un terminal du Mac, PDF glissé sur un terminal du Mac, « Insérer des fichiers » › « Photos » sur la photothèque iCloud du Mac.
+- Reste à essayer : Cmd+C dans un terminal du Mac, copie d'une sélection (glisser) dans un terminal de l'autre machine, image d'un chat du Mac vue de pc1, « ccd » lancé du Mac vers pc1 après le correctif.
 
 Choix d'Alexis (17/12) :
 - Gros morceaux : seul l'onglet X / Reddit est porté. Restent sur pc1 seul : son de Chrome coupé pendant la dictée, image Twitch qui suit Arkadia, Chrome du Mac filmé sur pc1.
-- Capture d'une zone d'artefact abandonnée sur le Mac (bouton caché). Photos récentes : sur le Mac, le bouton « insérer des fichiers » ouvre le Finder. Popup du Mac laissée telle quelle.
+- Capture d'une zone d'artefact abandonnée sur le Mac (bouton caché). Photos récentes : remplacé le 18/12, le Mac montre sa photothèque iCloud dans le même sélecteur que pc1 (PhotoKit, `mac_photos.rs` ; accès demandé une fois, une photo restée sur iCloud se télécharge quand on la choisit). Popup du Mac laissée telle quelle.
 - Projets et espaces : une liste commune, chaque machine avec ses dossiers (remplace « chaque machine garde sa liste » du 15/12).
 - Boutons de la barre et de la barre de prompt : communs aux deux machines.
 
