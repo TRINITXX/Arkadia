@@ -126,7 +126,33 @@ impl Write for PaneWriter {
 
 struct Pty {
     master: Box<dyn MasterPty + Send>,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// Always set while the pane lives: its drop hands it to `end_child`.
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            end_child(child);
+        }
+    }
+}
+
+/// Windows ends a pane's shell with its pseudo-console. A Unix shell outlived
+/// its pane: the reader thread keeps a copy of the master open, so no hangup
+/// ever reached it, and each closed pane left a zsh and its reader behind on
+/// the Mac (18/12/2026). Hung up then reaped off the caller's thread:
+/// portable-pty's `kill` waits up to 200 ms before its SIGKILL. A shell
+/// already reaped (`Shell::running`) gets no signal: its pid may be another
+/// process's by now.
+fn end_child(mut child: Box<dyn portable_pty::Child + Send + Sync>) {
+    if !cfg!(unix) || matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    thread::spawn(move || {
+        let _ = child.kill();
+        let _ = child.wait();
+    });
 }
 
 /// A pane's process. Most panes are chat panes whose shell only serves if the
@@ -165,7 +191,10 @@ impl Shell {
     fn running(&mut self) -> bool {
         match self {
             Shell::Dormant | Shell::Starting => true,
-            Shell::Live(pty) => matches!(pty.child.try_wait(), Ok(None)),
+            Shell::Live(pty) => pty
+                .child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(None))),
         }
     }
 
@@ -1435,7 +1464,7 @@ fn start_process(
     Ok((
         Pty {
             master: pair.master,
-            child,
+            child: Some(child),
         },
         (rows, cols),
     ))
@@ -2034,6 +2063,40 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A closed pane's shell ends with it on Unix too (see `end_child`): the
+    /// reader's copy of the master sees the end of its output.
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_pty_ends_its_shell() {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("sleep");
+        cmd.arg("100");
+        let child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+            let _ = done.send(());
+        });
+        drop(Pty {
+            master: pair.master,
+            child: Some(child),
+        });
+        assert!(
+            ended.recv_timeout(Duration::from_secs(3)).is_ok(),
+            "the shell outlived its pane"
+        );
     }
 
     #[test]
