@@ -38,7 +38,21 @@ import {
   type ClickableMatch,
   type PathMatch,
 } from "@/lib/urlDetect";
-import { isImagePath, isVideoPath } from "@/lib/imagePaths";
+import { isVideoPath } from "@/lib/imagePaths";
+import {
+  elsewhereMessage,
+  unreadableMessage,
+  usePaneMedia,
+} from "@/lib/peerMedia";
+import {
+  hoverCovers,
+  isViewablePath,
+  lateProbeShows,
+  REMOTE_PROBE_DELAY_MS,
+  terminalPathClick,
+  type LinkCells,
+  type RowSpan,
+} from "@/lib/terminalPathClick";
 import { fetchVideoPoster } from "@/lib/videoPoster";
 import { imageTagAt } from "@/lib/imageTag";
 import {
@@ -97,24 +111,8 @@ function loadFontBytes(family: string): Promise<Uint8Array | null> {
   return promise;
 }
 
-/** Cells of one row, `endCol` exclusive. */
-interface RowSpan {
-  row: number;
-  startCol: number;
-  endCol: number;
-}
-
-interface HoverRange extends RowSpan {
+interface HoverRange extends LinkCells {
   match: ClickableMatch;
-  /** The rest of a path wrapped onto the rows around the hovered one. */
-  more: RowSpan[];
-}
-
-/** True when `(col, row)` is on the hovered link, any of its rows. */
-function hoverCovers(h: HoverRange, row: number, col: number): boolean {
-  return [h, ...h.more].some(
-    (s) => s.row === row && col >= s.startCol && col < s.endCol,
-  );
 }
 
 interface VisibleHit {
@@ -588,6 +586,9 @@ interface Props {
   /** Fired when the user produces real input (keystroke/paste) in this pane. */
   onUserInput?: () => void;
   onContextMenu: (x: number, y: number) => void;
+  /** Says why a click on a path opened nothing here (a file of the other
+   *  machine). */
+  onToast?: (level: "info" | "error", message: string) => void;
 }
 
 export function TerminalWebGPU({
@@ -599,6 +600,7 @@ export function TerminalWebGPU({
   onActivate,
   onUserInput,
   onContextMenu,
+  onToast,
 }: Props) {
   const outerRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -639,6 +641,19 @@ export function TerminalWebGPU({
   useEffect(() => {
     cwdRef.current = pane.cwd;
   }, [pane.cwd]);
+
+  // Where the pane's files live (`PaneMediaContext`, `terminal-leaf.tsx`):
+  // this machine, or the other one for a pane of the other machine, whose
+  // paths are found and read there. In refs for the long-lived listeners.
+  const media = usePaneMedia();
+  const mediaRef = useRef(media);
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
+  const onToastRef = useRef(onToast);
+  useEffect(() => {
+    onToastRef.current = onToast;
+  }, [onToast]);
 
   // Live palette in a ref so redraws triggered from stale closures (resize
   // observer, window listeners) still tint with the current background.
@@ -687,12 +702,28 @@ export function TerminalWebGPU({
   const openImage = async (path: string) => {
     imagePreviewApi.hide();
     const token = ++openTokenRef.current;
-    if (isVideoPath(path)) {
+    // A pane of the other machine: its file is read there (`peerMedia`), and
+    // never opens with this machine's app. Its gallery would be read from
+    // this machine's conversations: none, one image and no arrows.
+    const { platform, remoteId } = mediaRef.current;
+    const steps: Promise<ImageRef[]> = remoteId
+      ? Promise.resolve([])
+      : loadPaneGallery(pane.id);
+    if (isVideoPath(path, platform)) {
       const [poster, gallery] = await Promise.all([
-        fetchVideoPoster(path),
-        loadPaneGallery(pane.id),
+        fetchVideoPoster(path, remoteId),
+        steps,
       ]);
       if (token !== openTokenRef.current) return;
+      if (remoteId) {
+        // The lightbox reads the video there, and says why when it can't;
+        // a long one has no still and plays all the same.
+        setLightbox({
+          content: { kind: "video", path, poster: poster?.url ?? undefined },
+          gallery,
+        });
+        return;
+      }
       // Missing, or a format this view can't decode: the PC's own player.
       if (!poster?.url) {
         void invoke("open_path", { path }).catch(() => {});
@@ -709,12 +740,13 @@ export function TerminalWebGPU({
       return;
     }
     const [url, gallery] = await Promise.all([
-      fetchImageUrl(path),
-      loadPaneGallery(pane.id),
+      fetchImageUrl(path, undefined, remoteId),
+      steps,
     ]);
     if (token !== openTokenRef.current) return;
     if (!url) {
-      void invoke("open_path", { path }).catch(() => {});
+      if (remoteId) onToastRef.current?.("info", unreadableMessage());
+      else void invoke("open_path", { path }).catch(() => {});
       return;
     }
     setLightbox({
@@ -1296,22 +1328,28 @@ export function TerminalWebGPU({
           redraw();
         }
         try {
-          if (
-            match.kind === "path" &&
-            (isImagePath(match.absPath) || isVideoPath(match.absPath)) &&
-            !altClick(e)
-          ) {
-            // Images and videos open in-app (Ctrl+click, Cmd+click on macOS,
-            // keeps the OS viewer).
-            await openImage(match.absPath);
-          } else if (match.kind === "path") {
-            // Open with the OS default app; absPath was already resolved +
-            // filesystem-validated by the backend `resolve_path_in_pane`.
-            await invoke("open_path", { path: match.absPath });
-          } else {
+          if (match.kind !== "path") {
             // url | hyperlink → a claude.ai artifact opens in the panel of
             // this pane's tab and account; the rest goes to the browser.
             await openLink(match.url, pane.id);
+          } else {
+            const click = terminalPathClick(
+              match.absPath,
+              mediaRef.current,
+              altClick(e),
+            );
+            if (click === "view") {
+              // Images and videos open in-app (Ctrl+click, Cmd+click on
+              // macOS, keeps the OS viewer).
+              await openImage(match.absPath);
+            } else if (click === "elsewhere") {
+              // A file of the other machine opens there only.
+              onToastRef.current?.("info", elsewhereMessage());
+            } else {
+              // Open with the OS default app; absPath was already resolved +
+              // filesystem-validated by the backend `resolve_path_in_pane`.
+              await invoke("open_path", { path: match.absPath });
+            }
           }
         } catch (err) {
           console.error("[arkadia] open clickable failed:", err);
@@ -1639,7 +1677,7 @@ export function TerminalWebGPU({
       );
       if (
         match?.kind === "path" &&
-        (isImagePath(match.absPath) || isVideoPath(match.absPath))
+        isViewablePath(match.absPath, mediaRef.current)
       ) {
         const rect = wrapperRef.current?.getBoundingClientRect();
         const { w, h } = cellRef.current;
@@ -1666,6 +1704,17 @@ export function TerminalWebGPU({
     // one cell); `probeSeq` discards stale async path resolutions.
     let lastCell = "";
     let probeSeq = 0;
+    // A pane of the other machine looks for its paths there, over the peer
+    // link: only once the mouse rests on a cell (`REMOTE_PROBE_DELAY_MS`).
+    let probeTimer: number | null = null;
+    // The cell under the mouse (-1 off the terminal): an answer that comes
+    // after it moved on still shows if the path runs under it.
+    let mouseRow = -1;
+    let mouseCol = -1;
+    const cancelProbe = () => {
+      if (probeTimer !== null) window.clearTimeout(probeTimer);
+      probeTimer = null;
+    };
 
     // Hyperlinks/URLs are detected synchronously. File paths need filesystem
     // validation (to handle spaces) so they go through the backend
@@ -1676,6 +1725,8 @@ export function TerminalWebGPU({
       const screen = screenRef.current;
       if (!wrapper || !screen) {
         lastCell = "";
+        mouseRow = -1;
+        cancelProbe();
         clearAffordance();
         return;
       }
@@ -1687,6 +1738,8 @@ export function TerminalWebGPU({
         clientY > rect.bottom
       ) {
         lastCell = "";
+        mouseRow = -1;
+        cancelProbe();
         clearAffordance();
         return;
       }
@@ -1696,6 +1749,8 @@ export function TerminalWebGPU({
       const rawCol = Math.floor((clientX - rect.left) / cw);
       const row = Math.floor((clientY - rect.top) / ch);
       const col = snapToWideMain(screen, rawCol, row);
+      mouseRow = row;
+      mouseCol = col;
 
       // Still within the currently-highlighted path → keep it (no re-probe
       // while sweeping across a multi-cell path).
@@ -1707,6 +1762,7 @@ export function TerminalWebGPU({
       const cellKey = `${row}:${col}`;
       if (cellKey === lastCell) return;
       lastCell = cellKey;
+      cancelProbe();
 
       // Sync: hyperlink / URL.
       const sync = findClickableAt(screen, col, row);
@@ -1744,90 +1800,122 @@ export function TerminalWebGPU({
         return;
       }
       const seq = ++probeSeq;
-      const resolved: Promise<{
-        start: number;
-        end: number;
-        abs_path: string;
-        more?: RowSpan[];
-      } | null> = tag
-        ? invoke<string | null>("pasted_image_path", {
-            paneId: pane.id,
-            n: tag.n,
-          }).then((p) =>
-            p ? { start: tag.start, end: tag.end, abs_path: p } : null,
-          )
-        : Promise.all(
-            joins.map((j) => {
-              const own = j.rows.find((r) => r.delta === 0)!;
-              return charIdx >= own.start && charIdx < own.end
-                ? invoke<ResolvedPath | null>("resolve_path_in_pane", {
-                    line: j.text,
-                    cwd: cwdRef.current,
-                    click: charIdx + own.offset,
-                    paneId: pane.id,
-                  }).then((r) => r && { r, j })
-                : null;
-            }),
-          ).then((found) => {
-            const best = found.reduce(
-              (b, f) =>
-                f && (!b || f.r.end - f.r.start > b.r.end - b.r.start) ? f : b,
-              null,
-            );
-            if (!best) return null;
-            // Back to each row: the hovered row's part, then the rest of a
-            // wrapped path on the rows around it.
-            const { r, j } = best;
-            let start = 0;
-            let end = 0;
-            const more: RowSpan[] = [];
-            for (const seg of j.rows) {
-              const s = Math.max(r.start - seg.offset, seg.start);
-              const e = Math.min(r.end - seg.offset, seg.end);
-              if (s >= e) continue;
-              if (seg.delta === 0) {
-                start = s;
-                end = e;
-                continue;
+      const remote = isRemote(pane.id);
+      const probe = () => {
+        probeTimer = null;
+        const resolved: Promise<{
+          start: number;
+          end: number;
+          abs_path: string;
+          more?: RowSpan[];
+        } | null> = tag
+          ? paneInvoke<string | null>(pane.id, "pasted_image_path", {
+              paneId: pane.id,
+              n: tag.n,
+            }).then((p) =>
+              p ? { start: tag.start, end: tag.end, abs_path: p } : null,
+            )
+          : Promise.all(
+              joins.map((j) => {
+                const own = j.rows.find((r) => r.delta === 0)!;
+                return charIdx >= own.start && charIdx < own.end
+                  ? paneInvoke<ResolvedPath | null>(
+                      pane.id,
+                      "resolve_path_in_pane",
+                      {
+                        line: j.text,
+                        cwd: cwdRef.current,
+                        click: charIdx + own.offset,
+                        paneId: pane.id,
+                      },
+                    ).then((r) => r && { r, j })
+                  : null;
+              }),
+            ).then((found) => {
+              const best = found.reduce(
+                (b, f) =>
+                  f && (!b || f.r.end - f.r.start > b.r.end - b.r.start)
+                    ? f
+                    : b,
+                null,
+              );
+              if (!best) return null;
+              // Back to each row: the hovered row's part, then the rest of a
+              // wrapped path on the rows around it.
+              const { r, j } = best;
+              let start = 0;
+              let end = 0;
+              const more: RowSpan[] = [];
+              for (const seg of j.rows) {
+                const s = Math.max(r.start - seg.offset, seg.start);
+                const e = Math.min(r.end - seg.offset, seg.end);
+                if (s >= e) continue;
+                if (seg.delta === 0) {
+                  start = s;
+                  end = e;
+                  continue;
+                }
+                const l = screen.lines[row + seg.delta];
+                const m = l && buildRowMapping(l);
+                const cols =
+                  m && charRangeToCols(m.charToCol, m.charWidth, s, e);
+                if (cols) more.push({ row: row + seg.delta, ...cols });
               }
-              const l = screen.lines[row + seg.delta];
-              const m = l && buildRowMapping(l);
-              const cols = m && charRangeToCols(m.charToCol, m.charWidth, s, e);
-              if (cols) more.push({ row: row + seg.delta, ...cols });
+              return { start, end, abs_path: r.abs_path, more };
+            });
+        void resolved
+          .then((res) => {
+            // Superseded by a newer move. The other machine's answer comes
+            // late: the mouse may be on another cell by now (a URL's, which
+            // bumps no `probeSeq`).
+            const late = seq !== probeSeq || (remote && lastCell !== cellKey);
+            if (late && !remote) return;
+            const liveLine = screenRef.current?.lines[row];
+            if (!liveLine || buildRowMapping(liveLine).text !== text) return; // row changed
+            const cols =
+              res && charRangeToCols(charToCol, charWidth, res.start, res.end);
+            if (late) {
+              // Kept when the mouse moved along the path it found: no new
+              // round trip before the path shows and takes a click.
+              const found =
+                res && cols ? { row, ...cols, more: res.more ?? [] } : null;
+              if (
+                !lateProbeShows(
+                  found,
+                  hoveredUrlRef.current,
+                  mouseRow,
+                  mouseCol,
+                )
+              )
+                return;
+              cancelProbe();
+              probeSeq++;
             }
-            return { start, end, abs_path: r.abs_path, more };
-          });
-      void resolved
-        .then((res) => {
-          if (seq !== probeSeq) return; // superseded by a newer move
-          const liveLine = screenRef.current?.lines[row];
-          if (!liveLine || buildRowMapping(liveLine).text !== text) return; // row changed
-          if (!res) {
-            clearAffordance();
-            return;
-          }
-          const cols = charRangeToCols(
-            charToCol,
-            charWidth,
-            res.start,
-            res.end,
-          );
-          if (!cols) {
-            clearAffordance();
-            return;
-          }
-          applyMatch(
-            {
-              kind: "path",
-              absPath: res.abs_path,
-              startCol: cols.startCol,
-              endCol: cols.endCol,
-              row,
-            },
-            res.more,
-          );
-        })
-        .catch(() => {});
+            if (!res || !cols) {
+              clearAffordance();
+              return;
+            }
+            applyMatch(
+              {
+                kind: "path",
+                absPath: res.abs_path,
+                startCol: cols.startCol,
+                endCol: cols.endCol,
+                row,
+              },
+              res.more,
+            );
+          })
+          .catch(() => {});
+      };
+      if (!remote) {
+        probe();
+        return;
+      }
+      // Off the path it showed: no stale highlight while the other machine
+      // is asked.
+      clearAffordance();
+      probeTimer = window.setTimeout(probe, REMOTE_PROBE_DELAY_MS);
     };
 
     const onMove = (e: MouseEvent) => {
@@ -1842,6 +1930,7 @@ export function TerminalWebGPU({
     window.addEventListener("mousemove", onMove);
     return () => {
       window.removeEventListener("mousemove", onMove);
+      cancelProbe();
       outer.style.cursor = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -396,6 +396,28 @@ pub fn check_invoke(
         }
         return Ok(checked);
     }
+    // The path under the mouse in a pc1 terminal the Mac shows, or the file
+    // of its `[Image #n]` tag, found on pc1's disk: for the Mac's app, args
+    // rebuilt as its link does (`peer_link::RESOLVE_PATH`, `PASTED_IMAGE`),
+    // on a pane of pc1's. The thin client page keeps its own unchanged
+    // `resolve_path_in_pane` (`COMMANDS`), and never `pasted_image_path`.
+    if seat == Seat::Peer
+        && [
+            super::peer_link::RESOLVE_PATH,
+            super::peer_link::PASTED_IMAGE,
+        ]
+        .contains(&cmd)
+    {
+        let checked = if cmd == super::peer_link::RESOLVE_PATH {
+            super::peer_link::check_resolve_path(args)?
+        } else {
+            super::peer_link::check_pasted_image(args)?
+        };
+        if !pc1_pane(snapshot, &checked) {
+            return Err(format!("{cmd}: not a pane of pc1"));
+        }
+        return Ok(checked);
+    }
     if !COMMANDS.contains(&cmd) {
         return Err(format!("{cmd} is not open to a client"));
     }
@@ -467,8 +489,9 @@ fn mirror_pane_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Whether `value` is an object with no field outside `keys`.
-fn only_keys(value: &Value, keys: &[&str]) -> Result<(), String> {
+/// Whether `value` is an object with no field outside `keys` (also the
+/// peer link's calls, `peer_link::check_resolve_path`).
+pub(super) fn only_keys(value: &Value, keys: &[&str]) -> Result<(), String> {
     let fields = value.as_object().ok_or("arguments are not an object")?;
     match fields.keys().find(|k| !keys.contains(&k.as_str())) {
         Some(extra) => Err(format!("unexpected field {extra}")),
@@ -1401,6 +1424,50 @@ mod tests {
             );
         }
         assert!(check_invoke("peer_path_exists", &ask, None, 1, Seat::Peer).is_err());
+    }
+
+    /// A pc1 terminal's path, found on pc1 for the Mac's app: its args
+    /// rebuilt on a pane of pc1's. The thin client keeps its unchecked
+    /// `resolve_path_in_pane`, and never gets `pasted_image_path`.
+    #[test]
+    fn a_terminal_s_path_is_found_for_the_mac_s_app_on_pc1_s_panes() {
+        let resolve =
+            json!({"paneId": "term-1", "line": "voir C:\\a.png", "cwd": "C:\\x", "click": 6});
+        let pasted = json!({"paneId": "term-1", "n": 3});
+        let peer = |cmd: &str, args: &Value| check_invoke(cmd, args, Some(SNAPSHOT), 1, Seat::Peer);
+        assert_eq!(peer("resolve_path_in_pane", &resolve), Ok(resolve.clone()));
+        assert_eq!(peer("pasted_image_path", &pasted), Ok(pasted.clone()));
+        let client =
+            |cmd: &str, args: &Value| check_invoke(cmd, args, Some(SNAPSHOT), 1, Seat::Client);
+        let loose = json!({"paneId": "term-1", "line": "C:\\a.png", "click": 0, "more": 1});
+        assert_eq!(client("resolve_path_in_pane", &loose), Ok(loose.clone()));
+        assert!(client("pasted_image_path", &pasted).is_err());
+        let long_line = "a\\".repeat(super::super::peer_link::PANE_LINE_MAX);
+        for (cmd, args) in [
+            ("resolve_path_in_pane", loose.clone()),
+            (
+                "resolve_path_in_pane",
+                json!({"paneId": "term-1", "line": "C:\\a.png", "cwd": null, "click": "0"}),
+            ),
+            (
+                "resolve_path_in_pane",
+                json!({"paneId": "term-1", "line": long_line, "cwd": null, "click": 0}),
+            ),
+            (
+                "resolve_path_in_pane",
+                json!({"paneId": "mac-term", "line": "C:\\a.png", "cwd": null, "click": 0}),
+            ),
+            (
+                "pasted_image_path",
+                json!({"paneId": "term-1", "n": 3, "x": 1}),
+            ),
+            ("pasted_image_path", json!({"paneId": "term-1", "n": "3"})),
+            ("pasted_image_path", json!({"paneId": "mac-term", "n": 3})),
+        ] {
+            let shown = args.to_string().chars().take(120).collect::<String>();
+            assert!(peer(cmd, &args).is_err(), "{cmd} {shown}");
+        }
+        assert!(check_invoke("pasted_image_path", &pasted, None, 1, Seat::Peer).is_err());
     }
 
     #[test]

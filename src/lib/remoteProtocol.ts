@@ -89,7 +89,12 @@ export type PeerCommand =
   | "peer_path_exists"
   /** One part of a file of this machine, written on the machine that holds
    *  the pane, whose path there comes back (`src/lib/peerUpload.ts`). */
-  | "peer_upload";
+  | "peer_upload"
+  /** The path under the mouse in a terminal, found on the machine that
+   *  holds the pane (`{ paneId, line, cwd, click }`), and the file of its
+   *  `[Image #n]` tag there (`{ paneId, n }`). */
+  | "resolve_path_in_pane"
+  | "pasted_image_path";
 
 /** What pc1 sends a peer link, besides the client device's messages. */
 export type PeerServerMsg =

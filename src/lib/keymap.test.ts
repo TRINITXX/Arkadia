@@ -6,6 +6,8 @@ import {
   isImagePasteKey,
   isTextEntry,
   keyEventToBytes,
+  remotePasteKeyAction,
+  remotePasteStep,
 } from "@/lib/keymap";
 
 const ev = (o: Partial<React.KeyboardEvent>) => o as React.KeyboardEvent;
@@ -173,6 +175,63 @@ describe("isImagePasteKey", () => {
     expect(isImagePasteKey(ev({ altKey: true, key: "b", code: "KeyB" }))).toBe(
       false,
     );
+  });
+});
+
+describe("remotePasteKeyAction", () => {
+  const press = (o: Partial<React.KeyboardEvent>) =>
+    ev({ key: "v", code: "KeyV", ...o });
+
+  it("is the image paste on Alt+V, Option+V included", () => {
+    expect(remotePasteKeyAction(press({ altKey: true }), false)).toBe("image");
+    expect(remotePasteKeyAction(press({ altKey: true, key: "√" }), true)).toBe(
+      "image",
+    );
+  });
+
+  it("is the paste on Ctrl+V, Shift allowed, and Cmd+V on the Mac", () => {
+    expect(remotePasteKeyAction(press({ ctrlKey: true }), false)).toBe("paste");
+    expect(
+      remotePasteKeyAction(press({ ctrlKey: true, shiftKey: true }), false),
+    ).toBe("paste");
+    expect(remotePasteKeyAction(press({ metaKey: true }), true)).toBe("paste");
+  });
+
+  it("is the image paste on a plain Ctrl+V on the Mac only", () => {
+    expect(remotePasteKeyAction(press({ ctrlKey: true }), true)).toBe("image");
+    expect(
+      remotePasteKeyAction(press({ ctrlKey: true, shiftKey: true }), true),
+    ).toBeNull();
+    expect(
+      remotePasteKeyAction(press({ ctrlKey: true, altKey: true }), true),
+    ).toBeNull();
+  });
+
+  it("leaves every other key alone", () => {
+    expect(remotePasteKeyAction(press({}), false)).toBeNull();
+    expect(remotePasteKeyAction(press({}), true)).toBeNull();
+    expect(remotePasteKeyAction(press({ metaKey: true }), false)).toBeNull();
+    expect(
+      remotePasteKeyAction(press({ ctrlKey: true, key: "c", code: "KeyC" })),
+    ).toBeNull();
+  });
+});
+
+describe("remotePasteStep", () => {
+  it("pastes text at once, even while an image is on its way", () => {
+    expect(remotePasteStep("paste", true, false, true)).toBe("replay");
+    expect(remotePasteStep("paste", true, true, false)).toBe("replay");
+  });
+
+  it("sends the image when the clipboard holds no text", () => {
+    expect(remotePasteStep("paste", false, false, false)).toBe("image");
+    expect(remotePasteStep("image", false, false, false)).toBe("image");
+  });
+
+  it("drops a repeat, or an image key while one is on its way", () => {
+    expect(remotePasteStep("paste", false, false, true)).toBe("drop");
+    expect(remotePasteStep("image", false, true, false)).toBe("drop");
+    expect(remotePasteStep("image", false, false, true)).toBe("drop");
   });
 });
 

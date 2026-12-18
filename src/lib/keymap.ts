@@ -81,6 +81,49 @@ export function isImagePasteKey(
 }
 
 /**
+ * What a key does on a terminal of the other machine, where the clipboard
+ * that counts is this one's: `"image"` for the keys that paste its image
+ * (Alt+V, and on the Mac the plain Ctrl+V Claude Code reads the same way),
+ * `"paste"` for the paste shortcut, whose text paste stays as is unless
+ * the clipboard holds no text, `null` for any other key.
+ */
+export function remotePasteKeyAction(
+  e: Pick<
+    React.KeyboardEvent,
+    "ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "key" | "code"
+  >,
+  mac: boolean = isMacOS,
+): "image" | "paste" | null {
+  if (isImagePasteKey(e, mac)) return "image";
+  if (clipboardChord(e, mac) === "paste") return "paste";
+  const plainCtrlV =
+    e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === "v";
+  return mac && plainCtrlV ? "image" : null;
+}
+
+/**
+ * What a `remotePasteKeyAction` key does once the clipboard's text is known
+ * (`hasText`, read for the paste shortcut only): `"replay"` sends the key
+ * again to paste that text its usual way, even while an image is on its
+ * way (`busy`, which may last minutes); `"image"` sends this machine's
+ * image over; `"drop"` swallows a held key's repeat, or a press while an
+ * image is on its way.
+ */
+export function remotePasteStep(
+  action: "image" | "paste",
+  hasText: boolean,
+  repeat: boolean,
+  busy: boolean,
+): "replay" | "image" | "drop" {
+  if (action === "paste" && hasText) return "replay";
+  return repeat || busy ? "drop" : "image";
+}
+
+/**
  * Whether a key goes to a field the user types in (the search box a
  * terminal opens on Ctrl+F, any input, text area or editable element)
  * rather than to the terminal itself.

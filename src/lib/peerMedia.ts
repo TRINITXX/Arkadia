@@ -56,6 +56,16 @@ export function elsewhereMessage(
     : "Ce fichier est sur le Mac.";
 }
 
+/** What a click on an image of the other machine's terminal says when its
+ *  bytes did not come (the link down, the file gone or too big). */
+export function unreadableMessage(
+  here: PathPlatform = currentPathPlatform,
+): string {
+  return here === "mac"
+    ? "Image illisible depuis pc1."
+    : "Image illisible depuis le Mac.";
+}
+
 /** The chat's pane, for the views that draw its files. A pane of this
  *  machine by default (the reading view, the sessions preview). */
 export const PaneMediaContext = createContext<PaneMedia>(LOCAL_MEDIA);

@@ -108,6 +108,7 @@ export function PaneTreeView({
         onActivate={() => onActivate(pane.id)}
         onUserInput={onUserInput}
         onContextMenu={(x, y) => onContextMenu(pane.id, x, y)}
+        onToast={onToast}
       />
     ) : (
       <Terminal

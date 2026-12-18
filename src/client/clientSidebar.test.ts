@@ -98,7 +98,8 @@ describe("paneStateOf", () => {
       cwd: "D:\\",
       accountId: undefined,
       chat: undefined,
-    });
+    }); // A terminal's folder is its shell's.
+    expect(paneStateOf(pane("c", { shellCwd: "C:\\src" })).cwd).toBe("C:\\src");
   });
 });
 

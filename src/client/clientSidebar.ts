@@ -65,7 +65,9 @@ export function paneStateOf(pane: RemotePane): PaneState {
   return {
     id: pane.id,
     title: pane.title,
-    cwd: pane.cwd ?? null,
+    // A chat's folder, or a terminal's shell's (`shellCwd`): relative paths
+    // under the mouse are found there (`resolve_path_in_pane`).
+    cwd: pane.cwd ?? pane.shellCwd ?? null,
     accountId: pane.chatAccount ?? undefined,
     chat: pane.chatPane,
   };

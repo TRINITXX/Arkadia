@@ -3,7 +3,12 @@ import {
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { isImagePasteKey, isTextEntry } from "@/lib/keymap";
+import { readText } from "@tauri-apps/plugin-clipboard-manager";
+import {
+  isTextEntry,
+  remotePasteKeyAction,
+  remotePasteStep,
+} from "@/lib/keymap";
 import { isRemote } from "@/lib/paneTransport";
 import { refocusPaneElement } from "@/lib/paneFocus";
 import { pasteClipboardImage, type Notify } from "@/lib/sendToPaneOwner";
@@ -35,21 +40,35 @@ function replayKey(target: EventTarget, e: KeyboardEvent) {
   target.dispatchEvent(copy);
 }
 
+/** The clipboard's text, empty when it holds none or cannot be read. */
+async function clipboardText(): Promise<string> {
+  try {
+    return (await readText()) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Alt+V in a terminal of the other machine. Claude Code there pastes the
+ * The image paste keys in a terminal of the other machine (see
+ * `remotePasteKeyAction`): Alt+V, the paste shortcut (Ctrl+V, Cmd+V on the
+ * Mac), and on the Mac the plain Ctrl+V. Claude Code there pastes the
  * clipboard of the machine it runs on, never this one's: this machine's
  * image is sent over (`pasteClipboardImage`) and its path there typed in
- * instead. Whether the clipboard holds an image is only known once read:
- * the key is held back meanwhile, then, with no image, sent again to go
- * its usual way. Inert for a pane of this machine and in a field of the
- * pane (its search box).
+ * instead. What the clipboard holds is only known once read: the key is
+ * held back meanwhile, then, with no image, sent again to go its usual way.
+ * The paste shortcut reads the text first: with some, the key is sent again
+ * at once and the text paste runs unchanged, even while an image is on its
+ * way; the image is looked for only when there is none (`remotePasteStep`).
+ * Inert for a pane of this machine and in a field of the pane (its search
+ * box).
  */
 export function useRemoteImagePaste(
   paneId: string,
   isActive: boolean,
   notify: Notify,
 ) {
-  // One paste at a time: a held key repeats.
+  // One image sent at a time: a held key repeats.
   const busyRef = useRef(false);
   const activeRef = useRef(isActive);
   useEffect(() => {
@@ -58,26 +77,45 @@ export function useRemoteImagePaste(
 
   /** Capture-phase key handler, before the terminal turns the key into bytes. */
   const onKeyDownCapture = (e: ReactKeyboardEvent) => {
-    if (!isRemote(paneId) || !isImagePasteKey(e) || isTextEntry(e.target)) {
-      return;
-    }
+    if (!isRemote(paneId) || isTextEntry(e.target)) return;
+    const action = remotePasteKeyAction(e);
+    if (!action) return;
     if (replayed.has(e.nativeEvent)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.repeat || busyRef.current) return;
     const target = e.target;
     const key = e.nativeEvent;
-    busyRef.current = true;
-    void pasteClipboardImage(paneId, notify)
-      .then((sent) => {
-        // The send may take minutes: the keyboard comes back only if the
-        // user did not go elsewhere meanwhile.
-        if (sent) refocusPaneElement(paneId, () => activeRef.current);
-        else replayKey(target, key);
-      })
-      .finally(() => {
-        busyRef.current = false;
-      });
+    const repeat = e.repeat;
+    const sendImage = () => {
+      busyRef.current = true;
+      void pasteClipboardImage(paneId, notify)
+        .then((sent) => {
+          // The send may take minutes: the keyboard comes back only if the
+          // user did not go elsewhere meanwhile.
+          if (sent) refocusPaneElement(paneId, () => activeRef.current);
+          else replayKey(target, key);
+        })
+        .finally(() => {
+          busyRef.current = false;
+        });
+    };
+    if (action === "image") {
+      if (remotePasteStep(action, false, repeat, busyRef.current) === "image")
+        sendImage();
+      return;
+    }
+    // A text paste never waits for an image on its way: the text is read
+    // first, the lock looked at only when there is none.
+    void clipboardText().then((text) => {
+      const step = remotePasteStep(
+        action,
+        text !== "",
+        repeat,
+        busyRef.current,
+      );
+      if (step === "replay") replayKey(target, key);
+      else if (step === "image") sendImage();
+    });
   };
 
   return { onKeyDownCapture };

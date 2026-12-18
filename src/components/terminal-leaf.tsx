@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { PaneInputRail } from "@/components/PaneInputRail";
+import { isRemote } from "@/lib/paneTransport";
+import { PaneMediaContext, paneMediaOf } from "@/lib/peerMedia";
 import { useRemoteDictation } from "@/lib/useRemoteDictation";
 import { useRemoteImagePaste } from "@/lib/useRemoteImagePaste";
 import type { TerminalFont } from "@/types";
@@ -10,7 +12,9 @@ import type { TerminalFont } from "@/types";
  * (`useRemoteDictation`): its held space and the rail's microphone are this
  * machine's, never the other's. For a local pane this is the plain wrapper
  * it was. Alt+V on such a pane sends this machine's clipboard image over
- * (`useRemoteImagePaste`).
+ * (`useRemoteImagePaste`). The terminal's paths are that machine's
+ * (`PaneMediaContext`): its lightbox and hover preview read them there. Not
+ * the rail's: its file picker shows this machine's files.
  */
 export function TerminalLeaf({
   paneId,
@@ -36,6 +40,7 @@ export function TerminalLeaf({
   const notify = (level: "info" | "error", message: string) =>
     onToast?.(level, message);
   const imagePaste = useRemoteImagePaste(paneId, isActive, notify);
+  const media = useMemo(() => paneMediaOf(paneId, isRemote(paneId)), [paneId]);
   return (
     <div
       className="relative h-full w-full"
@@ -45,7 +50,9 @@ export function TerminalLeaf({
         if (!e.isPropagationStopped()) imagePaste.onKeyDownCapture(e);
       }}
     >
-      {terminal}
+      <PaneMediaContext.Provider value={media}>
+        {terminal}
+      </PaneMediaContext.Provider>
       {showRail && (
         // Keyed: a pane swapped in place gets a fresh rail, not the previous
         // pane's pending send.

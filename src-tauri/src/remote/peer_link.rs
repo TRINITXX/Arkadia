@@ -29,7 +29,7 @@ use serde_json::Value;
 use tauri::State;
 use tokio::sync::{mpsc, oneshot};
 
-use super::client::{chat_kind_allowed, frame_pane, CHAT_DOING, CHAT_READS};
+use super::client::{chat_kind_allowed, frame_pane, only_keys, CHAT_DOING, CHAT_READS};
 use super::{client, RemoteHub};
 use crate::popup::log_line;
 
@@ -112,6 +112,11 @@ pub const COMMANDS: &[&str] = &[
     // A file of the other machine, written where the pane runs for its
     // path to go in the pane (`check_upload`, both ways too).
     UPLOAD,
+    // The path under the mouse in a terminal, and the file of its
+    // `[Image #n]` tag, found where the pane runs (`check_resolve_path`,
+    // `check_pasted_image`, both ways too).
+    RESOLVE_PATH,
+    PASTED_IMAGE,
 ];
 
 /// One part of an image or a video of the machine that holds a pane
@@ -140,10 +145,7 @@ fn pane_and_path<'a>(
     {
         return Err(format!("{cmd}: unexpected field {extra}"));
     }
-    let pane = args["paneId"]
-        .as_str()
-        .filter(|p| !p.is_empty() && p.len() <= ACTION_ID_MAX)
-        .ok_or_else(|| format!("{cmd} without a pane"))?;
+    let pane = pane_arg(cmd, args)?;
     let path = args["path"]
         .as_str()
         .filter(|p| !p.is_empty() && p.len() <= crate::media::PEER_PATH_MAX && !p.contains('\0'))
@@ -166,6 +168,71 @@ pub fn check_media_read(args: &Value) -> Result<Value, String> {
 pub fn check_path_exists(args: &Value) -> Result<Value, String> {
     let (pane, path) = pane_and_path(PATH_EXISTS, args, &[])?;
     Ok(serde_json::json!({ "paneId": pane, "path": path }))
+}
+
+/// The `paneId` of a call that names its pane so.
+fn pane_arg<'a>(cmd: &str, args: &'a Value) -> Result<&'a str, String> {
+    args["paneId"]
+        .as_str()
+        .filter(|p| !p.is_empty() && p.len() <= ACTION_ID_MAX)
+        .ok_or_else(|| format!("{cmd} without a pane"))
+}
+
+/// The path under the mouse in a terminal of the machine that holds the
+/// pane (`resolve_path_in_pane`, `lib.rs`): found on its own disk, from the
+/// pane's line, its cwd and its Claude session, for the other machine's
+/// view of that terminal. An async command: it never holds the calls
+/// queued behind it. The other machine's Arkadia alone, as `MEDIA_READ`;
+/// pc1's thin client page keeps its own (`client::COMMANDS`).
+pub const RESOLVE_PATH: &str = "resolve_path_in_pane";
+
+/// The file behind a terminal's `[Image #n]` tag on the machine that holds
+/// the pane (`conversation::pasted_image_path`), for the other machine's
+/// view. The other machine's Arkadia alone, as `MEDIA_READ`.
+pub const PASTED_IMAGE: &str = "pasted_image_path";
+
+/// A line a `RESOLVE_PATH` call probes, at most: the hovered row and the
+/// rows a long path wraps onto (`wrappedRowJoins`), 4 bytes a char.
+pub(super) const PANE_LINE_MAX: usize = 16 * 1024;
+
+/// The args of a `RESOLVE_PATH` call, rebuilt from its listed fields only:
+/// the pane, its line, the char under the mouse (`click`, within the line's
+/// bound) and the cwd the caller knows for the pane (null when unknown).
+pub fn check_resolve_path(args: &Value) -> Result<Value, String> {
+    only_keys(args, &["paneId", "line", "cwd", "click"])
+        .map_err(|e| format!("{RESOLVE_PATH}: {e}"))?;
+    let pane = pane_arg(RESOLVE_PATH, args)?;
+    let line = args["line"]
+        .as_str()
+        .filter(|l| !l.is_empty() && l.len() <= PANE_LINE_MAX)
+        .ok_or_else(|| format!("{RESOLVE_PATH} without a valid line"))?;
+    let click = args["click"]
+        .as_u64()
+        .filter(|c| *c < PANE_LINE_MAX as u64)
+        .ok_or_else(|| format!("{RESOLVE_PATH} without a valid click"))?;
+    let cwd = match args.get("cwd") {
+        None | Some(Value::Null) => Value::Null,
+        Some(cwd) => match cwd.as_str() {
+            Some("") => Value::Null,
+            Some(c) if c.len() <= crate::media::PEER_PATH_MAX && !c.contains('\0') => {
+                Value::from(c)
+            }
+            _ => return Err(format!("{RESOLVE_PATH} without a valid cwd")),
+        },
+    };
+    Ok(serde_json::json!({ "paneId": pane, "line": line, "cwd": cwd, "click": click }))
+}
+
+/// The args of a `PASTED_IMAGE` call, rebuilt from its listed fields only:
+/// the pane and the tag's number.
+pub fn check_pasted_image(args: &Value) -> Result<Value, String> {
+    only_keys(args, &["paneId", "n"]).map_err(|e| format!("{PASTED_IMAGE}: {e}"))?;
+    let pane = pane_arg(PASTED_IMAGE, args)?;
+    let n = args["n"]
+        .as_u64()
+        .filter(|n| *n <= u64::from(u32::MAX))
+        .ok_or_else(|| format!("{PASTED_IMAGE} without a valid number"))?;
+    Ok(serde_json::json!({ "paneId": pane, "n": n }))
 }
 
 /// One part of a file the other machine sends to the machine that holds a
@@ -692,7 +759,9 @@ fn call_pane<'a>(cmd: &str, args: &'a Value) -> Option<&'a str> {
         | "read_last_code_block"
         | MEDIA_READ
         | PATH_EXISTS
-        | UPLOAD => args["paneId"].as_str(),
+        | UPLOAD
+        | RESOLVE_PATH
+        | PASTED_IMAGE => args["paneId"].as_str(),
         _ => args["sessionId"].as_str(),
     }
 }
@@ -733,6 +802,12 @@ pub fn check_invoke(
     }
     if cmd == UPLOAD {
         return Ok((check_upload(&args)?, None));
+    }
+    if cmd == RESOLVE_PATH {
+        return Ok((check_resolve_path(&args)?, None));
+    }
+    if cmd == PASTED_IMAGE {
+        return Ok((check_pasted_image(&args)?, None));
     }
     if cmd != "chat_command" {
         return Ok((args, None));
@@ -2219,6 +2294,105 @@ mod tests {
         assert!(texts(&mut rx).is_empty());
     }
 
+    /// The path under the mouse in a Mac terminal, and the file of its
+    /// `[Image #n]` tag, are asked of the Mac with their listed fields
+    /// alone, each within its bounds, on a pane of the Mac's.
+    #[test]
+    fn a_terminal_s_path_is_found_on_the_mac_with_its_listed_fields() {
+        let (link, mut rx) = connected(1);
+        let now = Instant::now();
+        let resolve =
+            json!({"paneId": MAC_PANE, "line": "see ~/a.png", "cwd": "/Users/me", "click": 5});
+        let pasted = json!({"paneId": MAC_PANE, "n": 2});
+        for (cmd, args) in [(RESOLVE_PATH, &resolve), (PASTED_IMAGE, &pasted)] {
+            assert!(link.call(invoke(cmd, args.clone()), now).is_ok(), "{cmd}");
+        }
+        // No cwd known: sent as null, as an empty one.
+        for cwd in [None, Some(json!("")), Some(Value::Null)] {
+            let mut args = json!({"paneId": MAC_PANE, "line": "a/b", "click": 0});
+            if let Some(cwd) = cwd {
+                args["cwd"] = cwd;
+            }
+            assert!(link.call(invoke(RESOLVE_PATH, args), now).is_ok());
+        }
+        let sent = texts(&mut rx);
+        assert_eq!(sent[0]["cmd"], RESOLVE_PATH);
+        assert_eq!(sent[0]["args"], resolve);
+        assert_eq!(sent[1]["cmd"], PASTED_IMAGE);
+        assert_eq!(sent[1]["args"], pasted);
+        assert!(sent[2..].iter().all(|m| m["args"]["cwd"].is_null()));
+        let long_line = "a/".repeat(PANE_LINE_MAX);
+        let long_cwd = format!("/{}", "a".repeat(crate::media::PEER_PATH_MAX));
+        for (cmd, args) in [
+            // A field more, a wrong type, a value too long, a pane of pc1's.
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": null, "click": 0, "path": "/"}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": null, "click": "0"}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": ["a/b"], "cwd": null, "click": 0}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": 7, "click": 0}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": null, "click": -1}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": long_line, "cwd": null, "click": 0}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": null, "click": PANE_LINE_MAX}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": long_cwd, "click": 0}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": "/a\0b", "click": 0}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "", "cwd": null, "click": 0}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"paneId": PC1_PANE, "line": "a/b", "cwd": null, "click": 0}),
+            ),
+            (
+                RESOLVE_PATH,
+                json!({"line": "a/b", "cwd": null, "click": 0}),
+            ),
+            (
+                PASTED_IMAGE,
+                json!({"paneId": MAC_PANE, "n": 2, "path": "/"}),
+            ),
+            (PASTED_IMAGE, json!({"paneId": MAC_PANE, "n": "2"})),
+            (PASTED_IMAGE, json!({"paneId": MAC_PANE, "n": -2})),
+            (
+                PASTED_IMAGE,
+                json!({"paneId": MAC_PANE, "n": u64::from(u32::MAX) + 1}),
+            ),
+            (PASTED_IMAGE, json!({"paneId": PC1_PANE, "n": 2})),
+            (PASTED_IMAGE, json!({"paneId": "nope", "n": 2})),
+            (PASTED_IMAGE, json!({"n": 2})),
+        ] {
+            let shown = args.to_string().chars().take(160).collect::<String>();
+            assert!(link.call(invoke(cmd, args), now).is_err(), "{cmd} {shown}");
+        }
+        assert!(texts(&mut rx).is_empty());
+    }
+
     #[test]
     fn a_chat_command_for_the_mac_is_the_chat_pane_s_own() {
         let (link, mut rx) = connected(1);
@@ -3038,6 +3212,11 @@ mod tests {
                 UPLOAD,
                 json!({"paneId": MAC_CHAT, "name": "a.png", "offset": 0, "data": "", "last": true}),
             ),
+            invoke(
+                RESOLVE_PATH,
+                json!({"paneId": MAC_PANE, "line": "a/b", "cwd": null, "click": 0}),
+            ),
+            invoke(PASTED_IMAGE, json!({"paneId": MAC_PANE, "n": 1})),
             // pc1's pane, a tab of pc1, a new tab.
             invoke("send_input", json!({"sessionId": PC1_PANE, "bytes": [104]})),
             Call::Act {

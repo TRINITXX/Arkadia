@@ -9,6 +9,7 @@ import {
   paneMediaOf,
   peerPathExists,
   readPeerFile,
+  unreadableMessage,
   wasPeerUrlRevoked,
 } from "@/lib/peerMedia";
 
@@ -93,6 +94,13 @@ describe("elsewhereMessage", () => {
   it("names the machine the file is on", () => {
     expect(elsewhereMessage("mac")).toBe("Ce fichier est sur pc1.");
     expect(elsewhereMessage("windows")).toBe("Ce fichier est sur le Mac.");
+  });
+});
+
+describe("unreadableMessage", () => {
+  it("names the machine the image could not be read from", () => {
+    expect(unreadableMessage("mac")).toBe("Image illisible depuis pc1.");
+    expect(unreadableMessage("windows")).toBe("Image illisible depuis le Mac.");
   });
 });
 

@@ -1150,6 +1150,44 @@ mod tests {
                 "{args}"
             );
         }
+        // The path under the mouse in a Mac terminal, and its `[Image #n]`
+        // file, found on the Mac for pc1: the same, its fields alone.
+        let resolve = json!({"paneId": MAC_PANE, "line": "~/a.png", "cwd": null, "click": 2});
+        let pasted = json!({"paneId": MAC_PANE, "n": 1});
+        for (cmd, args) in [
+            ("resolve_path_in_pane", &resolve),
+            ("pasted_image_path", &pasted),
+        ] {
+            assert_eq!(
+                check_invoke(true, &hub, cmd, args.clone()),
+                Ok(args.clone())
+            );
+            assert_eq!(
+                check_invoke(false, &hub, cmd, args.clone()),
+                Err(LOCKED.into())
+            );
+        }
+        for (cmd, args) in [
+            (
+                "resolve_path_in_pane",
+                json!({"paneId": PC1_PANE, "line": "~/a.png", "cwd": null, "click": 2}),
+            ),
+            (
+                "resolve_path_in_pane",
+                json!({"paneId": MAC_PANE, "line": "~/a.png", "cwd": null, "click": 2, "phone": 1}),
+            ),
+            (
+                "resolve_path_in_pane",
+                json!({"paneId": MAC_PANE, "line": 7, "cwd": null, "click": 2}),
+            ),
+            ("pasted_image_path", json!({"paneId": PC1_PANE, "n": 1})),
+            ("pasted_image_path", json!({"paneId": MAC_PANE, "n": 1.5})),
+        ] {
+            assert!(
+                check_invoke(true, &hub, cmd, args.clone()).is_err(),
+                "{cmd} {args}"
+            );
+        }
         let close = json!({"kind": "closeTab", "tabId": "mac-tab-1"});
         assert!(check_action(true, &hub, &close).is_ok());
         assert_eq!(check_action(false, &hub, &close), Err(LOCKED.into()));
