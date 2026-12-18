@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { altClick, detectMacOS, primaryShortcut } from "@/lib/platform";
+import {
+  altClick,
+  detectMacOS,
+  dropPoint,
+  primaryShortcut,
+} from "@/lib/platform";
 
 describe("detectMacOS", () => {
   it("is true for WKWebView on a Mac", () => {
@@ -59,5 +64,18 @@ describe("primaryShortcut", () => {
     expect(primaryShortcut("Entrée", true)).toBe("⌘ Entrée");
     expect(primaryShortcut("T", false)).toBe("Ctrl+T");
     expect(primaryShortcut("Entrée", false)).toBe("Ctrl+Entrée");
+  });
+});
+
+describe("dropPoint", () => {
+  it("scales Windows' physical pixels down to CSS pixels", () => {
+    expect(dropPoint({ x: 300, y: 150 }, 1.5, false)).toEqual({
+      x: 200,
+      y: 100,
+    });
+  });
+
+  it("keeps the Mac's points, already CSS pixels on a Retina screen", () => {
+    expect(dropPoint({ x: 900, y: 300 }, 2, true)).toEqual({ x: 900, y: 300 });
   });
 });

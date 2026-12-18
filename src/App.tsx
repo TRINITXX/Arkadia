@@ -12,7 +12,7 @@ import { ChatModeToggle } from "@/components/chat/chat-mode-toggle";
 import { AccountsPanel } from "@/components/AccountsPanel";
 import { RemindersButton } from "@/components/RemindersButton";
 import { RemindersDot } from "@/components/RemindersDot";
-import { isMacOS, primaryShortcut } from "@/lib/platform";
+import { dropPoint, isMacOS, primaryShortcut } from "@/lib/platform";
 import { hostName } from "@/lib/hostUi";
 import { localHost, otherHost } from "@/lib/remoteTabs";
 import {
@@ -3875,10 +3875,8 @@ export function App() {
         if (event.payload.type !== "drop") return;
         const { paths, position } = event.payload;
         if (!paths || paths.length === 0) return;
-        // PhysicalPosition → CSS pixels for getBoundingClientRect comparison.
-        const dpr = window.devicePixelRatio || 1;
-        const x = position.x / dpr;
-        const y = position.y / dpr;
+        // CSS pixels for getBoundingClientRect comparison.
+        const { x, y } = dropPoint(position, window.devicePixelRatio);
         const targets =
           document.querySelectorAll<HTMLElement>("[data-pane-id]");
         let targetPaneId: string | null = null;

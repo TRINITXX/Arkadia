@@ -41,3 +41,19 @@ export function altClick(
 ): boolean {
   return mac ? e.metaKey : e.ctrlKey;
 }
+
+/**
+ * Where a file dropped from the OS landed, in CSS pixels. Tauri hands the
+ * point as a physical position, but on macOS wry fills it with the window's
+ * points (`draggingLocation`), already CSS pixels: divided by the Retina
+ * scale there, a drop on a terminal landed on the sidebar or the tab bar and
+ * was lost (18/12/2026).
+ */
+export function dropPoint(
+  position: { x: number; y: number },
+  dpr: number,
+  mac: boolean = isMacOS,
+): { x: number; y: number } {
+  const scale = mac ? 1 : dpr || 1;
+  return { x: position.x / scale, y: position.y / scale };
+}
