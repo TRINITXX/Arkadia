@@ -187,11 +187,22 @@ async function readParts(
       parts.push(bytes);
       offset += bytes.length;
     }
-  } catch {
-    return null;
+  } catch (err) {
+    // The other machine refuses past its own cap (`PEER_VIDEO_MAX`,
+    // `PEER_IMAGE_MAX` in `media.rs`) before sending a byte: too big, size
+    // untold, not a file it cannot read.
+    return refusedAsTooLarge(err) ? { tooBig: Infinity } : null;
   }
   const url = URL.createObjectURL(new Blob(parts, { type: mime }));
   return { url, size: offset, mime };
+}
+
+/** Whether a failed `peer_media_read` is the other machine's « file too
+ *  large » (`PeerRefusal::TooLarge` in `media.rs`). */
+function refusedAsTooLarge(err: unknown): boolean {
+  return (
+    (err instanceof Error ? err.message : String(err)) === "file too large"
+  );
 }
 
 /** Drops the oldest files past the caps, the newest always kept. */

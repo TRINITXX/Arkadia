@@ -128,6 +128,16 @@ describe("readPeerFile", () => {
     expect(await readPeerFile("p1", "/Users/a/x.png", 100)).toBeNull();
   });
 
+  it("is too big when the other machine refuses past its own cap", async () => {
+    // The link rejects with the holder's bare text, as `invoke` does.
+    peer.mockRejectedValue("file too large");
+    expect(await readPeerFile("p1", "/Users/a/x.mp4", 100)).toEqual({
+      tooBig: Infinity,
+    });
+    peer.mockRejectedValue("no such file");
+    expect(await readPeerFile("p1", "/Users/a/x.mp4", 100)).toBeNull();
+  });
+
   it("reads two files at a time, the others wait their turn", async () => {
     const answers: (() => void)[] = [];
     peer.mockImplementation(
