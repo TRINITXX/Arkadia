@@ -26,6 +26,11 @@ const GRAB_TIMEOUT_MS = 10_000;
 const PROBE_TIMEOUT_MS = 4000;
 /** Decoders running at once: a screen of videos must not open them all. */
 const MAX_GRABS = 2;
+/**
+ * After `seeked`, how long a view that reports no presented frame is waited
+ * for before drawing anyway (an engine whose callback never comes).
+ */
+const FRAME_WAIT_MS = 600;
 
 /**
  * A video of the other machine past this is not read for its still: its
@@ -137,6 +142,65 @@ async function withSlot<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The part of a `<video>` the frame gate uses (absent before Safari 15.4). */
+interface FrameSource {
+  requestVideoFrameCallback?: (
+    callback: (now: number, metadata: { mediaTime: number }) => void,
+  ) => number;
+}
+
+/**
+ * Runs `ready` once, when the frame a seek landed on can be drawn. `seeked`
+ * alone is not that moment in WebKit: macOS's player fires it before the
+ * frame is decoded and presented, and `drawImage` then paints black (WebKit
+ * bugs 236604 and 236755). The engine says when a frame is presented through
+ * `requestVideoFrameCallback`, which has to be armed before the seek, as the
+ * frame can arrive before `seeked`. Chromium does that too, so the draw loses
+ * no time there. Call `seeked` from the `seeked` listener: `ready` runs at
+ * once if the frame is in, else when it comes, else after `fallbackMs`; at
+ * once as well where the callback does not exist. The first frame of the file
+ * (media time 0) is not the sought one: the seek goes to a later time.
+ */
+export function gateOnPresentedFrame(
+  source: FrameSource,
+  ready: () => void,
+  fallbackMs: number = FRAME_WAIT_MS,
+): { seeked: () => void; cancel: () => void } {
+  const armed = typeof source.requestVideoFrameCallback === "function";
+  let presented = false;
+  let seeked = false;
+  let done = false;
+  let timer: number | undefined;
+  const fire = () => {
+    if (done) return;
+    done = true;
+    window.clearTimeout(timer);
+    ready();
+  };
+  const watch = () => {
+    source.requestVideoFrameCallback?.((_now, metadata) => {
+      if (done) return;
+      // Before the seek is done, time 0 is the frame the load showed; after,
+      // it is the sought one (a recording whose first frame lasts seconds).
+      if (metadata.mediaTime <= 0 && !seeked) return watch();
+      presented = true;
+      if (seeked) fire();
+    });
+  };
+  if (armed) watch();
+  return {
+    seeked: () => {
+      seeked = true;
+      if (!armed || presented) fire();
+      else timer = window.setTimeout(fire, fallbackMs);
+    },
+    cancel: () => {
+      done = true;
+      window.clearTimeout(timer);
+    },
+  };
+}
+
 /** Seeks a detached `<video>` a third of the way in and draws that frame. */
 function grabFrame(src: string): Promise<VideoPoster> {
   return new Promise((resolve) => {
@@ -153,12 +217,35 @@ function grabFrame(src: string): Promise<VideoPoster> {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      gate.cancel();
       // Releases the decoder and the open stream.
       video.removeAttribute("src");
       video.load();
       resolve(duration === undefined ? { url } : { url, duration });
     };
     const timer = window.setTimeout(() => finish(null), GRAB_TIMEOUT_MS);
+    const draw = () => {
+      if (settled) return;
+      if (!video.videoWidth) return finish(null);
+      const scale = Math.min(1, POSTER_WIDTH / video.videoWidth);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      try {
+        canvas
+          .getContext("2d")
+          ?.drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          // Past the timeout, nobody would ever revoke this URL.
+          (blob) => finish(blob && !settled ? URL.createObjectURL(blob) : null),
+          "image/jpeg",
+          0.82,
+        );
+      } catch {
+        finish(null);
+      }
+    };
+    const gate = gateOnPresentedFrame(video, draw);
     video.addEventListener(
       "loadedmetadata",
       () => {
@@ -170,31 +257,7 @@ function grabFrame(src: string): Promise<VideoPoster> {
       },
       { once: true },
     );
-    video.addEventListener(
-      "seeked",
-      () => {
-        if (!video.videoWidth) return finish(null);
-        const scale = Math.min(1, POSTER_WIDTH / video.videoWidth);
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(video.videoWidth * scale);
-        canvas.height = Math.round(video.videoHeight * scale);
-        try {
-          canvas
-            .getContext("2d")
-            ?.drawImage(video, 0, 0, canvas.width, canvas.height);
-          canvas.toBlob(
-            // Past the timeout, nobody would ever revoke this URL.
-            (blob) =>
-              finish(blob && !settled ? URL.createObjectURL(blob) : null),
-            "image/jpeg",
-            0.82,
-          );
-        } catch {
-          finish(null);
-        }
-      },
-      { once: true },
-    );
+    video.addEventListener("seeked", gate.seeked, { once: true });
     video.addEventListener("error", () => finish(null), { once: true });
     video.src = src;
   });

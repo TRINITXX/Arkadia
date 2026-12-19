@@ -11,12 +11,7 @@ import type { LightboxContent } from "@/components/modern/ImageThumb";
 import type { ImageRef } from "@/lib/imageGallery";
 import { fetchImageUrl } from "@/lib/imageUrlCache";
 import { isVideoPath } from "@/lib/imagePaths";
-import {
-  fetchPeerFile,
-  fetchPeerUrl,
-  PEER_VIDEO_MAX,
-  usePaneMedia,
-} from "@/lib/peerMedia";
+import { fetchPeerFile, PEER_VIDEO_MAX, usePaneMedia } from "@/lib/peerMedia";
 import type { PathPlatform } from "@/lib/paths";
 import { fetchVideoPoster } from "@/lib/videoPoster";
 import { mediaUrl } from "@/lib/bridge";
@@ -127,9 +122,12 @@ function videoNote(
 
 /**
  * The gallery entry `ref` as the lightbox shows it; null when it no longer
- * loads, or is a video this view can't decode (it opens from its thumbnail).
+ * loads, or is a local video this view can't decode (it opens from its
+ * thumbnail). A video of the other machine that does not come (too heavy, the
+ * link down) is not null: it comes back without bytes, as when opened from
+ * its own link, and the lightbox reads it and says why it does not play.
  */
-async function loadMedia(
+export async function loadMedia(
   ref: ImageRef,
   platform: PathPlatform,
   remoteId: string | null,
@@ -139,12 +137,14 @@ async function loadMedia(
     if (remoteId) {
       // The other machine's video plays from the bytes read through the
       // link; a long one has no still, it plays all the same.
-      const url = await fetchPeerUrl(remoteId, ref.path, PEER_VIDEO_MAX);
-      if (!url) return null;
+      const read = await fetchPeerFile(remoteId, ref.path, PEER_VIDEO_MAX);
+      if (!read || "tooBig" in read) {
+        return { kind: "video", url: "", path: ref.path };
+      }
       const still = await fetchVideoPoster(ref.path, remoteId);
       return {
         kind: "video",
-        url,
+        url: read.url,
         path: ref.path,
         poster: still?.url ?? undefined,
       };
@@ -171,8 +171,9 @@ async function loadMedia(
  *
  * Wheel zooms around the cursor, drag pans once zoomed, double-click toggles
  * a 2.5× zoom. An image or video that belongs to the gallery steps through it
- * with the arrow keys or the side buttons, skipping paths that no longer load.
- * Above it sit the prose its message wrote around it and its file name, which
+ * with the arrow keys or the side buttons, skipping paths that no longer load
+ * (a video of the other machine that cannot be read is stopped on, with its
+ * note). Above it sit the prose its message wrote around it and its file name, which
  * expands to the full path on click. Space plays or pauses a video.
  */
 export function Lightbox({ content, gallery, onClose }: LightboxProps) {
