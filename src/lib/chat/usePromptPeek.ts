@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 
-/** A row hovered this long shows its first prompt: none while the pointer runs down the list. */
-const OPEN_MS = 400;
+/**
+ * A row hovered this long shows its first prompt, every row, even with a
+ * bubble open: none flashes while the pointer runs down the list (the user's
+ * ask of 19/12/2026).
+ */
+export const PROMPT_PEEK_OPEN_MS = 500;
 /** The pointer crossing the gap between the row and its bubble keeps it open. */
-const LEAVE_GRACE_MS = 150;
+export const PROMPT_PEEK_LEAVE_GRACE_MS = 150;
 /** The bubble's size at most (`.chat-prompt-pop`), kept inside the window. */
 const WIDTH_PX = 620;
 const HEIGHT_PX = 340;
@@ -44,9 +48,9 @@ export function promptPeekPlace(
  * The welcome's rows: one hovered a moment shows the first message the user
  * wrote in its session, whole (the user's ask of 06/12/2026), in the bubble
  * of a pasted text (`ChatPasteChip`). Read once from the server, then kept.
- * From one row to the next, the bubble follows at once. The pointer may move
- * onto it, which scrolls when long; a wheel, a key or a click outside it
- * closes it.
+ * From one row to the next, the open bubble goes and the next one waits its
+ * half-second too. The pointer may move onto it, which scrolls when long; a
+ * wheel, a key or a click outside it closes it.
  */
 export function usePromptPeek(
   firstPrompt: (sessionId: string) => Promise<string | null>,
@@ -108,39 +112,47 @@ export function usePromptPeek(
   return {
     peek,
     popRef,
-    /** The pointer on a row: its bubble after a moment, at once if one shows. */
+    /**
+     * The pointer on a row: its bubble after a moment. Back on the row whose
+     * bubble shows, it stays; another row's bubble still goes after the grace
+     * `leave` gave it.
+     */
     enter: (id: string, row: HTMLElement) => {
-      window.clearTimeout(leaveTimer.current);
       window.clearTimeout(openTimer.current);
       wanted.current = id;
-      if (peek?.id === id) return;
-      openTimer.current = window.setTimeout(
-        () => {
-          if (known.current.has(id)) return show(id, row);
-          firstPrompt(id).then(
-            (text) => {
-              known.current.set(id, text);
-              show(id, row);
-            },
-            // No answer: no bubble, asked again at the next hover.
-            () => {
-              if (wanted.current === id) setPeek(null);
-            },
-          );
-        },
-        peek ? 0 : OPEN_MS,
-      );
+      if (peek?.id === id) return window.clearTimeout(leaveTimer.current);
+      openTimer.current = window.setTimeout(() => {
+        if (known.current.has(id)) return show(id, row);
+        firstPrompt(id).then(
+          (text) => {
+            known.current.set(id, text);
+            show(id, row);
+          },
+          // No answer: no bubble, asked again at the next hover.
+          () => {
+            if (wanted.current === id) setPeek(null);
+          },
+        );
+      }, PROMPT_PEEK_OPEN_MS);
     },
     /** The pointer off a row or its bubble: gone, unless it comes back at once. */
     leave: () => {
       window.clearTimeout(openTimer.current);
       window.clearTimeout(leaveTimer.current);
-      leaveTimer.current = window.setTimeout(() => {
-        wanted.current = null;
-        setPeek(null);
-      }, LEAVE_GRACE_MS);
+      wanted.current = null;
+      leaveTimer.current = window.setTimeout(
+        () => setPeek(null),
+        PROMPT_PEEK_LEAVE_GRACE_MS,
+      );
     },
-    /** The pointer onto the bubble: it stays. */
-    stay: () => window.clearTimeout(leaveTimer.current),
+    /**
+     * The pointer onto the bubble: it stays, and a row crossed on the way
+     * there opens none.
+     */
+    stay: () => {
+      window.clearTimeout(leaveTimer.current);
+      window.clearTimeout(openTimer.current);
+      wanted.current = null;
+    },
   };
 }
