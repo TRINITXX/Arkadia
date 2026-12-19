@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { startupPhase, welcomeRows } from "@/lib/chat/chatStartup";
-import { EMPTY_CHAT } from "@/lib/chat/chatState";
+import { EMPTY_CHAT, reduceChat } from "@/lib/chat/chatState";
 
 describe("an empty chat column", () => {
   it("says Claude starts, then welcomes a new chat", () => {
@@ -28,6 +28,28 @@ describe("an empty chat column", () => {
         true,
       ),
     ).toBe("welcome");
+  });
+
+  it("stops saying it resumes once a rewind before the first message starts anew", () => {
+    // The pane still holds the rewound session (`chat.resume`), and the
+    // relaunch has no past to send: only the server's reset ends the wait.
+    const attached = reduceChat(
+      EMPTY_CHAT,
+      { type: "attached", chatId: "c" },
+      0,
+    );
+    expect(startupPhase(attached, true)).toBe("resuming");
+    const anew = reduceChat(
+      attached,
+      {
+        type: "sdk",
+        chatId: "c",
+        message: { type: "conversation_reset", uuid: "r1" },
+      },
+      1,
+    );
+    expect(startupPhase(anew, true)).toBeNull();
+    expect(anew.sessionId).toBeNull();
   });
 
   it("welcomes a chat opened asleep: no Claude Code, its sessions shown", () => {

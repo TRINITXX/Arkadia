@@ -67,6 +67,7 @@ const {
   runOrHold,
   startChatOutOfSight,
   startLiveChat,
+  subscribeLiveSessions,
 } = await import("@/lib/chat/chatLive");
 const { dropDraft, getDraft, setDraft } = await import("@/lib/chat/chatDrafts");
 const { markRemote, unmarkRemote } = await import("@/lib/paneTransport");
@@ -144,6 +145,38 @@ describe("a queued message withdrawn by its ×", () => {
     ]);
     expect(ids(chatId)).toEqual(["sent:u0"]);
     expect(getDraft(chatId).text).toBe("");
+    dropLiveChat(chatId);
+  });
+});
+
+describe("a chat rewound to before its first message", () => {
+  it("tells its pane it holds no session, so a later switch opens a new one", () => {
+    vi.useFakeTimers();
+    const chatId = "live-rewind-first";
+    attachLiveChat(chatId, undefined);
+    const told: (string | null)[] = [];
+    const off = subscribeLiveSessions((id, session) => {
+      if (id === chatId) told.push(session);
+    });
+    const init = {
+      type: "sdk" as const,
+      chatId,
+      message: { type: "system", subtype: "init", session_id: "old" },
+    };
+    send(chatId, [init]);
+    expect(told).toEqual(["old"]);
+    // The relaunch: the column starts over, and the new server resets it.
+    send(chatId, [
+      { type: "attached", chatId },
+      { type: "replayed", chatId },
+      {
+        type: "sdk",
+        chatId,
+        message: { type: "conversation_reset", uuid: "r1" },
+      },
+    ]);
+    expect(told).toEqual(["old", null]);
+    off();
     dropLiveChat(chatId);
   });
 });

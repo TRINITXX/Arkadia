@@ -314,7 +314,12 @@ type StartCommand = Extract<Command, { type: "start" }>;
  * (`resumeSessionAt`, `historyBefore`, a start's own fields too) and what
  * the new column says first (the files restored).
  */
-type Boot = StartCommand & { notice?: string; whole?: boolean };
+type Boot = StartCommand & {
+  notice?: string;
+  whole?: boolean;
+  /** A /rewind to before the first message: no past, a new conversation (`Chat` constructor). */
+  fresh?: boolean;
+};
 
 type SlashCommandInfo = Awaited<ReturnType<Query["supportedCommands"]>>[number];
 
@@ -1195,6 +1200,20 @@ class Chat {
     this.whole = start.whole === true;
     // A restart on a model picked in the menu: an asleep chat would never say it.
     if (this.model) this.out({ type: "info", chatId, model: this.model });
+    // Nothing of the session is left to resume, so no past ever comes: say it
+    // is a new conversation, as /clear does (the page stops waiting for a
+    // past, and the pane forgets the session the rewind went back before).
+    // Before the notices: a reset empties the column, and « Code remis… »
+    // must stay in it. `session_id` is unread by the reducer.
+    if (start.fresh) {
+      const message: SDKMessage = {
+        type: "conversation_reset",
+        uuid: randomUUID(),
+        new_conversation_id: randomUUID(),
+        session_id: "",
+      };
+      this.out({ type: "sdk", chatId, message });
+    }
     if (start.notice) this.out({ type: "notice", chatId, text: start.notice, tone: "info" });
     if (start.cut) this.out({ type: "notice", chatId, text: RESTART_CUT, tone: "error" });
     // The page keeps the cut: a restart after the server stopped resumes at it.
@@ -3006,6 +3025,8 @@ class Chat {
       asleep: undefined,
       notice: undefined,
       whole: undefined,
+      // Only the relaunch that rewinds to the first message starts fresh.
+      fresh: undefined,
       permissionMode: this.mode,
       model: this.model,
       effort: this.effort,
@@ -3032,7 +3053,7 @@ class Chat {
     const fork = all[at - 1]?.uuid;
     return fork
       ? { ...base, resume: this.sessionId, resumeSessionAt: fork, historyBefore: before, notice }
-      : { ...base, notice };
+      : { ...base, notice, fresh: true };
   }
 
   /**
