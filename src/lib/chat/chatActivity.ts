@@ -26,6 +26,11 @@ export interface ChatActivity {
    * switch or a return would cut it, or lose a phone's message.
    */
   waitsForModel?: boolean;
+  /**
+   * A /rewind's cut nothing was sent after yet (`info.rewind`): the terminal
+   * would resume the whole session, the turns rewound away included.
+   */
+  rewound?: boolean;
 }
 
 export const IDLE_CHAT: ChatActivity = {
@@ -36,6 +41,14 @@ export const IDLE_CHAT: ChatActivity = {
   bangs: [],
   held: [],
 };
+
+/**
+ * At rest once its Claude Code ended (`closed`, its server gone): a /rewind's
+ * cut still holds, nothing replays it. A start or a reattach says it again.
+ */
+export function endedActivity(prev: ChatActivity): ChatActivity {
+  return prev.rewound ? { ...IDLE_CHAT, rewound: true } : IDLE_CHAT;
+}
 
 const SHELL_TASKS = new Set(["local_bash", "monitor"]);
 const ENDED = new Set(["completed", "failed", "stopped", "killed"]);
@@ -108,8 +121,9 @@ export function nextActivity(
 ): ChatActivity {
   switch (event.type) {
     case "attached":
-    case "closed":
       return IDLE_CHAT;
+    case "closed":
+      return endedActivity(prev);
     // Held behind a `!` command, it waits in the server: its turn starts
     // when Claude Code takes it (`heldTaken`).
     case "user_sent":
@@ -134,6 +148,13 @@ export function nextActivity(
       return prev.bangs.includes(event.id)
         ? { ...prev, bangs: without(prev.bangs, event.id) }
         : prev;
+    // Said by the chat's start after a /rewind, and again as null once a
+    // message goes past the cut; a reattach replays it.
+    case "info": {
+      if (event.rewind === undefined) return prev;
+      const rewound = event.rewind !== null;
+      return !!prev.rewound === rewound ? prev : { ...prev, rewound };
+    }
     // An MCP server's request waits on the user as a permission does.
     case "permission":
     case "elicitation":

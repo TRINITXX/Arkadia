@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   stateFromTitle,
@@ -243,6 +250,30 @@ export function chatBusyReason(
 }
 
 /**
+ * Why a chat at rest still can't leave for the terminal, or null: the
+ * terminal resumes a whole session (`ccd --resume`), never at a /rewind's cut.
+ */
+export function terminalBlockReason(activity: ChatActivity): string | null {
+  return activity.rewound
+    ? "Envoie d'abord un message : le terminal reprendrait toute la conversation, sans le retour en arrière"
+    : null;
+}
+
+/** `terminalBlockReason` of a chat, kept current (the toolbar's Terminal button). */
+export function useTerminalBlock(chatId: string | null): string | null {
+  const subscribe = useCallback(
+    (cb: () => void) =>
+      subscribeChatActivity((id) => {
+        if (id === chatId) cb();
+      }),
+    [chatId],
+  );
+  return useSyncExternalStore(subscribe, () =>
+    chatId ? terminalBlockReason(chatActivity(chatId)) : null,
+  );
+}
+
+/**
  * Whether a chat the usage limit stopped still waits before it moves to
  * another account: for its turn, or a question to Claude, never for what
  * runs behind. A background shell (a dev server) never ends, and the quota
@@ -482,6 +513,8 @@ export function usePaneChats({
         chatReplaying(pane.id),
       );
       if (busy) return { tone: "info", text: busy };
+      const blocked = terminalBlockReason(chatActivity(pane.id));
+      if (blocked) return { tone: "info", text: blocked };
       await closeChat(pane.accountId, pane.id);
       labelsRef.current.delete(pane.id);
       // The full path, as a shell titles itself: a folder named `.claude`

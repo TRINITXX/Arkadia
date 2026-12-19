@@ -13,6 +13,7 @@ import {
   paneChatTitle,
   restoredChat,
   restoredLaunch,
+  terminalBlockReason,
   terminalBusyReason,
 } from "@/lib/chat/usePaneChats";
 
@@ -226,6 +227,42 @@ describe("chatBusyReason", () => {
     expect(
       chatBusyReason({ ...IDLE_CHAT, busy: true, waitsForModel: true }, false),
     ).toMatch(/travaille/);
+  });
+});
+
+describe("terminalBlockReason", () => {
+  it("keeps a chat in the chat after a /rewind until a message goes past it", () => {
+    const info = (
+      rewind: { before: string; at: string } | null,
+    ): ChatEvent => ({
+      type: "info",
+      chatId: "c",
+      rewind,
+    });
+    const cut = nextActivity(IDLE_CHAT, info({ before: "m2", at: "a1" }));
+    expect(terminalBlockReason(cut)).toMatch(/Envoie d'abord un message/);
+    // A rewind is no turn: the switch's other guards still let it go.
+    expect(chatBusyReason(cut, false)).toBeNull();
+    // An info saying nothing of the cut leaves it.
+    expect(nextActivity(cut, { type: "info", chatId: "c", title: "t" })).toBe(
+      cut,
+    );
+    expect(terminalBlockReason(nextActivity(cut, info(null)))).toBeNull();
+    // Its Claude Code ended: nothing replays the cut, so it stays.
+    const ended = nextActivity(
+      { ...cut, busy: true },
+      { type: "closed", chatId: "c" },
+    );
+    expect(ended).toEqual({ ...IDLE_CHAT, rewound: true });
+    // A reattach replays the start's info: the cut comes back with it.
+    expect(
+      terminalBlockReason(
+        nextActivity(
+          nextActivity(cut, { type: "attached", chatId: "c" }),
+          info({ before: "m2", at: "a1" }),
+        ),
+      ),
+    ).not.toBeNull();
   });
 });
 

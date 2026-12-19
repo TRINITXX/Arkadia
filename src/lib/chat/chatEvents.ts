@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  endedActivity,
   IDLE_CHAT,
   nextActivity,
   type ChatActivity,
@@ -50,6 +51,7 @@ const sameIds = (a: string[], b: string[]) =>
 const sameActivity = (a: ChatActivity, b: ChatActivity) =>
   a.busy === b.busy &&
   a.pending === b.pending &&
+  !!a.rewound === !!b.rewound &&
   sameIds(a.tasks, b.tasks) &&
   sameIds(a.shells, b.shells) &&
   sameIds(a.bangs, b.bangs) &&
@@ -166,7 +168,7 @@ function dispatch(line: string, remote = false): void {
     for (const [chatId, account] of accountOf) {
       if (account !== event.account || isRemote(chatId) !== remote) continue;
       replaying.delete(chatId);
-      setActivity(chatId, IDLE_CHAT);
+      setActivity(chatId, endedActivity(heardActivity(chatId)));
       gone.push(chatId);
     }
     for (const cb of remote ? onRemoteExit : onExit) cb(event.account);
@@ -213,7 +215,7 @@ subscribePeerState(() => {
   for (const chatId of accountOf.keys()) {
     if (!isRemote(chatId)) continue;
     replaying.delete(chatId);
-    setActivity(chatId, IDLE_CHAT);
+    setActivity(chatId, endedActivity(heardActivity(chatId)));
     notifySoon(chatId);
   }
 });

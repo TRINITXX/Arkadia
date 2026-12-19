@@ -298,6 +298,7 @@ import {
   paneChatTitle,
   restoredLaunch,
   usePaneChats,
+  useTerminalBlock,
 } from "@/lib/chat/usePaneChats";
 import {
   buildSessionSnapshot,
@@ -905,6 +906,9 @@ export function App() {
     const tab = displayTabs.find((t) => t.id === activeTabId);
     return tab?.panes[activePaneIdOfActiveTab] ?? null;
   }, [displayTabs, activeTabId, activePaneIdOfActiveTab]);
+  const terminalBlock = useTerminalBlock(
+    activeModePane?.chat ? activeModePane.id : null,
+  );
   // The bottom prompt bar only shows when the active pane is a (sticky) Claude
   // session — see `claudePaneIds`.
   const activePaneIsClaude =
@@ -5230,6 +5234,7 @@ export function App() {
                   <ChatModeToggle
                     mode={activeModePane.chat ? "chat" : "terminal"}
                     busy={chatHandlers.switching.has(activeModePane.id)}
+                    blocked={terminalBlock}
                     onSwitch={() =>
                       void chatHandlers.onToggle(activeModePane.id)
                     }
